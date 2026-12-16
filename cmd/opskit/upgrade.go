@@ -260,6 +260,11 @@ func runUpgradeWithDeps(args []string, stdin io.Reader, stdout, stderr io.Writer
 		res, err = deps.applyFn(ctx, opts)
 	}
 	if err != nil {
+		if res.Applied {
+			// The binary is already swapped; only a follow-up step failed.
+			msg := fmt.Sprintf("opskit %s is installed at %s, but a post-upgrade step failed: %v", res.TargetVersion, res.Location.TargetPath, err)
+			return emitUpgradeFailure(env, kind, stderr, chk, syncPreview, msg, 1, true)
+		}
 		return emitUpgradeError(env, kind, stderr, chk, syncPreview, err.Error(), 1)
 	}
 
@@ -297,8 +302,14 @@ func runUpgradeWithDeps(args []string, stdin io.Reader, stdout, stderr io.Writer
 }
 
 func emitUpgradeError(env *envelopeRun, kind string, stderr io.Writer, chk upgrade.CheckResult, syncPreview *syncer.PlanResult, msg string, exit int) int {
+	return emitUpgradeFailure(env, kind, stderr, chk, syncPreview, msg, exit, false)
+}
+
+// emitUpgradeFailure reports a failed upgrade; applied says the binary was
+// already replaced before the failure.
+func emitUpgradeFailure(env *envelopeRun, kind string, stderr io.Writer, chk upgrade.CheckResult, syncPreview *syncer.PlanResult, msg string, exit int, applied bool) int {
 	fmt.Fprintf(stderr, "opskit upgrade: %s\n", msg)
-	rep := buildUpgradeJSONReport(chk, syncPreview, false, false, false)
+	rep := buildUpgradeJSONReport(chk, syncPreview, applied, false, false)
 	rep.Error = msg
 	rep.Provenance = nil
 	env.payload(kind, rep)

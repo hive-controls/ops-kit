@@ -15,7 +15,7 @@ install:
 	mkdir -p "$(BINDIR)"
 	tmp="$(BINDIR)/$(BINARY).tmp.$$$$"; \
 	if CGO_ENABLED=0 go build -ldflags "$(LDFLAGS)" -o "$$tmp" ./cmd/opskit && chmod 0755 "$$tmp" && mv -f "$$tmp" "$(BINDIR)/$(BINARY)"; then \
-		"$(BINDIR)/$(BINARY)" daemon restart --if-installed; \
+		"$(BINDIR)/$(BINARY)" daemon restart --if-installed || { echo "installed $(BINDIR)/$(BINARY), but the daemon restart failed: the daemon is NOT running (see above)" >&2; exit 1; }; \
 	else \
 		rm -f "$$tmp"; \
 		exit 1; \

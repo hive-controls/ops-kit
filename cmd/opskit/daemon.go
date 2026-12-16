@@ -309,10 +309,10 @@ func runDaemonRestart(args []string, stdout, stderr io.Writer) (code int) {
 		return 1
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), daemonRestartBudget)
 	defer cancel()
 
-	rep, err := service.Restart(ctx, service.Options{
+	rep, err := restartAndAwaitDaemon(ctx, service.Restart, daemonStartTimeout, 0, dataDir, service.Options{
 		DryRun:  *dryRun,
 		HomeDir: homeDir,
 		Spec: service.ServiceSpec{
@@ -342,6 +342,40 @@ func runDaemonRestart(args []string, stdout, stderr io.Writer) (code int) {
 	}
 	fmt.Fprintf(stdout, "Restarted daemon service (%s): %s (dry_run=%t, changed=%t)\n", rep.TargetOS, rep.ManifestPath, rep.DryRun, rep.Changed)
 	return 0
+}
+
+const (
+	// daemonRestartBudget bounds the whole restart: the service stop, the lock
+	// release wait, the start, and the wait for the new daemon.
+	daemonRestartBudget = 60 * time.Second
+	// daemonStartTimeout bounds the wait for the new daemon after the OS accepted the restart.
+	daemonStartTimeout = 20 * time.Second
+)
+
+// restartAndAwaitDaemon restarts the service and returns nil only once a new
+// daemon is serving: the OS accepting the restart says nothing about the process
+// it starts, which exits at once when it cannot take the daemon lock. The wait
+// watches the data directory the registered unit serves, which is not always the
+// caller's. A dry run only plans.
+func restartAndAwaitDaemon(ctx context.Context, restart func(context.Context, service.Options) (service.ActionReport, error), startTimeout, poll time.Duration, dataDir string, opts service.Options) (service.ActionReport, error) {
+	if info, err := service.InspectManifest(opts); err == nil && info.Installed && strings.TrimSpace(info.DataDir) != "" {
+		dataDir = info.DataDir
+	}
+	var prev *daemon.DaemonState
+	if st, err := daemon.ReadDaemonState(dataDir); err == nil {
+		prev = &st
+	}
+	opts.DaemonLockHeld = func() bool { return daemon.IsLockHeld(daemon.StatePaths(dataDir).Lock) }
+
+	rep, err := restart(ctx, opts)
+	if err != nil || opts.DryRun {
+		return rep, err
+	}
+	if _, err := daemon.AwaitStart(ctx, dataDir, prev, startTimeout, poll); err != nil {
+		rep.Changed = false
+		return rep, fmt.Errorf("the service accepted the restart but the daemon is not running: %w; run `opskit daemon run` in a terminal to see why it exits, then `opskit daemon restart`", err)
+	}
+	return rep, nil
 }
 
 func runDaemonStatus(args []string, stdout, stderr io.Writer) (code int) {
