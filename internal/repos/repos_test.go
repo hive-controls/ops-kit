@@ -181,6 +181,14 @@ func TestResolveSlugTreatsARepositoryGitRefusesAsUnanswered(t *testing.T) {
 		t.Fatalf("control: slug %q, want canon", got)
 	}
 
+	// Git must refuse the repository whatever this machine's git configuration trusts: hosted CI
+	// images ship a system-wide safe.directory=*.
+	emptyConfig := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(emptyConfig, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", emptyConfig)
 	t.Setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
 	if got, err := repos.ResolveProjectSlug(ctx, checkout, ""); !errors.Is(err, repos.ErrGitUnanswered) || got != "" {
 		t.Fatalf("ResolveProjectSlug in a refused repository: slug %q, err %v; want empty slug and ErrGitUnanswered", got, err)
