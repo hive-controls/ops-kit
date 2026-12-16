@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/hive-controls/ops-kit/internal/formats"
+	"github.com/hive-controls/ops-kit/internal/paths"
 	"mvdan.cc/sh/v3/syntax"
 )
 
@@ -42,6 +43,10 @@ type scan struct {
 	pol       formats.PolicyConfig
 	disabled  map[string]bool
 	scopeRoot string
+	dataDir   string // machine data directory, for guardFile
+	dataDirC  string // its comparable form, once resolved
+	canons    map[string]*paths.Canonicalizer
+	cwdMoved  bool // a cd or pushd ran earlier in the call: later relative paths have no known place
 
 	findings []ruleFinding
 	seen     map[string]bool
@@ -160,14 +165,17 @@ func (s *scan) walkStmt(stmt *syntax.Stmt, env map[string]string, depth int, bas
 			continue
 		}
 		if redir.Word != nil {
-			if target, ok := resolveWord(redir.Word, env); ok {
-				if isOverrideArtifactPath(baseDir, target) {
-					s.add(&ruleFinding{
-						RuleID:    ruleOverrideTamper,
-						Reason:    fmt.Sprintf("shell redirection targets protected override path %q", target),
-						ActionKey: "override-tamper:redir",
-					})
-				}
+			// A word that cannot be resolved is judged by its literal text, as an argument is.
+			target, ok := resolveWord(redir.Word, env)
+			if what, hit := s.guardFile(baseDir, target, redirPosition(redir.Op)); hit {
+				s.add(&ruleFinding{
+					RuleID:    ruleOverrideTamper,
+					Reason:    fmt.Sprintf("shell redirection targets %s %q", what, target),
+					ActionKey: "override-tamper:redir",
+					Guidance:  guardGuidance,
+				})
+			}
+			if ok {
 				if isSecretTarget(baseDir, target, s.pol.ExtraSecretPaths) {
 					s.add(&ruleFinding{
 						RuleID:    ruleSecretFileAccess,

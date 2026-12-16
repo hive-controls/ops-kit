@@ -11,7 +11,9 @@ import (
 	"strings"
 )
 
-const appDirName = "ops-kit"
+// AppDirName is the name of the config and data directories under their platform base (APPDATA, LOCALAPPDATA,
+// XDG_CONFIG_HOME, XDG_DATA_HOME).
+const AppDirName = "ops-kit"
 
 // Resolver resolves ops-kit paths with injectable OS, home directory, and env lookup
 // so cross-OS tests run deterministically without mutating process environment.
@@ -117,22 +119,22 @@ func (r Resolver) ConfigDir() (string, error) {
 	}
 	if r.GOOS == "windows" {
 		if appData := r.env("APPDATA"); appData != "" {
-			return r.joinOS(appData, appDirName), nil
+			return r.joinOS(appData, AppDirName), nil
 		}
 		home, err := r.Home()
 		if err != nil {
 			return "", err
 		}
-		return r.joinOS(home, "AppData", "Roaming", appDirName), nil
+		return r.joinOS(home, "AppData", "Roaming", AppDirName), nil
 	}
 	if xdg := r.env("XDG_CONFIG_HOME"); xdg != "" {
-		return filepath.Join(xdg, appDirName), nil
+		return filepath.Join(xdg, AppDirName), nil
 	}
 	home, err := r.Home()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(home, ".config", appDirName), nil
+	return filepath.Join(home, ".config", AppDirName), nil
 }
 
 // DataDir returns the machine-local ops-kit mutable data directory (machine kit.lock, SQLite DBs).
@@ -143,22 +145,22 @@ func (r Resolver) DataDir() (string, error) {
 	}
 	if r.GOOS == "windows" {
 		if localAppData := r.env("LOCALAPPDATA"); localAppData != "" {
-			return r.joinOS(localAppData, appDirName), nil
+			return r.joinOS(localAppData, AppDirName), nil
 		}
 		home, err := r.Home()
 		if err != nil {
 			return "", err
 		}
-		return r.joinOS(home, "AppData", "Local", appDirName), nil
+		return r.joinOS(home, "AppData", "Local", AppDirName), nil
 	}
 	if xdg := r.env("XDG_DATA_HOME"); xdg != "" {
-		return filepath.Join(xdg, appDirName), nil
+		return filepath.Join(xdg, AppDirName), nil
 	}
 	home, err := r.Home()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(home, ".local", "share", appDirName), nil
+	return filepath.Join(home, ".local", "share", AppDirName), nil
 }
 
 // ProfilePath returns <config-dir>/profile.yaml.

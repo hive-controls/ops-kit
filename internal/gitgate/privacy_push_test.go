@@ -16,7 +16,7 @@ func updateLine(localRef, localSHA, remoteRef, remoteSHA string) string {
 
 func (f *fixture) prePush(stdin string) error {
 	f.t.Helper()
-	return gitgate.RunPrePushWithOptions(f.repo, "", strings.NewReader(stdin), gitgate.PrePushOptions{RemoteName: "origin", RemoteURL: f.remote})
+	return gitgate.RunPrePushWithOptions(f.repo, "", strings.NewReader(stdin), gitgate.PrePushOptions{RemoteName: "origin", RemoteURL: f.remote, DataDir: os.Getenv("OPSKIT_DATA_DIR")})
 }
 
 // scanPush scans what pushing the updates would publish, taking what the remote has from the
@@ -171,11 +171,15 @@ func TestPrePushRepoConfigCannotDisableTheList(t *testing.T) {
 		t.Fatalf("git_gate: false must not switch the private list off: %v", err)
 	}
 
-	// Control: with no list configured the repository's own opt-out still applies.
+	// Control: with no list configured the repository's own opt-out still applies, once a human approved it.
 	g := newFixture(t, true, "policy:\n  git_gate: false\n")
 	sha = g.commit(commitSpec{Msg: "feat: x", Author: identity{"Carol", personalEmail}})
+	if err := g.prePush(updateLine("refs/heads/topic", sha, "refs/heads/topic", zeroSHAForTest)); err == nil || !strings.Contains(err.Error(), "git-gate trust --policy") {
+		t.Fatalf("an unapproved git_gate: false leaves the gate on and names the approval command: %v", err)
+	}
+	approvePolicy(t, g.repo, "git_gate:false")
 	if err := g.prePush(updateLine("refs/heads/topic", sha, "refs/heads/topic", zeroSHAForTest)); err != nil {
-		t.Fatalf("no list configured and git_gate false: the opt-out stands: %v", err)
+		t.Fatalf("no list configured and git_gate false approved: the opt-out stands: %v", err)
 	}
 
 	// A repository cannot name a list: the key is not in its schema.

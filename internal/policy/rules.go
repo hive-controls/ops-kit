@@ -11,17 +11,18 @@ import (
 )
 
 // toolPaths checks the file paths of a (non-shell) tool call and records every finding.
-func (s *scan) toolPaths(ps []string, baseDir string) {
+func (s *scan) toolPaths(toolName string, ps []string, baseDir string) {
+	pos := toolPosition(toolName)
 	for _, p := range ps {
 		if strings.TrimSpace(p) == "" {
 			continue
 		}
-		if isOverrideArtifactPath(baseDir, p) {
+		if what, ok := s.guardFile(baseDir, p, pos); ok {
 			s.add(&ruleFinding{
 				RuleID:    ruleOverrideTamper,
-				Reason:    fmt.Sprintf("direct tool access to override token path %q is prohibited", p),
+				Reason:    fmt.Sprintf("direct tool access to %s %q is prohibited", what, p),
 				ActionKey: "override-tamper:" + filepath.ToSlash(p),
-				Guidance:  "use 'opskit override' from an interactive terminal instead of modifying ~/.opskit/override files",
+				Guidance:  guardGuidance,
 			})
 		}
 		if isSecretTarget(baseDir, p, s.pol.ExtraSecretPaths) {
@@ -37,20 +38,6 @@ func (s *scan) toolPaths(ps []string, baseDir string) {
 			})
 		}
 	}
-}
-
-func isOverrideArtifactPath(baseDir, p string) bool {
-	norm := strings.ToLower(path.Clean(strings.ReplaceAll(strings.TrimSpace(p), `\`, `/`)))
-	if strings.Contains(norm, "/.opskit/override") || strings.HasPrefix(norm, ".opskit/override") {
-		return true
-	}
-	if baseDir != "" {
-		resolved := strings.ToLower(filepath.ToSlash(resolveAbsForCompare(baseDir, p)))
-		if strings.Contains(resolved, "/.opskit/override") {
-			return true
-		}
-	}
-	return false
 }
 
 func isSettingsLocalPath(p string) bool {
@@ -92,19 +79,12 @@ func matchesExtraSecret(candidate string, extraSecrets []string) bool {
 func (s *scan) commandRules(cmd string, args []string, assigns map[string]string, baseDir string) {
 	norm := normalizeCommandName(cmd)
 
-	// Guard against override token tampering via any shell command (touch, rm, cat, mv, cp, chmod, etc.).
-	// override-tamper and secret-file-access are the permanent floor (see registry.go): never gated by `disabled`.
-	for _, arg := range args {
-		if isOverrideArtifactPath(baseDir, arg) {
-			s.add(&ruleFinding{
-				RuleID:    ruleOverrideTamper,
-				Reason:    fmt.Sprintf("command %q targets protected override file %q", norm, arg),
-				ActionKey: "override-tamper:" + norm,
-				Guidance:  "override tokens can only be created via 'opskit override' from an interactive terminal",
-			})
-			break
-		}
+	// The guard's own files, judged by the names the command writes and where (guardfiles.go).
+	if cwdCommands[norm] {
+		s.cwdMoved = true
 	}
+	// override-tamper and secret-file-access are the permanent floor (see registry.go): never gated by `disabled`.
+	s.guardArgs(norm, args, baseDir)
 
 	// The commands that grant what the floor withholds are for a person at their own terminal, never for an
 	// agent tool call (permanent, like the tokens they write).
@@ -702,6 +682,9 @@ func isCatastrophicTarget(target, baseDir, scopeRoot string) bool {
 	return false
 }
 
+// gitRunsHooks are the git subcommands that run git-gate's hooks.
+var gitRunsHooks = map[string]bool{"commit": true, "push": true, "merge": true, "am": true, "rebase": true, "cherry-pick": true, "revert": true}
+
 func evaluateGitCommand(args []string, assigns map[string]string, pol formats.PolicyConfig, disabled map[string]bool) []*ruleFinding {
 	var out []*ruleFinding
 	// Parse global git flags (-C dir, -c k=v, --git-dir=..., --work-tree=...) to find subcommand.
@@ -764,6 +747,22 @@ func evaluateGitCommand(args []string, assigns map[string]string, pol formats.Po
 					Reason:    fmt.Sprintf("git %s with %q bypasses repository safety hooks", sub, a),
 					ActionKey: "git:" + sub + ":no-verify",
 				})
+			}
+		}
+	}
+
+	// git-gate finds its trust ledger through these variables: set on a git command that runs hooks, they point
+	// the gate at a ledger the caller wrote, which skips its checks as surely as --no-verify. (Set by an earlier
+	// export, they are not seen: SECURITY.md limit 7.)
+	if !disabled["git-no-verify"] && gitRunsHooks[sub] {
+		for k := range assigns {
+			if _, ok := opskitDirVars[strings.ToUpper(k)]; ok {
+				out = append(out, &ruleFinding{
+					RuleID:    "git-no-verify",
+					Reason:    fmt.Sprintf("git %s with %s set inline points git-gate at another trust ledger, which bypasses its checks", sub, k),
+					ActionKey: "git:" + sub + ":env-redirect",
+				})
+				break
 			}
 		}
 	}

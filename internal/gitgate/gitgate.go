@@ -54,14 +54,26 @@ func RunPreCommitWithOptions(repoRoot, overridesDir string, opts PreCommitOption
 	if err != nil {
 		return err
 	}
+	pol, approval := repoPolicy(opts.DataDir, repoRoot, cfg)
+	if pol.GitGate != nil && !*pol.GitGate {
+		return nil
+	}
+	if err := runPreCommit(repoRoot, overridesDir, cfg, pol, approval, opts); err != nil {
+		return fmt.Errorf("%w%s", err, gateApprovalNote(approval, policy.WeakenGitGateOff))
+	}
+	return nil
+}
+
+// repoPolicy is the repository's policy with every weakening no human approved removed (see ApplyPolicyApproval).
+func repoPolicy(dataDir, repoRoot string, cfg formats.OpskitConfig) (formats.PolicyConfig, PolicyApproval) {
 	var pol formats.PolicyConfig
 	if cfg.Policy != nil {
 		pol = *cfg.Policy
 	}
-	if pol.GitGate != nil && !*pol.GitGate {
-		return nil
-	}
+	return ApplyPolicyApproval(dataDir, repoRoot, pol)
+}
 
+func runPreCommit(repoRoot, overridesDir string, cfg formats.OpskitConfig, pol formats.PolicyConfig, approval PolicyApproval, opts PreCommitOptions) error {
 	// Optional protected-branch commit guard runs BEFORE len(staged)==0 so `git commit --allow-empty`
 	// on main/master is blocked cleanly as well. Its override is checked here and consumed only after every
 	// other check below has passed, so a commit blocked later never spends it.
@@ -71,8 +83,8 @@ func RunPreCommitWithOptions(repoRoot, overridesDir string, opts PreCommitOption
 			actionKey := "commit:" + branch
 			p, missing := checkGateOverrides(overridesDir, []policy.OverrideNeed{{RuleID: rulePreCommit, ActionKey: actionKey, ScopeRoot: repoRoot}})
 			if len(missing) > 0 {
-				return fmt.Errorf("git-gate pre-commit blocked direct commit on protected branch %q (create a feature branch; %s)",
-					branch, policy.OverrideInstruction(rulePreCommit, actionKey, repoRoot))
+				return fmt.Errorf("git-gate pre-commit blocked direct commit on protected branch %q (create a feature branch; %s)%s",
+					branch, policy.OverrideInstruction(rulePreCommit, actionKey, repoRoot), gateApprovalNote(approval, policy.WeakenAllowDirectMain))
 			}
 			pending = p
 		}
@@ -261,13 +273,18 @@ func RunCommitMsg(repoRoot, msgPath string) error {
 	if err != nil {
 		return err
 	}
-	var pol formats.PolicyConfig
-	if cfg.Policy != nil {
-		pol = *cfg.Policy
-	}
+	dataDir, _ := paths.Default().DataDir()
+	pol, approval := repoPolicy(dataDir, repoRoot, cfg)
 	if pol.GitGate != nil && !*pol.GitGate {
 		return nil
 	}
+	if err := runCommitMsg(repoRoot, msgPath, cfg, pol); err != nil {
+		return fmt.Errorf("%w%s", err, gateApprovalNote(approval, policy.WeakenGitGateOff))
+	}
+	return nil
+}
+
+func runCommitMsg(repoRoot, msgPath string, cfg formats.OpskitConfig, pol formats.PolicyConfig) error {
 	if strings.TrimSpace(msgPath) == "" {
 		return fmt.Errorf("git-gate commit-msg: commit message file path is required")
 	}
@@ -314,10 +331,14 @@ func RunPrePushWithOptions(repoRoot, overridesDir string, stdin io.Reader, opts 
 	if err != nil {
 		return err
 	}
-	var pol formats.PolicyConfig
-	if cfg.Policy != nil {
-		pol = *cfg.Policy
+	pol, approval := repoPolicy(opts.DataDir, repoRoot, cfg)
+	if err := runPrePush(repoRoot, overridesDir, stdin, cfg, pol, approval, opts); err != nil {
+		return fmt.Errorf("%w%s", err, gateApprovalNote(approval, policy.WeakenGitGateOff))
 	}
+	return nil
+}
+
+func runPrePush(repoRoot, overridesDir string, stdin io.Reader, cfg formats.OpskitConfig, pol formats.PolicyConfig, approval PolicyApproval, opts PrePushOptions) error {
 	// Read the pushed refs once: the protected-branch loop and the privacy scan both need them.
 	var updates []PushUpdate
 	if stdin != nil {
@@ -381,8 +402,12 @@ func RunPrePushWithOptions(repoRoot, overridesDir string, stdin io.Reader, opts 
 			if _, dup := blocked[need]; !dup {
 				needs = append(needs, need)
 			}
-			blocked[need] = fmt.Sprintf("git-gate pre-push blocked %s protected branch %q (%s)",
-				what, branch, policy.OverrideInstruction(rulePrePush, actionKey, repoRoot))
+			note := ""
+			if actionKind == "push" {
+				note = gateApprovalNote(approval, policy.WeakenAllowDirectMain)
+			}
+			blocked[need] = fmt.Sprintf("git-gate pre-push blocked %s protected branch %q (%s)%s",
+				what, branch, policy.OverrideInstruction(rulePrePush, actionKey, repoRoot), note)
 		}
 		if err := scanner.Err(); err != nil {
 			return err

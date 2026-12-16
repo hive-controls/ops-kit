@@ -22,7 +22,13 @@ type ProxyOptions struct {
 	Args         []string
 	RepoRoot     string
 	OverridesDir string
+	// Policy is the repository policy without its unapproved weakenings; Unapproved, ApprovalRoot and ApprovalErr
+	// explain them in a block message (see policy.Request).
 	Policy       formats.PolicyConfig
+	Unapproved   []string
+	ApprovalRoot string
+	ApprovalErr  error
+	DataDir      string
 }
 
 type proxyToolCallParams struct {
@@ -185,6 +191,10 @@ func inspectProxyToolCall(opts ProxyOptions, rawParams json.RawMessage) (string,
 		RepoRoot:     opts.RepoRoot,
 		Policy:       opts.Policy,
 		OverridesDir: opts.OverridesDir,
+		DataDir:      opts.DataDir,
+		Unapproved:   opts.Unapproved,
+		ApprovalRoot: opts.ApprovalRoot,
+		ApprovalErr:  opts.ApprovalErr,
 	})
 	if res.Decision == policy.DecisionDeny {
 		return res.Reason, true

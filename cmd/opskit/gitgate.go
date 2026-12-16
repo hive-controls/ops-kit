@@ -13,6 +13,7 @@ import (
 	"github.com/hive-controls/ops-kit/internal/gitgate"
 	"github.com/hive-controls/ops-kit/internal/harness"
 	"github.com/hive-controls/ops-kit/internal/paths"
+	"github.com/hive-controls/ops-kit/internal/policy"
 )
 
 func runGitGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -22,7 +23,7 @@ func runGitGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	sub := args[0]
 	if sub == "help" || sub == "-h" || sub == "--help" {
-		fmt.Fprintln(stdout, "usage: opskit git-gate <install|trust|pre-commit|commit-msg|pre-push|scan-commits|scan-text> [flags]")
+		fmt.Fprintln(stdout, "usage: opskit git-gate <install|trust [--policy]|pre-commit|commit-msg|pre-push|scan-commits|scan-text> [flags]")
 		return 0
 	}
 	switch sub {
@@ -38,7 +39,12 @@ func runGitGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	forceFlag := fs.Bool("force", false, "overwrite modified .githooks/* files with a 0600 backup (install only)")
 	stageFlag := fs.Bool("stage", false, "update tracked git index exec bits for .githooks/* (install only)")
 	chainExistingFlag := fs.Bool("chain-existing", false, "preserve custom .githooks/{pre-commit,pre-push} as .legacy and register argv in .opskit.yaml (install only)")
+	policyFlag := fs.Bool("policy", false, "approve the settings of the repository's .opskit.yaml that switch part of the policy floor off (trust only)")
 	if err := fs.Parse(args[1:]); err != nil {
+		return 2
+	}
+	if *policyFlag && sub != "trust" {
+		fmt.Fprintln(stderr, "opskit git-gate: --policy is a flag of 'git-gate trust'")
 		return 2
 	}
 
@@ -104,6 +110,9 @@ func runGitGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 0
 
 	case "trust":
+		if *policyFlag {
+			return runGitGateTrustPolicyWithDeps(repoRoot, dataDir, stdinGate(stdin), stdout, stderr)
+		}
 		return runGitGateTrustWithDeps(repoRoot, dataDir, stdinGate(stdin), stdout, stderr)
 
 	case "pre-commit":
@@ -214,6 +223,66 @@ func runGitGateTrustWithDeps(
 	for _, c := range prePushCmds {
 		fmt.Fprintf(stdout, "  - pre_push %s: %q\n", c.Name, c.Argv)
 	}
+	return 0
+}
+
+// runGitGateTrustPolicyWithDeps approves, for the repository at repoRoot, every setting of its .opskit.yaml that
+// switches part of the policy floor off (policy.Weakenings), replacing the earlier approval. It runs only for a human
+// at a terminal and records the items only after the person typed yes to the list of what each switches off and the
+// repository it applies to (humanGate). The approval is pinned to the enclosing git repository (gitgate.PolicyApprovalRoot) and covers exactly the items listed.
+// With no item, any earlier approval is removed without asking.
+func runGitGateTrustPolicyWithDeps(
+	repoRoot, dataDir string,
+	gate humanGate,
+	stdout, stderr io.Writer,
+) int {
+	if !gate.admit("git-gate trust --policy", stderr) {
+		return 1
+	}
+	root := gitgate.PolicyApprovalRoot(repoRoot)
+	opskitPath := filepath.Join(root, ".opskit.yaml")
+	var pol formats.PolicyConfig
+	if err := paths.RejectSymlinks(root, opskitPath); err != nil {
+		fmt.Fprintf(stderr, "opskit git-gate trust --policy: %v\n", err)
+		return 1
+	}
+	raw, err := os.ReadFile(opskitPath)
+	switch {
+	case err == nil:
+		cfg, perr := formats.LoadOpskitYAML(raw)
+		if perr != nil {
+			fmt.Fprintf(stderr, "opskit git-gate trust --policy: parse .opskit.yaml: %v\n", perr)
+			return 1
+		}
+		if cfg.Policy != nil {
+			pol = *cfg.Policy
+		}
+	case !os.IsNotExist(err):
+		fmt.Fprintf(stderr, "opskit git-gate trust --policy: read .opskit.yaml: %v\n", err)
+		return 1
+	}
+	items := policy.Weakenings(pol)
+	if len(items) == 0 {
+		if err := gitgate.RecordPolicyApproval(dataDir, root, nil); err != nil {
+			fmt.Fprintf(stderr, "opskit git-gate trust --policy: %v\n", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "%s asks for no setting that switches part of the policy floor off; any earlier approval is removed\n", opskitPath)
+		return 0
+	}
+	grant := []string{fmt.Sprintf("approval of these settings of %s, which switch part of the policy floor off for %s and its git worktrees:", opskitPath, root)}
+	for _, it := range items {
+		grant = append(grant, fmt.Sprintf("- %s: %s", it, policy.WeakeningDescription(it)))
+	}
+	if !gate.confirm("git-gate trust --policy", grant, stderr) {
+		return 1
+	}
+	if err := gitgate.RecordPolicyApproval(dataDir, root, items); err != nil {
+		fmt.Fprintf(stderr, "opskit git-gate trust --policy: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "approved for %s: %s\n", root, strings.Join(items, ", "))
+	fmt.Fprintln(stdout, "a setting added later to .opskit.yaml takes effect only after you run this command again; an approved setting that is removed and later comes back takes effect again without asking (run this command again to drop approvals the file no longer asks for)")
 	return 0
 }
 

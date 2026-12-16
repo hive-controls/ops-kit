@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/hive-controls/ops-kit/internal/doctor"
+	"github.com/hive-controls/ops-kit/internal/gitgate"
 	"github.com/hive-controls/ops-kit/internal/harness"
 	"github.com/hive-controls/ops-kit/internal/harness/claude"
 	"github.com/hive-controls/ops-kit/internal/paths"
@@ -24,6 +25,13 @@ const (
 )
 
 func runHooksWiringWithPolicy(t *testing.T, opskitYAML string, w wiring) doctor.CheckResult {
+	t.Helper()
+	return runHooksWiringApproved(t, opskitYAML, w, nil)
+}
+
+// runHooksWiringApproved is runHooksWiringWithPolicy with the weakening items approve recorded for the repository
+// in the machine trust ledger first (as opskit git-gate trust --policy does).
+func runHooksWiringApproved(t *testing.T, opskitYAML string, w wiring, approve []string) doctor.CheckResult {
 	t.Helper()
 	t.Setenv("PATH", "")
 	root := t.TempDir()
@@ -48,6 +56,14 @@ func runHooksWiringWithPolicy(t *testing.T, opskitYAML string, w wiring) doctor.
 	}
 	if opskitYAML != "" {
 		if err := os.WriteFile(filepath.Join(repo, ".opskit.yaml"), []byte(opskitYAML), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(approve) > 0 {
+		if err := os.MkdirAll(envMap["OPSKIT_DATA_DIR"], 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := gitgate.RecordPolicyApproval(envMap["OPSKIT_DATA_DIR"], repo, approve); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -117,8 +133,8 @@ func TestHooksWiringPermanentRuleWordingPerMechanismState(t *testing.T) {
 					t.Fatalf("message %q must not contain %q", r.Message, bad)
 				}
 			}
-			if strings.Contains(r.Message, "git-force-push") {
-				t.Fatalf("a legitimately disableable rule must not be reported: %q", r.Message)
+			if got, _ := r.Details["policy_weakenings_unapproved"].([]string); len(got) != 1 || got[0] != "disabled_rules:git-force-push" {
+				t.Fatalf("a disableable rule is reported only as an unapproved weakening, got %+v", r.Details)
 			}
 			if r.Hint == "" {
 				t.Fatalf("expected remediation hint, got %+v", r)
@@ -175,10 +191,36 @@ func TestHooksWiringNotesUnrecognizedDisabledRulesWithoutWarning(t *testing.T) {
 }
 
 func TestHooksWiringSilentForCleanDisabledRules(t *testing.T) {
-	for _, y := range []string{"", "version: 1\nprofile: standard\n", "version: 1\nprofile: standard\npolicy:\n  disabled_rules: [git-force-push, rtk-compaction]\n"} {
+	for _, y := range []string{"", "version: 1\nprofile: standard\n", "version: 1\nprofile: standard\npolicy:\n  disabled_rules: [rtk-compaction]\n"} {
 		r := runHooksWiringWithPolicy(t, y, wiringNone)
 		if r.Status != doctor.StatusPass || strings.Contains(r.Message, "disabled_rules") {
 			t.Fatalf("expected untouched pass for %q, got %+v", y, r)
 		}
+	}
+}
+
+// A setting that switches part of the floor off is reported as not in effect, with the command a human runs,
+// until it is approved; once approved it is reported as in effect, without a warning.
+func TestHooksWiringReportsPolicyWeakeningApproval(t *testing.T) {
+	y := "version: 1\nprofile: standard\npolicy:\n  disabled_rules: [git-force-push]\n  allow_direct_main: true\n"
+	r := runHooksWiringWithPolicy(t, y, wiringNone)
+	if r.Status != doctor.StatusWarn || !strings.Contains(r.Message, "not approved on this machine") ||
+		!strings.Contains(r.Hint, "opskit git-gate trust --policy") {
+		t.Fatalf("an unapproved weakening must warn and name the approval command, got %+v", r)
+	}
+	if got, _ := r.Details["policy_weakenings_unapproved"].([]string); len(got) != 2 {
+		t.Fatalf("expected both items unapproved, got %+v", r.Details)
+	}
+
+	r = runHooksWiringApproved(t, y, wiringNone, []string{"allow_direct_main", "disabled_rules:git-force-push"})
+	if r.Status != doctor.StatusPass || !strings.Contains(r.Message, "approved on this machine and in effect") {
+		t.Fatalf("an approved weakening is reported as in effect without a warning, got %+v", r)
+	}
+
+	// Approval of a narrower set: the item added later is reported as not approved.
+	r = runHooksWiringApproved(t, y, wiringNone, []string{"allow_direct_main"})
+	got, _ := r.Details["policy_weakenings_unapproved"].([]string)
+	if r.Status != doctor.StatusWarn || len(got) != 1 || got[0] != "disabled_rules:git-force-push" {
+		t.Fatalf("a widened set must report the new item as unapproved, got %+v", r)
 	}
 }

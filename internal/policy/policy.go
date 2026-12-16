@@ -37,6 +37,16 @@ type Request struct {
 	RTKRewrite   bool
 	OverridesDir string
 	LookPath     func(string) (string, error)
+	// DataDir is the machine data directory; the guard's own files there (trust ledgers, daemon token) are
+	// protected like the override tokens.
+	DataDir string
+	// Unapproved lists the weakening items (see Weakenings) the repository's .opskit.yaml asks for that no human
+	// approved; Policy no longer carries them. A block they would have released names them and ApprovalRoot.
+	Unapproved   []string
+	ApprovalRoot string
+	// ApprovalErr is set when the approvals could not be read (an unreadable or corrupt trust ledger): Unapproved
+	// then holds every weakening asked for, and a block says the ledger is the cause.
+	ApprovalErr error
 }
 
 // Result reports the deterministic outcome of Evaluate. When a call raises several findings, RuleID, Reason and
@@ -124,7 +134,8 @@ func Decide(req Request) Decision {
 	}
 
 	sc := newScan(req.Policy, disabled, scopeRoot)
-	sc.toolPaths(req.Paths, baseDir)
+	sc.dataDir = strings.TrimSpace(req.DataDir)
+	sc.toolPaths(req.ToolName, req.Paths, baseDir)
 	for _, cmd := range append([]string{req.Command}, req.Commands...) {
 		if strings.TrimSpace(cmd) != "" {
 			sc.evalShell(cmd, map[string]string{}, 0, baseDir)
@@ -147,6 +158,7 @@ func Decide(req Request) Decision {
 			return Decision{result: blockResult(f, false, scopeRoot, len(sc.findings)-1)}
 		}
 	}
+	note := unapprovedNote(sc.findings, req.Unapproved, req.ApprovalRoot, req.ApprovalErr)
 	needs := make([]OverrideNeed, len(sc.findings))
 	for i, f := range sc.findings {
 		needs[i] = OverrideNeed{RuleID: f.RuleID, ActionKey: f.ActionKey, ScopeRoot: scopeRoot}
@@ -157,13 +169,52 @@ func Decide(req Request) Decision {
 		pending, missing = CheckOverrides(req.OverridesDir, needs)
 	}
 	if len(missing) > 0 {
-		return Decision{result: uncoveredResult(sc.findings, missing, scopeRoot)}
+		return Decision{result: withNote(uncoveredResult(sc.findings, missing, scopeRoot), note, req.ApprovalErr != nil)}
 	}
 	rules := make([]string, 0, len(pending.needs))
 	for _, n := range pending.needs {
 		rules = append(rules, n.RuleID)
 	}
 	return Decision{result: Result{Decision: DecisionAllow, RuleID: sc.findings[0].RuleID}, pending: pending, rules: rules}
+}
+
+// unapprovedNote explains which findings a repository's unapproved weakening asked to release (see WeakeningNote).
+func unapprovedNote(findings []ruleFinding, unapproved []string, approvalRoot string, ledgerErr error) string {
+	if len(unapproved) == 0 {
+		return ""
+	}
+	var items []string
+	seen := map[string]bool{}
+	for _, f := range findings {
+		for _, w := range weakeningsFor(f.RuleID, unapproved) {
+			if !seen[w] {
+				seen[w] = true
+				items = append(items, w)
+			}
+		}
+	}
+	return WeakeningNote(items, approvalRoot, ledgerErr)
+}
+
+// withNote appends note to a deny's reason when it fits, else a short pointer to opskit doctor. The override
+// command already in the reason is never cut.
+func withNote(res Result, note string, unreadable bool) Result {
+	if note == "" {
+		return res
+	}
+	full := res.Reason + " " + cleanText(note)
+	if len(full) <= maxBlockReason {
+		res.Reason = full
+		return res
+	}
+	short := res.Reason + " (this repository's .opskit.yaml asks to switch this check off; that is not approved on this machine: see opskit doctor)"
+	if unreadable {
+		short = res.Reason + " (this repository's .opskit.yaml asks to switch this check off; the approvals on this machine could not be read: fix or remove the file opskit doctor names, then approve again)"
+	}
+	if len(short) <= maxBlockReason {
+		res.Reason = short
+	}
+	return res
 }
 
 // OverrideInstruction tells a human how to allow one blocked action: the override command to paste from an
