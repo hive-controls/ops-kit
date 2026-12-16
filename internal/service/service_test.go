@@ -891,6 +891,53 @@ func TestServiceRestartCrossOSAndInspectManifestBinaryPath(t *testing.T) {
 		}
 	})
 
+	t.Run("windows_taskschd_waits_for_the_daemon_lock_before_run", func(t *testing.T) {
+		home := t.TempDir()
+		manifestDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(manifestDir, WindowsTaskName+".xml"), []byte("<Task/>"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// /End leaves the task Ready at once, but the stopped daemon keeps the lock for a few polls.
+		lockPolls := 0
+		lockHeldAtRun := false
+		runCalled := false
+		opts := Options{
+			TargetOS:     "windows",
+			HomeDir:      home,
+			ManifestDir:  manifestDir,
+			PollInterval: time.Millisecond,
+			DaemonLockHeld: func() bool {
+				lockPolls++
+				return lockPolls <= 3
+			},
+			Exec: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+				switch {
+				case args[0] == "/Query":
+					return []byte("TaskName: \\opskit-daemon\r\nStatus:   Ready\r\n"), nil
+				case args[0] == "/Run":
+					runCalled = true
+					lockHeldAtRun = lockPolls <= 3
+				}
+				return nil, nil
+			},
+		}
+		rep, err := Restart(context.Background(), opts)
+		if err != nil || !rep.Changed || !runCalled {
+			t.Fatalf("Restart = %+v, %v (run called %t)", rep, err, runCalled)
+		}
+		if lockHeldAtRun || lockPolls != 4 {
+			t.Fatalf("/Run started while the lock was held or without waiting: lockHeldAtRun=%t polls=%d", lockHeldAtRun, lockPolls)
+		}
+
+		// A lock that never frees is an error naming the next step, and /Run is never issued.
+		runCalled = false
+		opts.DaemonLockHeld = func() bool { return true }
+		_, err = Restart(context.Background(), opts)
+		if err == nil || runCalled || !strings.Contains(err.Error(), "daemon.lock is still held") || !strings.Contains(err.Error(), "opskit daemon restart") {
+			t.Fatalf("expected a lock-held error and no /Run, got err=%v runCalled=%t", err, runCalled)
+		}
+	})
+
 	t.Run("inspect_manifest_binary_path_all_os", func(t *testing.T) {
 		home := t.TempDir()
 

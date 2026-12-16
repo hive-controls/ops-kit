@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -427,5 +428,39 @@ func TestCLIUpgradeSkipsSyncPlanAndEmitsJSONErrors(t *testing.T) {
 		if rep.Provenance != nil {
 			t.Fatalf("%s: expected nil Provenance, got %+v", tc.name, rep.Provenance)
 		}
+	}
+}
+
+func TestCLIUpgradeNamesAnInstalledBinaryWhoseFollowUpFailed(t *testing.T) {
+	chk := upgrade.CheckResult{
+		CurrentVersion:  "v0.1.0",
+		TargetVersion:   "v0.2.0",
+		UpdateAvailable: true,
+		Location:        upgrade.InstallLocation{TargetPath: "/usr/local/bin/opskit"},
+	}
+	deps := upgradeDeps{
+		checkFn: func(context.Context, upgrade.Options) (upgrade.CheckResult, error) { return chk, nil },
+		applyWithCheckFn: func(_ context.Context, _ upgrade.Options, c upgrade.CheckResult) (upgrade.ApplyResult, error) {
+			// The binary was swapped; the daemon restart that followed failed.
+			return upgrade.ApplyResult{CheckResult: c, Applied: true},
+				errors.New("post-upgrade `opskit daemon restart --if-installed`: exit status 1 (output: the daemon is not running)")
+		},
+		syncPlan: func(context.Context, paths.Resolver) (*syncer.PlanResult, error) { return &syncer.PlanResult{}, nil },
+		isTTY:    func(io.Reader) bool { return false },
+		resolver: paths.Default(),
+	}
+	var out, errBuf bytes.Buffer
+	if code := runUpgradeWithDeps([]string{"--yes", "--json"}, strings.NewReader(""), &out, &errBuf, deps); code != 1 {
+		t.Fatalf("a failed daemon restart must fail the upgrade, got code=%d", code)
+	}
+	var rep upgradeJSONReport
+	if err := unmarshalEnvelopeData(out.Bytes(), &rep); err != nil {
+		t.Fatalf("invalid JSON output %q: %v", out.String(), err)
+	}
+	if !rep.Applied || rep.DaemonRestarted || !strings.Contains(rep.Error, "is installed at /usr/local/bin/opskit") || !strings.Contains(rep.Error, "the daemon is not running") {
+		t.Fatalf("report does not say the binary is installed and the daemon is down: %+v", rep)
+	}
+	if !strings.Contains(errBuf.String(), "post-upgrade step failed") {
+		t.Fatalf("stderr does not name the failed step: %q", errBuf.String())
 	}
 }

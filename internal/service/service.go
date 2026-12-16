@@ -71,6 +71,12 @@ type Options struct {
 	ManifestDir  string        // optional manifest directory override (primarily for tests)
 	PollInterval time.Duration // optional restart stop-poll interval (defaults to 100ms)
 	Now          func() time.Time
+	// DaemonLockHeld optionally reports whether a daemon holds the lock of the data
+	// directory the service serves. Restart on Windows uses it to wait, after the
+	// task is stopped, until the stopped daemon has released the lock; the next
+	// instance exits at once when it starts while the lock is still held. Nil skips
+	// the wait.
+	DaemonLockHeld func() bool
 }
 
 // CommandRecord records an invoked service-control command and its redacted output.
@@ -217,7 +223,9 @@ func Status(ctx context.Context, opts Options) (StatusReport, error) {
 	return rep, nil
 }
 
-// Restart restarts the installed daemon service for the resolved target OS.
+// Restart restarts the installed daemon service for the resolved target OS. A nil
+// error means the OS accepted the restart, not that the new daemon is serving;
+// the caller confirms that (see daemon.AwaitStart).
 func Restart(ctx context.Context, opts Options) (ActionReport, error) {
 	mgr, err := resolveManager(opts.TargetOS)
 	if err != nil {
@@ -1807,6 +1815,29 @@ func (m *taskSchedulerManager) Restart(ctx context.Context, opts Options) (Actio
 		}
 	}
 
+	// The task reports non-Running once the process is terminated, but the lock is
+	// released only when the operating system has torn the process down. Starting
+	// before that makes the new daemon exit on "daemon already running".
+	if opts.DaemonLockHeld != nil {
+		const maxLockPolls = 100
+		released := false
+		for i := 0; i < maxLockPolls; i++ {
+			if !opts.DaemonLockHeld() {
+				released = true
+				break
+			}
+			if i == maxLockPolls-1 {
+				break
+			}
+			if err := sleepContext(ctx, pollInterval); err != nil {
+				return report, err
+			}
+		}
+		if !released {
+			return report, fmt.Errorf("daemon.lock is still held after windows task %s was stopped: a daemon this service does not control is running, or the stopped one has not exited; stop it, then run `opskit daemon restart`", WindowsTaskName)
+		}
+	}
+
 	var runErr error
 	for attempt := 0; attempt < 3; attempt++ {
 		runRec, err := runExec(ctx, opts.Exec, "schtasks.exe", "/Run", "/TN", WindowsTaskName)
@@ -1831,6 +1862,18 @@ func (m *taskSchedulerManager) Restart(ctx context.Context, opts Options) (Actio
 		}
 	}
 	return report, runErr
+}
+
+// sleepContext waits d, or returns ctx.Err() when ctx ends first.
+func sleepContext(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func isWindowsTaskNotFound(output string, err error) bool {
