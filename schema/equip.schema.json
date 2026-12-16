@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/hive-controls/ops-kit/main/schema/equip.schema.json",
+  "title": "EquipConfig",
+  "description": "Machine-global equip.yaml mapping secret names and providers to non-plaintext references only.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version"],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "version": {
+      "type": "integer",
+      "const": 1
+    },
+    "secrets": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Z][A-Z0-9_]*$"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^(env\\.[A-Z][A-Z0-9_]*|bws:[^\\s]+|keychain:[^\\s]+|credman:[^\\s]+|file:[^\\s#]+#[^\\s#]+)$"
+      }
+    },
+    "providers": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  }
+}

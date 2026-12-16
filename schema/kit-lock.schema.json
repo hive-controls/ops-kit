@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/hive-controls/ops-kit/main/schema/kit-lock.schema.json",
+  "title": "KitLock",
+  "description": "Dual-scope heal-vs-protect sync ledger tracking either repo-scope or machine-scope targets.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "scope", "entries"],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "version": {
+      "type": "integer",
+      "const": 1
+    },
+    "scope": {
+      "type": "string",
+      "enum": ["repo", "machine"]
+    },
+    "entries": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sha256", "mode"],
+        "properties": {
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "mode": {
+            "type": "string",
+            "enum": ["file", "subtree"]
+          },
+          "adapter": {
+            "type": "string",
+            "minLength": 1
+          },
+          "managed_keys": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "updated_at": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  }
+}

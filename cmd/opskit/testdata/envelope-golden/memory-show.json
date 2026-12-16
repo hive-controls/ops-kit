@@ -1,0 +1,1 @@
+{"source":"local","entry":{"id":"surface-mem-0001","title":"Surface guardrail rule","kind":"decision","scope":"project","project":"repo-alpha","runtime":"unknown","tags":["surface"],"summary":"A surface guardrail summary","body":"Surface guardrail body"}}

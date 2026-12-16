@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/hive-controls/ops-kit/main/schema/cli-envelope.schema.json",
+  "title": "CLIEnvelope",
+  "description": "The single document every `opskit ... --json` command prints on stdout. `data` is the command's payload moved in unchanged; a payload's own `version` / `schema_version` stays inside `data`. `ok` is true exactly when the process exits 0. On failure `error` is populated and the exit code is non-zero; `data` carries the partial payload where the command already printed one on failure (for example a sync drift plan, a failed lint report, a gated fleet join report) and is null otherwise. `kind` is `<verb>.<sub>`; the full list is the jsonSurfaces table in cmd/opskit/envelope.go, and each kind's `data` is described by its own schema where one exists (kind `adopt.plan` -> adopt-plan.schema.json). `warnings` carries non-fatal conditions that are not part of the payload. `error.code` is the machine contract; `error.message` and `error.hint` are human text, may contain local paths, and must not be parsed. Guarantee: once a registered `--json` surface is reached and `--json` is given as a flag before any positional argument, exactly one envelope is printed. These print usage or human output and no envelope: a group command with no or an unknown subcommand (exit 2), a malformed boolean such as `--json=maybe` (exit 2), `daemon run --json` without `--check`, and `--json` after a positional argument (the flag parser treats it as an ordinary argument, so the command runs in human mode). A `usage` failure before the command knows its mode reports the surface's default kind.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["envelope", "kind", "ok", "data", "warnings", "error"],
+  "properties": {
+    "envelope": { "type": "integer", "const": 1, "description": "Version of this envelope shape. Consumers must reject a number they do not know." },
+    "kind": { "type": "string", "pattern": "^[a-z][a-z0-9-]*\\.[a-z][a-z0-9-]*$" },
+    "ok": { "type": "boolean" },
+    "data": { "description": "The command payload (any JSON value), or null when the command failed before producing one." },
+    "warnings": { "type": "array", "items": { "type": "string" } },
+    "error": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["code", "message", "hint"],
+          "properties": {
+            "code": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$", "description": "Stable machine-readable failure code; `usage` for a rejected invocation, `command_failed` when the command gave no more specific one." },
+            "message": { "type": "string", "minLength": 1 },
+            "hint": { "type": "string", "description": "What to do next; may be empty." }
+          }
+        }
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "ok": { "const": true } }, "required": ["ok"] },
+      "then": { "properties": { "error": { "type": "null" } } },
+      "else": { "properties": { "error": { "type": "object" } } }
+    }
+  ]
+}

@@ -1,0 +1,1 @@
+{"version":1,"profile_path":"<TMP>/cfg/profile.yaml","profile_exists":true,"fleet_index_source":"overlay","overlays":[{"name":"my-fleet","path":"<TMP>/fleet-local","enabled":true,"exists":true,"has_fleet_index":true,"has_providers":true,"has_dispatch_targets":true,"rule_count":0,"skill_count":0}]}

@@ -1,0 +1,332 @@
+######## memory-local-only
+==== search_memory {"query":"MemoryGuard"}
+is_error=false
+Memory search results (use get_memory_entry(id) for full body):
+- ambig-44 [note/ops-kit score=1.00] Ambiguous One — MemoryGuard ambiguous [local]
+- ambig-44 [note/ops-kit score=1.00] Ambiguous Two — MemoryGuard ambiguous [local]
+- global-3 [note/global score=1.00] Global Note — MemoryGuard global [local]
+- shared-2 [pattern/ops-kit score=1.00] Shared Fleet Pattern — MemoryGuard synced across machines [local]
+- local-on [decision/ops-kit score=1.00] Local Guardrail Rule — Short MemoryGuard local summary {guard,rule} [local]
+==== search_memory {"limit":2,"query":"MemoryGuard"}
+is_error=false
+Memory search results (use get_memory_entry(id) for full body):
+- ambig-44 [note/ops-kit score=1.00] Ambiguous One — MemoryGuard ambiguous [local]
+- ambig-44 [note/ops-kit score=1.00] Ambiguous Two — MemoryGuard ambiguous [local]
+==== search_memory {"max_chars":260,"project":"ops-kit","query":"MemoryGuard"}
+is_error=false
+Memory search results (use get_memory_entry(id) for full body):
+- ambig-44 [note/ops-kit score=1.00] Ambiguous One — MemoryGuard ambiguous [local]
+... (truncated: showed 1 of 4 rows within max_chars=260)
+==== search_memory {"query":"MemoryGuard","tag":"guard"}
+is_error=false
+Memory search results (use get_memory_entry(id) for full body):
+- local-on [decision/ops-kit score=1.00] Local Guardrail Rule — Short MemoryGuard local summary {guard,rule} [local]
+==== search_memory {"query":"MemoryGuard","thread":"thr-1"}
+is_error=false
+Memory search results (use get_memory_entry(id) for full body):
+- local-on [decision/ops-kit score=1.00] Local Guardrail Rule — Short MemoryGuard local summary {guard,rule} [local]
+==== search_memory {"query":"nothing-matches-this-zzz"}
+is_error=false
+No memory entries matched.
+==== search_memory {"query":"   "}
+is_error=true
+search_memory: query is required
+==== search_memory {"max_chars":0,"query":"MemoryGuard"}
+is_error=true
+search_memory: max_chars must be a positive integer
+==== get_memory_entry {"id":"local-only-1111"}
+is_error=false
+ID: local-only-1111
+Title: Local Guardrail Rule
+Kind: decision | Scope: project | Project: ops-kit | Runtime: unknown
+Thread: thr-1
+Tags: guard, rule
+Summary: Short MemoryGuard local summary
+
+Detailed body for local guardrail
+==== get_memory_entry {"id":"local-only"}
+is_error=false
+ID: local-only-1111
+Title: Local Guardrail Rule
+Kind: decision | Scope: project | Project: ops-kit | Runtime: unknown
+Thread: thr-1
+Tags: guard, rule
+Summary: Short MemoryGuard local summary
+
+Detailed body for local guardrail
+==== get_memory_entry {"id":"ambig-444"}
+is_error=true
+get_memory_entry: ambiguous id prefix: "ambig-444" matched (ambig-4441, ambig-4442)
+==== get_memory_entry {"id":"no-such-entry"}
+is_error=true
+get_memory_entry: record not found: no-such-entry
+==== get_memory_entry {"id":"../escape"}
+is_error=true
+get_memory_entry: invalid identifier "../escape"
+######## memory-local-plus-fleet
+==== get_memory_entry {"id":"fleet-only-aaaa1111"}
+is_error=true
+get_memory_entry: record not found: fleet-only-aaaa1111
+==== search_memory {"fleet":true,"query":"MemoryGuard"}
+is_error=false
+Memory search results (use get_memory_entry(id) for full body):
+- shared-2 [pattern/ops-kit score=1.00] Shared Fleet Pattern — MemoryGuard synced across machines [local+fleet]
+- collecto [memory-native-file/example-app score=0.85] Cross-Machine Collector Note — Collector body text [fleet@gpu-workstation]
+- ambig-44 [note/ops-kit score=1.00] Ambiguous One — MemoryGuard ambiguous [local]
+- ambig-44 [note/ops-kit score=1.00] Ambiguous Two — MemoryGuard ambiguous [local]
+- global-3 [note/global score=1.00] Global Note — MemoryGuard global [local]
+- fleet-on [decision/ops-kit score=0.50] Fleet Only Decision — Fleet narrative [fleet@box-7]
+- local-on [decision/ops-kit score=1.00] Local Guardrail Rule — Short MemoryGuard local summary {guard,rule} [local]
+==== search_memory {"fleet":true,"limit":3,"query":"MemoryGuard"}
+is_error=false
+Memory search results (use get_memory_entry(id) for full body):
+- collecto [memory-native-file/example-app score=0.85] Cross-Machine Collector Note — Collector body text [fleet@gpu-workstation]
+- ambig-44 [note/ops-kit score=1.00] Ambiguous One — MemoryGuard ambiguous [local]
+- fleet-co [pattern/ops-kit score=0.92] Shared Fleet Pattern — Synced across machines [fleet@mac-studio]
+==== search_memory {"fleet":true,"query":"MemoryGuard","tag":"guard"}
+is_error=false
+Memory search results (use get_memory_entry(id) for full body):
+- local-on [decision/ops-kit score=1.00] Local Guardrail Rule — Short MemoryGuard local summary {guard,rule} [local]
+
+(fleet-only hits suppressed because local thread/tag filter is active)
+==== search_memory {"fleet":true,"max_chars":300,"query":"MemoryGuard"}
+is_error=false
+Memory search results (use get_memory_entry(id) for full body):
+- shared-2 [pattern/ops-kit score=1.00] Shared Fleet Pattern — MemoryGuard synced across machines [local+fleet]
+... (truncated: showed 1 of 7 rows within max_chars=300)
+==== search_memory {"fleet":false,"query":"MemoryGuard"}
+is_error=false
+Memory search results (use get_memory_entry(id) for full body):
+- ambig-44 [note/ops-kit score=1.00] Ambiguous One — MemoryGuard ambiguous [local]
+- ambig-44 [note/ops-kit score=1.00] Ambiguous Two — MemoryGuard ambiguous [local]
+- global-3 [note/global score=1.00] Global Note — MemoryGuard global [local]
+- shared-2 [pattern/ops-kit score=1.00] Shared Fleet Pattern — MemoryGuard synced across machines [local]
+- local-on [decision/ops-kit score=1.00] Local Guardrail Rule — Short MemoryGuard local summary {guard,rule} [local]
+==== get_memory_entry {"id":"fleet-only-aaaa1111"}
+is_error=false
+ID: fleet-only-aaaa1111 [fleet@box-7]
+Origin-ID: orig-aaaa
+Title: Fleet Only Decision
+Repo: ops-kit | Action: decision
+Summary: Fleet only MemoryGuard summary
+
+Narrative:
+Fleet narrative
+
+Fleet body
+==== get_memory_entry {"id":"orig-aaaa"}
+is_error=false
+ID: fleet-only-aaaa1111 [fleet@box-7]
+Origin-ID: orig-aaaa
+Title: Fleet Only Decision
+Repo: ops-kit | Action: decision
+Summary: Fleet only MemoryGuard summary
+
+Narrative:
+Fleet narrative
+
+Fleet body
+==== get_memory_entry {"id":"fleet-only"}
+is_error=false
+ID: fleet-only-aaaa1111 [fleet@box-7]
+Origin-ID: orig-aaaa
+Title: Fleet Only Decision
+Repo: ops-kit | Action: decision
+Summary: Fleet only MemoryGuard summary
+
+Narrative:
+Fleet narrative
+
+Fleet body
+==== get_memory_entry {"id":"collector-dup-1"}
+is_error=false
+ID: collector-dup-1 [fleet@gpu-workstation]
+Title: Cross-Machine Collector Note
+Repo: example-app | Action: memory-native-file
+Summary: Concise ruling summary
+
+Collector body text
+==== get_memory_entry {"id":"collector-dup"}
+is_error=true
+get_memory_entry: ambiguous id prefix: "collector-dup" matched (collector-dup-1, collector-dup-2)
+==== get_memory_entry {"id":"shared-2222"}
+is_error=false
+ID: shared-2222
+Title: Shared Fleet Pattern
+Kind: pattern | Scope: project | Project: ops-kit | Runtime: unknown
+Summary: MemoryGuard synced across machines
+
+Full shared pattern body
+==== get_memory_entry {"id":"superseded-9999"}
+is_error=true
+get_memory_entry: record not found: superseded-9999
+######## memory-fleet-only-nil-store
+==== search_memory {"fleet":true,"query":"MemoryGuard"}
+is_error=false
+Memory search results (use get_memory_entry(id) for full body):
+- collecto [memory-native-file/example-app score=0.85] Cross-Machine Collector Note — Collector body text [fleet@gpu-workstation]
+- fleet-co [pattern/ops-kit score=0.92] Shared Fleet Pattern — Synced across machines [fleet@mac-studio]
+- fleet-on [decision/ops-kit score=0.50] Fleet Only Decision — Fleet narrative [fleet@box-7]
+==== get_memory_entry {"id":"fleet-only-aaaa1111"}
+is_error=false
+ID: fleet-only-aaaa1111 [fleet@box-7]
+Origin-ID: orig-aaaa
+Title: Fleet Only Decision
+Repo: ops-kit | Action: decision
+Summary: Fleet only MemoryGuard summary
+
+Narrative:
+Fleet narrative
+
+Fleet body
+==== get_memory_entry {"id":"missing-when-nil-store"}
+is_error=true
+get_memory_entry: memory store unavailable
+==== search_memory {"query":"MemoryGuard"}
+is_error=true
+search_memory: memory store is unavailable
+######## memory-fleet-default-and-failure
+==== search_memory {"query":"MemoryGuard"}
+is_error=false
+Memory search results (use get_memory_entry(id) for full body):
+- ambig-44 [note/ops-kit score=1.00] Ambiguous One — MemoryGuard ambiguous [local]
+- ambig-44 [note/ops-kit score=1.00] Ambiguous Two — MemoryGuard ambiguous [local]
+- global-3 [note/global score=1.00] Global Note — MemoryGuard global [local]
+- shared-2 [pattern/ops-kit score=1.00] Shared Fleet Pattern — MemoryGuard synced across machines [local]
+- local-on [decision/ops-kit score=1.00] Local Guardrail Rule — Short MemoryGuard local summary {guard,rule} [local]
+
+(fleet search unavailable; local results only: cockpit GET /v1/memory/search (500): boom)
+==== search_memory {"limit":1,"query":"MemoryGuard"}
+is_error=false
+Memory search results (use get_memory_entry(id) for full body):
+- ambig-44 [note/ops-kit score=1.00] Ambiguous One — MemoryGuard ambiguous [local]
+
+(fleet search unavailable; local results only: cockpit GET /v1/memory/search (500): boom)
+######## bus-local-only
+==== bus_manage {"action":"get","id":"fleet-msg-0001-aaaa"}
+is_error=true
+bus_manage get: record not found: fleet-msg-0001-aaaa
+==== bus_manage {"action":"get","id":"fleet-msg-0002-bbbb"}
+is_error=true
+bus_manage get: record not found: fleet-msg-0002-bbbb
+==== bus_manage {"action":"get","id":"fleet-msg-0001"}
+is_error=true
+bus_manage get: record not found: fleet-msg-0001
+==== bus_manage {"action":"get","id":"local-msg-0001-aaaa"}
+is_error=false
+Message local-msg-0001-aaaa [note/unread] from:ops-kit -> ops-kit (2026-01-01T00:00:00Z)
+Subject: Local note
+
+local body
+==== bus_manage {"action":"get","id":"local-msg-0002"}
+is_error=false
+Message local-msg-0002-bbbb [decision/unread] from:ops-kit -> ops-kit (2026-01-01T00:01:00Z)
+Subject: Local read decision
+Read-At: 2026-01-01T00:02:00Z
+
+local read body
+==== bus_manage {"action":"get","id":"nope-nope"}
+is_error=true
+bus_manage get: record not found: nope-nope
+==== bus_manage {"action":"get","id":"bad/id"}
+is_error=true
+bus_manage get: invalid identifier "bad/id"
+==== bus_manage {"action":"get","ids":["a","b"]}
+is_error=true
+bus_manage get: use id (not ids) for single-message action
+==== check_messages {"project":"ops-kit"}
+is_error=false
+Messages for ops-kit:
+- local-ms (2026-01-01T00:00:00Z) from:ops-kit [note/unread] Local note [local-only]
+==== check_messages {"include_read":true,"project":"ops-kit"}
+is_error=false
+Messages for ops-kit:
+- local-ms (2026-01-01T00:01:00Z) from:ops-kit [decision/unread] Local read decision [local-only, read]
+- local-ms (2026-01-01T00:00:00Z) from:ops-kit [note/unread] Local note [local-only]
+==== check_messages {"project":"ops-kit","status":"all"}
+is_error=false
+Messages for ops-kit:
+- local-ms (2026-01-01T00:01:00Z) from:ops-kit [decision/unread] Local read decision [local-only, read]
+- local-ms (2026-01-01T00:00:00Z) from:ops-kit [note/unread] Local note [local-only]
+######## bus-fleet-and-local
+==== bus_manage {"action":"get","id":"fleet-msg-0001-aaaa"}
+is_error=false
+Message fleet-msg-0001-aaaa [handoff/unread] from:peer-app -> ops-kit (2026-01-02T03:04:05Z)
+Subject: Fleet handoff
+
+fleet body one
+==== bus_manage {"action":"get","id":"fleet-msg-0002-bbbb"}
+is_error=false
+Message fleet-msg-0002-bbbb [note/done] from:peer-app -> ops-kit (2026-01-02T03:05:05Z)
+Subject: Fleet read note
+Read-At: 2026-01-02T04:00:00Z
+
+fleet body two
+==== bus_manage {"action":"get","id":"fleet-msg-0001"}
+is_error=false
+Message fleet-msg-0001-aaaa [handoff/unread] from:peer-app -> ops-kit (2026-01-02T03:04:05Z)
+Subject: Fleet handoff
+
+fleet body one
+==== bus_manage {"action":"get","id":"local-msg-0001-aaaa"}
+is_error=false
+Message local-msg-0001-aaaa [note/unread] from:ops-kit -> ops-kit (2026-01-01T00:00:00Z)
+Subject: Local note
+
+local body
+==== bus_manage {"action":"get","id":"local-msg-0002"}
+is_error=false
+Message local-msg-0002-bbbb [decision/unread] from:ops-kit -> ops-kit (2026-01-01T00:01:00Z)
+Subject: Local read decision
+Read-At: 2026-01-01T00:02:00Z
+
+local read body
+==== bus_manage {"action":"get","id":"nope-nope"}
+is_error=true
+bus_manage get: record not found: nope-nope
+==== bus_manage {"action":"get","id":"bad/id"}
+is_error=true
+bus_manage get: invalid identifier "bad/id"
+==== bus_manage {"action":"get","ids":["a","b"]}
+is_error=true
+bus_manage get: use id (not ids) for single-message action
+==== check_messages {"project":"ops-kit"}
+is_error=false
+Messages for ops-kit:
+- fleet-ms (2026-01-02T03:04:05Z) from:peer-app [handoff/unread] Fleet handoff
+==== check_messages {"include_read":true,"project":"ops-kit"}
+is_error=false
+Messages for ops-kit:
+- fleet-ms (2026-01-02T03:05:05Z) from:peer-app [note/done] Fleet read note
+- fleet-ms (2026-01-02T03:04:05Z) from:peer-app [handoff/unread] Fleet handoff
+- local-ms (2026-01-01T00:01:00Z) from:ops-kit [decision/unread] Local read decision [read]
+- local-ms (2026-01-01T00:00:00Z) from:ops-kit [note/unread] Local note
+==== check_messages {"project":"ops-kit","status":"all"}
+is_error=false
+Messages for ops-kit:
+- fleet-ms (2026-01-02T03:05:05Z) from:peer-app [note/done] Fleet read note
+- fleet-ms (2026-01-02T03:04:05Z) from:peer-app [handoff/unread] Fleet handoff
+######## bus-fleet-client-error
+==== bus_manage {"action":"get","id":"fleet-msg-0001-aaaa"}
+is_error=true
+bus_manage get: cockpit GET /v1/bus/messages (403): no (hint: expected read bearer token)
+==== bus_manage {"action":"get","id":"fleet-msg-0002-bbbb"}
+is_error=true
+bus_manage get: cockpit GET /v1/bus/messages (403): no (hint: expected read bearer token)
+==== bus_manage {"action":"get","id":"fleet-msg-0001"}
+is_error=true
+bus_manage get: cockpit GET /v1/bus/messages (403): no (hint: expected read bearer token)
+######## bus-fleet-server-error-falls-back-to-local
+==== bus_manage {"action":"get","id":"local-msg-0001-aaaa"}
+is_error=false
+Message local-msg-0001-aaaa [note/unread] from:ops-kit -> ops-kit (2026-01-01T00:00:00Z)
+Subject: Local note
+
+local body
+==== bus_manage {"action":"get","id":"fleet-msg-0001-aaaa"}
+is_error=true
+bus_manage get: record not found: fleet-msg-0001-aaaa
+==== check_messages {"project":"ops-kit"}
+is_error=false
+Messages for ops-kit (fleet unreachable: cockpit GET /v1/bus/messages (502): HTTP 502; outbox redeliver failed: send outbox local-msg-0001-aaaa: cockpit POST /v1/bus/messages (502): HTTP 502):
+- local-ms (2026-01-01T00:00:00Z) from:ops-kit [note/unread] Local note [local-only]

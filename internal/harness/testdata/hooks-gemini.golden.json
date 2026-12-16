@@ -1,0 +1,54 @@
+{
+  "hooks": {
+    "AfterTool": [
+      {
+        "hooks": [
+          {
+            "command": "opskit hook gemini AfterTool",
+            "name": "opskit-after-tool",
+            "timeout": 9000,
+            "type": "command"
+          }
+        ],
+        "matcher": "*"
+      }
+    ],
+    "BeforeTool": [
+      {
+        "hooks": [
+          {
+            "command": "/opt/user/before",
+            "name": "user-before",
+            "type": "command"
+          }
+        ],
+        "matcher": "run_shell_command"
+      },
+      {
+        "hooks": [
+          {
+            "command": "opskit hook gemini BeforeTool",
+            "name": "opskit-before-tool",
+            "timeout": 9000,
+            "type": "command"
+          }
+        ],
+        "matcher": "*"
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "command": "opskit hook gemini SessionStart",
+            "name": "opskit-session-start",
+            "timeout": 9000,
+            "type": "command"
+          }
+        ],
+        "matcher": "*"
+      }
+    ]
+  },
+  "theme": "dark"
+}

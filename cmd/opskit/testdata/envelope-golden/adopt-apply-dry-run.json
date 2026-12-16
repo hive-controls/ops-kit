@@ -1,0 +1,1 @@
+{"dry_run":true,"plan_sha256":"<SHA256>","applied_count":1,"skipped_count":0,"actions_taken":["strip hook [PreToolUse: bash scripts/missing.sh] from <TMP>/repo-adopt/.claude/settings.json","quarantine .claude/settings.json (empty after strip)"]}

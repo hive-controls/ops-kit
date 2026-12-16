@@ -1,0 +1,57 @@
+{
+  "opskit-guardrails": {
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "command": "opskit hook antigravity PostToolUse",
+            "timeout": 9,
+            "type": "command"
+          }
+        ],
+        "matcher": "*"
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "command": "opskit hook antigravity PreToolUse",
+            "timeout": 9,
+            "type": "command"
+          }
+        ],
+        "matcher": "*"
+      }
+    ],
+    "SessionStart": [
+      {
+        "command": "opskit hook antigravity SessionStart",
+        "timeout": 9,
+        "type": "command"
+      }
+    ],
+    "Stop": [
+      {
+        "command": "opskit hook antigravity Stop",
+        "timeout": 9,
+        "type": "command"
+      }
+    ],
+    "enabled": true
+  },
+  "user-custom": {
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "command": "./scripts/user-pre.sh",
+            "type": "command"
+          }
+        ],
+        "matcher": "run_command"
+      }
+    ],
+    "enabled": true
+  }
+}

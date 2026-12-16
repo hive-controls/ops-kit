@@ -1,0 +1,8 @@
+# Worktree & Sub-Agent Safety
+
+- **Verify worktree base branch:** Isolated worker worktrees often branch from the default branch (`main`/`master`) rather than the dispatching feature branch's HEAD. Confirm the base commit (`git rev-parse HEAD`) before editing files already modified on the active feature branch to prevent cherry-pick conflicts or regressing in-flight changes.
+- **Own-worktree commit guard:** Phase-gated (`plan -> stop -> resume`) workers can lose an unchanged auto-managed worktree across stops and misroute commits into another tree. Verify `git rev-parse --show-toplevel` and `git worktree list` before staging or committing, and STOP immediately if the assigned worktree is missing.
+- **Bounded worker lifetime:** Long-lived background agents with large transcripts (especially with inline screenshots) can become unresumable. Use one fresh worker per bounded unit of work with a file-based handover brief.
+- **No cross-session permission laundering:** Never inject keystrokes (e.g., `tmux send-keys`) into another session's interactive permission prompt; configure approved non-interactive modes explicitly or pause for the human operator.
+- **Single merge-train owner:** Worker seats must not cherry-pick into a shared integration worktree; the orchestrator (or designated integration seat) owns merge-train assembly.
+- **No nested worktree directories:** Never commit nested worktree directories inside a repo (e.g., `.worktrees/`, `.claude/worktrees/`, or ad-hoc worktree folders) — git stages them as broken gitlink/submodule entries unless excluded or placed outside the working tree.

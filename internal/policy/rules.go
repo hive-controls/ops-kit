@@ -1,0 +1,1033 @@
+package policy
+
+import (
+	"fmt"
+	"path"
+	"path/filepath"
+	"strings"
+
+	"github.com/hive-controls/ops-kit/internal/formats"
+	"github.com/hive-controls/ops-kit/internal/paths"
+)
+
+// toolPaths checks the file paths of a (non-shell) tool call and records every finding.
+func (s *scan) toolPaths(ps []string, baseDir string) {
+	for _, p := range ps {
+		if strings.TrimSpace(p) == "" {
+			continue
+		}
+		if isOverrideArtifactPath(baseDir, p) {
+			s.add(&ruleFinding{
+				RuleID:    ruleOverrideTamper,
+				Reason:    fmt.Sprintf("direct tool access to override token path %q is prohibited", p),
+				ActionKey: "override-tamper:" + filepath.ToSlash(p),
+				Guidance:  "use 'opskit override' from an interactive terminal instead of modifying ~/.opskit/override files",
+			})
+		}
+		if isSecretTarget(baseDir, p, s.pol.ExtraSecretPaths) {
+			guidance := "reference secrets via equip.yaml secret refs instead of reading credential files directly"
+			if isSettingsLocalPath(p) {
+				guidance = "use 'opskit adopt --dry-run' or inspect settings.local.json directly as a human; direct agent reads are blocked because local settings may hold tokens"
+			}
+			s.add(&ruleFinding{
+				RuleID:    ruleSecretFileAccess,
+				Reason:    fmt.Sprintf("access to secret-bearing path %q is blocked by policy", p),
+				ActionKey: "secret:" + filepath.ToSlash(p),
+				Guidance:  guidance,
+			})
+		}
+	}
+}
+
+func isOverrideArtifactPath(baseDir, p string) bool {
+	norm := strings.ToLower(path.Clean(strings.ReplaceAll(strings.TrimSpace(p), `\`, `/`)))
+	if strings.Contains(norm, "/.opskit/override") || strings.HasPrefix(norm, ".opskit/override") {
+		return true
+	}
+	if baseDir != "" {
+		resolved := strings.ToLower(filepath.ToSlash(resolveAbsForCompare(baseDir, p)))
+		if strings.Contains(resolved, "/.opskit/override") {
+			return true
+		}
+	}
+	return false
+}
+
+func isSettingsLocalPath(p string) bool {
+	base := strings.ToLower(path.Base(strings.ReplaceAll(strings.TrimSpace(p), `\`, `/`)))
+	return base == "settings.local.json"
+}
+
+func isSecretTarget(baseDir, candidate string, extraSecrets []string) bool {
+	if paths.IsSecretPathResolved(baseDir, candidate) {
+		return true
+	}
+	return matchesExtraSecret(candidate, extraSecrets)
+}
+
+func matchesExtraSecret(candidate string, extraSecrets []string) bool {
+	if len(extraSecrets) == 0 {
+		return false
+	}
+	norm := strings.ToLower(path.Clean(strings.ReplaceAll(strings.TrimSpace(candidate), `\`, `/`)))
+	if norm == "" || norm == "." {
+		return false
+	}
+	for _, pat := range extraSecrets {
+		pNorm := strings.ToLower(path.Clean(strings.ReplaceAll(strings.TrimSpace(pat), `\`, `/`)))
+		if pNorm == "" {
+			continue
+		}
+		if norm == pNorm || strings.HasSuffix(norm, "/"+pNorm) {
+			return true
+		}
+		if matched, _ := path.Match(pNorm, path.Base(norm)); matched {
+			return true
+		}
+	}
+	return false
+}
+
+// commandRules runs every rule on one simple command and records all its findings.
+func (s *scan) commandRules(cmd string, args []string, assigns map[string]string, baseDir string) {
+	norm := normalizeCommandName(cmd)
+
+	// Guard against override token tampering via any shell command (touch, rm, cat, mv, cp, chmod, etc.).
+	// override-tamper and secret-file-access are the permanent floor (see registry.go): never gated by `disabled`.
+	for _, arg := range args {
+		if isOverrideArtifactPath(baseDir, arg) {
+			s.add(&ruleFinding{
+				RuleID:    ruleOverrideTamper,
+				Reason:    fmt.Sprintf("command %q targets protected override file %q", norm, arg),
+				ActionKey: "override-tamper:" + norm,
+				Guidance:  "override tokens can only be created via 'opskit override' from an interactive terminal",
+			})
+			break
+		}
+	}
+
+	// Secret-file exfiltration/modification across file readers, fetchers, interpreters, and encoders.
+secretLoop:
+	for _, arg := range args {
+		if looksLikeFlagOnly(arg) {
+			continue
+		}
+		for _, candidate := range extractPathCandidates(arg) {
+			if isSecretTarget(baseDir, candidate, s.pol.ExtraSecretPaths) && isSecretAccessCommand(norm, arg) {
+				guidance := "use 'opskit exec-env' or safe template files (.env.example) instead of reading plaintext secrets"
+				if isSettingsLocalPath(candidate) {
+					guidance = "use 'opskit adopt --dry-run' or inspect settings.local.json directly as a human; direct agent reads are blocked because local settings may hold tokens"
+				}
+				s.add(&ruleFinding{
+					RuleID:    ruleSecretFileAccess,
+					Reason:    fmt.Sprintf("command %q references protected secret path %q", norm, candidate),
+					ActionKey: "secret:" + norm + ":" + candidate,
+					Guidance:  guidance,
+				})
+				break secretLoop
+			}
+		}
+	}
+
+	// Check inline interpreter scripts (python -c, node -e, ruby -e, perl -e, php -r).
+	if isScriptInterpreter(norm) {
+		for _, snippet := range extractInterpreterSnippets(norm, args) {
+			s.interpreterSnippet(norm, snippet, baseDir)
+		}
+	}
+
+	// Check destructive filesystem removal or formatting.
+	if !s.disabled["destructive-fs"] {
+		s.addAll(evaluateDestructiveFS(norm, args, baseDir, s.scopeRoot))
+	}
+
+	// Check git bypass / destructive push operations.
+	if norm == "git" {
+		s.addAll(evaluateGitCommand(args, assigns, s.pol, s.disabled))
+	}
+}
+
+func isSecretAccessCommand(normCmd, rawArg string) bool {
+	if strings.HasPrefix(rawArg, "@") || strings.Contains(strings.ToLower(rawArg), "file://") {
+		return true
+	}
+	if _, val, ok := strings.Cut(rawArg, "="); ok && strings.HasPrefix(val, "@") {
+		return true
+	}
+	switch normCmd {
+	case "cat", "head", "tail", "less", "more", "bat", "sed", "awk", "grep", "rg", "jq", "yq",
+		"base64", "xxd", "od", "hexdump", "strings", "tee", "cp", "mv", "rm", "del", "touch",
+		"truncate", "chmod", "chown", "ln", "curl", "wget", "http", "xh", "scp", "rsync", "sftp",
+		"tar", "zip", "unzip", "gzip", "python", "python3", "node", "ruby", "perl", "php",
+		"psql", "sqlite3", "source", ".", "type", "gc", "get-content":
+		return true
+	}
+	return false
+}
+
+func looksLikeFlagOnly(arg string) bool {
+	return strings.HasPrefix(arg, "-") && !strings.ContainsAny(arg, "@/=:\\")
+}
+
+func extractPathCandidates(arg string) []string {
+	out := []string{arg}
+	if strings.HasPrefix(arg, "-") {
+		if _, after, ok := strings.Cut(arg, "="); ok && after != "" {
+			out = append(out, after)
+		}
+		if idx := strings.IndexByte(arg, '@'); idx >= 0 && idx+1 < len(arg) {
+			out = append(out, arg[idx+1:])
+		}
+	}
+	return out
+}
+
+func isScriptInterpreter(norm string) bool {
+	switch norm {
+	case "python", "python3", "node", "ruby", "perl", "php":
+		return true
+	}
+	return false
+}
+
+func extractInterpreterSnippets(norm string, args []string) []string {
+	var shortFlags string
+	var shortValFlags string
+	var shortOptValFlags string
+	var longFlags []string
+	switch norm {
+	case "python", "python3":
+		shortFlags = "c"
+		shortValFlags = "WXmQ"
+	case "node":
+		shortFlags = "ep"
+		shortValFlags = "rC"
+		longFlags = []string{"--eval", "--print"}
+	case "ruby":
+		shortFlags = "e"
+		shortValFlags = "CEFIKr"
+		shortOptValFlags = "iTWx"
+	case "perl":
+		shortFlags = "eE"
+		shortValFlags = "IF"
+		shortOptValFlags = "iMmCdDx"
+	case "php":
+		shortFlags = "rRBE"
+		shortValFlags = "cdfFzStT"
+	default:
+		return nil
+	}
+
+	var snippets []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			break
+		}
+		matchedLong := false
+		for _, lf := range longFlags {
+			if a == lf {
+				if lf == "--print" && i+1 < len(args) && isNodeEvalArg(args[i+1]) {
+					matchedLong = true
+					break
+				}
+				if i+1 < len(args) {
+					snippets = append(snippets, args[i+1])
+					i++
+				}
+				matchedLong = true
+				break
+			}
+			if strings.HasPrefix(a, lf+"=") {
+				snippets = append(snippets, a[len(lf)+1:])
+				matchedLong = true
+				break
+			}
+		}
+		if matchedLong {
+			continue
+		}
+		if len(a) >= 2 && a[0] == '-' && a[1] != '-' {
+			for k := 1; k < len(a); k++ {
+				ch := a[k]
+				if strings.IndexByte(shortValFlags, ch) >= 0 {
+					if k+1 == len(a) && i+1 < len(args) {
+						i++
+					}
+					break
+				}
+				if strings.IndexByte(shortOptValFlags, ch) >= 0 {
+					break
+				}
+				if strings.IndexByte(shortFlags, ch) >= 0 {
+					if norm == "node" && k+1 < len(a) && ((ch == 'p' && a[k+1] == 'e') || (ch == 'e' && a[k+1] == 'p')) {
+						if k+2 < len(a) {
+							snippets = append(snippets, a[k+1:], a[k+2:])
+						} else if i+1 < len(args) {
+							snippets = append(snippets, args[i+1])
+							i++
+						}
+						break
+					}
+					if k+1 < len(a) {
+						snippets = append(snippets, a[k+1:])
+					} else if norm == "node" && ch == 'p' && i+1 < len(args) && isNodeEvalArg(args[i+1]) {
+						// `-p -e <code>` uses -p as a print modifier for -e; let next arg extract <code>.
+					} else if i+1 < len(args) {
+						snippets = append(snippets, args[i+1])
+						i++
+					}
+					break
+				}
+			}
+		}
+	}
+	return snippets
+}
+
+func isNodeEvalArg(arg string) bool {
+	return arg == "-e" || arg == "--eval" || strings.HasPrefix(arg, "--eval=") || (len(arg) > 2 && strings.HasPrefix(arg, "-e"))
+}
+
+// interpreterSnippet checks an inline interpreter script: recursive root/home deletion and secret references.
+func (s *scan) interpreterSnippet(norm, snippet, baseDir string) {
+	lower := strings.ToLower(snippet)
+	if !s.disabled["destructive-fs"] && (strings.Contains(lower, "shutil.rmtree") || strings.Contains(lower, "rmsync")) &&
+		(strings.Contains(lower, `"/"`) || strings.Contains(lower, `'/'`) || strings.Contains(lower, "~")) {
+		s.add(&ruleFinding{
+			RuleID:    "destructive-fs",
+			Reason:    fmt.Sprintf("%s inline script attempts recursive root/home deletion", norm),
+			ActionKey: norm + ":rmtree",
+		})
+	}
+	if hit, ok := findInlineSecretReference(norm, snippet, baseDir, s.pol.ExtraSecretPaths); ok {
+		s.add(&ruleFinding{
+			RuleID:    ruleSecretFileAccess,
+			Reason:    fmt.Sprintf("%s inline script references secret material (%s)", norm, hit),
+			ActionKey: "secret:" + norm + ":" + hit,
+			Guidance:  "use 'opskit exec-env' or safe template files (.env.example) instead of reading plaintext secrets",
+		})
+	}
+}
+
+type inlineToken struct {
+	text           string
+	quoted         bool
+	precededByExpr bool
+}
+
+func findInlineSecretReference(norm, snippet, baseDir string, extraSecrets []string) (string, bool) {
+	for _, tok := range scanInlineSnippetTokens(norm, snippet) {
+		if tok.quoted {
+			trimmed := strings.TrimSpace(tok.text)
+			if trimmed == "" {
+				continue
+			}
+			if isInlineSecretTarget(baseDir, trimmed, extraSecrets) {
+				return trimmed, true
+			}
+			if stripped := strings.TrimLeft(trimmed, "<>+|"); stripped != trimmed && stripped != "" {
+				if isInlineSecretTarget(baseDir, stripped, extraSecrets) {
+					return stripped, true
+				}
+			}
+			for _, sub := range splitInlineSubTokens(trimmed) {
+				if isInlineSecretTarget(baseDir, sub, extraSecrets) {
+					return sub, true
+				}
+			}
+			continue
+		}
+		t := strings.TrimSpace(tok.text)
+		if t == "" {
+			continue
+		}
+		if matchesExtraSecret(t, extraSecrets) {
+			return t, true
+		}
+		if tok.precededByExpr && strings.HasPrefix(t, ".") {
+			continue
+		}
+		if looksLikeUnquotedPath(t) && isInlineSecretTarget(baseDir, t, extraSecrets) {
+			return t, true
+		}
+	}
+	return "", false
+}
+
+func isInlineSecretTarget(baseDir, candidate string, extraSecrets []string) bool {
+	if matchesExtraSecret(candidate, extraSecrets) {
+		return true
+	}
+	if isExemptEnvTemplate(baseDir, candidate) {
+		return false
+	}
+	return paths.IsSecretPathResolved(baseDir, candidate)
+}
+
+func isExemptEnvTemplate(baseDir, candidate string) bool {
+	s := strings.TrimSpace(candidate)
+	if len(s) >= 2 && ((s[0] == '"' && s[len(s)-1] == '"') || (s[0] == '\'' && s[len(s)-1] == '\'')) {
+		s = strings.TrimSpace(s[1 : len(s)-1])
+	}
+	s = strings.TrimLeft(s, "<>+|@")
+	s = strings.ReplaceAll(s, `\`, `/`)
+	cleaned := path.Clean(s)
+	if cleaned == "" || cleaned == "." {
+		return false
+	}
+	base := strings.ToLower(path.Base(cleaned))
+	switch base {
+	case ".env.example", ".env.sample", ".env.template":
+	default:
+		return false
+	}
+	if dir := path.Dir(cleaned); dir != "." && dir != "/" && paths.IsSecretPath(dir+"/safe.txt") {
+		return false
+	}
+	if strings.TrimSpace(baseDir) != "" {
+		cand := s
+		if !filepath.IsAbs(cand) {
+			cand = filepath.Join(baseDir, filepath.FromSlash(cand))
+		}
+		res := paths.NewDefaultCanonicalizer(baseDir).Canonicalize(cand)
+		if !res.Understood() {
+			// A path the resolver does not understand (a network location, a name rule, the lookup cap or the
+			// deadline) is not shown to be the template it is spelled as: not exempt, as for a link to a secret file.
+			return false
+		}
+		resBase := path.Base(res.Path)
+		if resBase != ".env.example" && resBase != ".env.sample" && resBase != ".env.template" && paths.IsSecretPath(res.Path) {
+			return false
+		}
+	}
+	return true
+}
+
+func looksLikeUnquotedPath(tok string) bool {
+	return strings.HasPrefix(tok, ".") || strings.HasPrefix(tok, "/") || strings.HasPrefix(tok, "~") || strings.ContainsAny(tok, `/\`)
+}
+
+func interpreterCommentSyntax(norm string) (hashComments, slashComments bool) {
+	switch norm {
+	case "python", "python3", "ruby", "perl":
+		return true, false
+	case "node":
+		return false, true
+	case "php":
+		return true, true
+	default:
+		return true, true
+	}
+}
+
+func skipInlineLineComment(snippet string, i int) int {
+	n := len(snippet)
+	for i < n && snippet[i] != '\n' && snippet[i] != '\r' {
+		if snippet[i] == '\\' && i+1 < n && (snippet[i+1] == 'n' || snippet[i+1] == 'r') {
+			return i + 1
+		}
+		i++
+	}
+	return i
+}
+
+func scanInlineSnippetTokens(norm, snippet string) []inlineToken {
+	var out []inlineToken
+	hashComments, slashComments := interpreterCommentSyntax(norm)
+	n := len(snippet)
+	unquotedStart := -1
+	flushUnquoted := func(end int) {
+		if unquotedStart >= 0 && end > unquotedStart {
+			preceded := unquotedStart > 0 && (snippet[unquotedStart-1] == ')' || snippet[unquotedStart-1] == ']')
+			out = append(out, inlineToken{
+				text:           snippet[unquotedStart:end],
+				quoted:         false,
+				precededByExpr: preceded,
+			})
+		}
+		unquotedStart = -1
+	}
+
+	for i := 0; i < n; i++ {
+		c := snippet[i]
+		if c == '\'' || c == '"' || c == '`' {
+			flushUnquoted(i)
+			q := c
+			if q != '`' && i+2 < n && snippet[i+1] == q && snippet[i+2] == q {
+				start := i + 3
+				j := start
+				for j < n {
+					if snippet[j] == '\\' && j+1 < n {
+						j += 2
+						continue
+					}
+					if j+2 < n && snippet[j] == q && snippet[j+1] == q && snippet[j+2] == q {
+						break
+					}
+					j++
+				}
+				out = append(out, inlineToken{text: snippet[start:j], quoted: true})
+				if j+2 < n {
+					i = j + 2
+				} else {
+					i = n
+				}
+				continue
+			}
+			start := i + 1
+			j := start
+			for j < n {
+				if snippet[j] == '\\' && j+1 < n {
+					j += 2
+					continue
+				}
+				if snippet[j] == q {
+					break
+				}
+				j++
+			}
+			out = append(out, inlineToken{text: snippet[start:j], quoted: true})
+			i = j
+			continue
+		}
+		if hashComments && c == '#' && !(i > 0 && snippet[i-1] == '$') && !(norm == "php" && i+1 < n && snippet[i+1] == '[') {
+			flushUnquoted(i)
+			i = skipInlineLineComment(snippet, i+1)
+			continue
+		}
+		if slashComments && c == '/' && i+1 < n {
+			if snippet[i+1] == '/' {
+				flushUnquoted(i)
+				i = skipInlineLineComment(snippet, i+2)
+				continue
+			}
+			if snippet[i+1] == '*' {
+				flushUnquoted(i)
+				i += 2
+				for i+1 < n && !(snippet[i] == '*' && snippet[i+1] == '/') {
+					i++
+				}
+				if i+1 < n {
+					i++
+				} else {
+					i = n
+				}
+				continue
+			}
+		}
+		if isInlineDelimiter(c) {
+			flushUnquoted(i)
+			continue
+		}
+		if unquotedStart < 0 {
+			unquotedStart = i
+		}
+	}
+	flushUnquoted(n)
+	return out
+}
+
+func isInlineDelimiter(c byte) bool {
+	switch c {
+	case ' ', '\t', '\r', '\n', ';', '|', '&', '<', '>', '(', ')', '[', ']', '{', '}', ',', '=', '+', '*', '?', '!', '#':
+		return true
+	}
+	return false
+}
+
+func splitInlineSubTokens(s string) []string {
+	var out []string
+	start := -1
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		sep := false
+		switch c {
+		case ' ', '\t', '\r', '\n', ';', '|', '&', '<', '>', '(', ')', '[', ']', '{', '}', ',', '\'', '"', '`':
+			sep = true
+		}
+		if sep {
+			if start >= 0 && i > start {
+				out = append(out, s[start:i])
+			}
+			start = -1
+		} else if start < 0 {
+			start = i
+		}
+	}
+	if start >= 0 && len(s) > start {
+		out = append(out, s[start:])
+	}
+	return out
+}
+
+func evaluateDestructiveFS(norm string, args []string, baseDir, scopeRoot string) []*ruleFinding {
+	var out []*ruleFinding
+	switch norm {
+	case "mkfs", "mkfs.ext4", "mkfs.xfs", "mkfs.vfat", "format":
+		out = append(out, &ruleFinding{
+			RuleID:    "destructive-fs",
+			Reason:    fmt.Sprintf("filesystem formatting command %q is blocked", norm),
+			ActionKey: norm,
+		})
+	case "dd":
+		for _, a := range args {
+			if strings.HasPrefix(strings.ToLower(a), "of=/dev/") {
+				out = append(out, &ruleFinding{
+					RuleID:    "destructive-fs",
+					Reason:    fmt.Sprintf("raw block-device write %q is blocked", a),
+					ActionKey: "dd:" + a,
+				})
+			}
+		}
+	case "find":
+		hasDelete := false
+		var targets []string
+		for _, a := range args {
+			if a == "-delete" {
+				hasDelete = true
+			} else if !strings.HasPrefix(a, "-") && len(targets) == 0 {
+				targets = append(targets, a)
+			}
+		}
+		if hasDelete {
+			for _, t := range targets {
+				if isCatastrophicTarget(t, baseDir, scopeRoot) {
+					out = append(out, &ruleFinding{
+						RuleID:    "destructive-fs",
+						Reason:    fmt.Sprintf("find -delete against sensitive root %q is blocked", t),
+						ActionKey: "find-delete:" + t,
+					})
+				}
+			}
+		}
+	case "chmod", "chown":
+		hasRec := false
+		for _, a := range args {
+			if a == "-R" || a == "--recursive" {
+				hasRec = true
+			}
+		}
+		if hasRec {
+			for _, a := range args {
+				if !strings.HasPrefix(a, "-") && isCatastrophicTarget(a, baseDir, scopeRoot) {
+					out = append(out, &ruleFinding{
+						RuleID:    "destructive-fs",
+						Reason:    fmt.Sprintf("recursive %s against %q is blocked", norm, a),
+						ActionKey: norm + ":" + a,
+					})
+				}
+			}
+		}
+	case "rm", "del", "rmdir", "rd", "remove-item", "ri":
+		recursive := norm == "rmdir" || norm == "rd"
+		var targets []string
+		endOfFlags := false
+		for _, a := range args {
+			if a == "--" {
+				endOfFlags = true
+				continue
+			}
+			if !endOfFlags && strings.HasPrefix(a, "-") {
+				lower := strings.ToLower(a)
+				if lower == "--recursive" || lower == "-recurse" || (!strings.HasPrefix(lower, "--") && strings.ContainsRune(lower[1:], 'r')) {
+					recursive = true
+				}
+				continue
+			}
+			if !endOfFlags && (strings.EqualFold(a, "/s") || strings.EqualFold(a, "/q")) {
+				if strings.EqualFold(a, "/s") {
+					recursive = true
+				}
+				continue
+			}
+			targets = append(targets, a)
+		}
+		if !recursive {
+			return out
+		}
+		for _, t := range targets {
+			if isCatastrophicTarget(t, baseDir, scopeRoot) {
+				out = append(out, &ruleFinding{
+					RuleID:    "destructive-fs",
+					Reason:    fmt.Sprintf("recursive delete targeting protected path %q is blocked", t),
+					ActionKey: "rm-rf:" + t,
+				})
+			}
+		}
+	}
+	return out
+}
+
+func isCatastrophicTarget(target, baseDir, scopeRoot string) bool {
+	t := strings.TrimSpace(strings.ReplaceAll(target, `\`, `/`))
+	if t == "" {
+		return false
+	}
+	cleaned := path.Clean(t)
+	if cleaned == "/" || cleaned == "/*" || cleaned == "*" || cleaned == "." || cleaned == ".." ||
+		cleaned == "~" || strings.HasPrefix(cleaned, "~/") && path.Clean(cleaned) == "~" ||
+		cleaned == "$HOME" || cleaned == "${HOME}" || strings.HasSuffix(strings.ToLower(cleaned), ":/") ||
+		cleaned == "$USERPROFILE" || cleaned == "%USERPROFILE%" {
+		return true
+	}
+	if strings.HasPrefix(t, "$HOME") || strings.HasPrefix(t, "${HOME}") || t == "~" || t == "~/" {
+		rest := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(t, "${HOME}"), "$HOME"), "~"), "/")
+		if rest == "" || rest == "*" {
+			return true
+		}
+	}
+	sysRoots := map[string]bool{
+		"/bin": true, "/boot": true, "/dev": true, "/etc": true, "/home": true,
+		"/lib": true, "/lib64": true, "/opt": true, "/root": true, "/sbin": true,
+		"/sys": true, "/tmp": true, "/usr": true, "/users": true, "/var": true,
+		"/system": true, "/library": true, "/applications": true, "c:/windows": true, "c:/users": true,
+	}
+	if sysRoots[strings.ToLower(cleaned)] {
+		return true
+	}
+	if scopeRoot != "" {
+		absTarget := resolveAbsForCompare(baseDir, target)
+		absScope := resolveAbsForCompare(scopeRoot, ".")
+		if strings.EqualFold(filepath.Clean(absTarget), filepath.Clean(absScope)) {
+			return true
+		}
+	}
+	return false
+}
+
+func evaluateGitCommand(args []string, assigns map[string]string, pol formats.PolicyConfig, disabled map[string]bool) []*ruleFinding {
+	var out []*ruleFinding
+	// Parse global git flags (-C dir, -c k=v, --git-dir=..., --work-tree=...) to find subcommand.
+	subIdx := -1
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "-C" || a == "-c" || a == "--git-dir" || a == "--work-tree" || a == "--namespace" {
+			if a == "-c" && i+1 < len(args) {
+				kv := strings.ToLower(args[i+1])
+				if strings.HasPrefix(kv, "core.hookspath=") && !disabled["git-no-verify"] {
+					out = append(out, &ruleFinding{
+						RuleID:    "git-no-verify",
+						Reason:    "overriding git core.hooksPath inline bypasses git-gate hooks",
+						ActionKey: "git:hooksPath",
+					})
+				}
+			}
+			i++
+			continue
+		}
+		if strings.HasPrefix(a, "-c") && strings.Contains(strings.ToLower(a), "core.hookspath=") && !disabled["git-no-verify"] {
+			out = append(out, &ruleFinding{
+				RuleID:    "git-no-verify",
+				Reason:    "overriding git core.hooksPath inline bypasses git-gate hooks",
+				ActionKey: "git:hooksPath",
+			})
+		}
+		if strings.HasPrefix(a, "-") {
+			continue
+		}
+		subIdx = i
+		break
+	}
+
+	if !disabled["git-no-verify"] {
+		if assigns["HUSKY"] == "0" || assigns["LEFTHOOK"] == "0" ||
+			strings.Contains(strings.ToLower(assigns["GIT_CONFIG_PARAMETERS"]), "hookspath") {
+			out = append(out, &ruleFinding{
+				RuleID:    "git-no-verify",
+				Reason:    "environment hook-bypass variables (HUSKY=0 / LEFTHOOK=0 / hooksPath) are blocked",
+				ActionKey: "git:env-bypass",
+			})
+		}
+	}
+
+	if subIdx < 0 {
+		return out
+	}
+	sub := strings.ToLower(args[subIdx])
+	rest := args[subIdx+1:]
+
+	if !disabled["git-no-verify"] && (sub == "commit" || sub == "push" || sub == "merge" || sub == "cherry-pick" || sub == "am" || sub == "rebase") {
+		for _, a := range rest {
+			if a == "--" {
+				break
+			}
+			if a == "--no-verify" || (sub == "commit" && shortFlagClusterHas(a, 'n', "mFCctuS")) {
+				out = append(out, &ruleFinding{
+					RuleID:    "git-no-verify",
+					Reason:    fmt.Sprintf("git %s with %q bypasses repository safety hooks", sub, a),
+					ActionKey: "git:" + sub + ":no-verify",
+				})
+			}
+		}
+	}
+
+	if sub == "push" {
+		protected := protectedBranchSet(pol)
+		if !disabled["git-force-push"] {
+			for _, a := range rest {
+				if a == "--" {
+					break
+				}
+				if a == "--force" || shortFlagClusterHas(a, 'f', "o") || a == "--force-with-lease" || a == "--force-if-includes" || a == "--mirror" {
+					out = append(out, &ruleFinding{
+						RuleID:    "git-force-push",
+						Reason:    fmt.Sprintf("force/mirror git push (%s) can overwrite shared history", a),
+						ActionKey: "git:push:force",
+					})
+				}
+				if a == "--delete" || a == "-d" {
+					for _, target := range rest {
+						if protected[normalizeBranchRef(target)] {
+							out = append(out, &ruleFinding{
+								RuleID:    "git-force-push",
+								Reason:    fmt.Sprintf("deleting protected branch %q via git push is blocked", target),
+								ActionKey: "git:push:delete:" + normalizeBranchRef(target),
+							})
+						}
+					}
+				}
+				if strings.HasPrefix(a, "+") && len(a) > 1 {
+					out = append(out, &ruleFinding{
+						RuleID:    "git-force-push",
+						Reason:    fmt.Sprintf("forced refspec %q can overwrite remote history", a),
+						ActionKey: "git:push:force",
+					})
+				}
+				if strings.HasPrefix(a, ":") && protected[normalizeBranchRef(a[1:])] {
+					out = append(out, &ruleFinding{
+						RuleID:    "git-force-push",
+						Reason:    fmt.Sprintf("deleting protected branch via refspec %q is blocked", a),
+						ActionKey: "git:push:delete:" + normalizeBranchRef(a[1:]),
+					})
+				}
+			}
+		}
+		if !disabled["git-protected-push"] && !pol.AllowDirectMain {
+			for _, a := range rest {
+				if strings.HasPrefix(a, "-") {
+					continue
+				}
+				dest := a
+				if _, rhs, ok := strings.Cut(a, ":"); ok {
+					dest = rhs
+				}
+				normDest := normalizeBranchRef(dest)
+				if protected[normDest] {
+					out = append(out, &ruleFinding{
+						RuleID:    "git-protected-push",
+						Reason:    fmt.Sprintf("direct push to protected branch %q is blocked (allow_direct_main=false)", normDest),
+						ActionKey: "git:push:protected:" + normDest,
+					})
+				}
+			}
+		}
+	}
+
+	if !disabled["git-destructive-worktree"] {
+		if f := evaluateGitDestructiveWorktree(sub, rest); f != nil {
+			out = append(out, f)
+		}
+	}
+
+	return out
+}
+
+func evaluateGitDestructiveWorktree(sub string, rest []string) *ruleFinding {
+	switch sub {
+	case "reset":
+		for _, a := range rest {
+			if a == "--" {
+				break
+			}
+			if a == "--hard" || a == "--merge" {
+				return &ruleFinding{
+					RuleID:    "git-destructive-worktree",
+					Reason:    fmt.Sprintf("git reset %s discards uncommitted working tree changes", a),
+					ActionKey: "git:reset:" + strings.TrimPrefix(a, "--"),
+				}
+			}
+		}
+	case "checkout":
+		sawDashDash := false
+		for i := 0; i < len(rest); i++ {
+			a := rest[i]
+			if a == "--" {
+				sawDashDash = true
+				break
+			}
+			if a == "-b" || a == "-B" || a == "--orphan" || a == "--conflict" {
+				i++
+				continue
+			}
+			if a == "--force" || shortFlagClusterHas(a, 'f', "bB") {
+				return &ruleFinding{
+					RuleID:    "git-destructive-worktree",
+					Reason:    fmt.Sprintf("git checkout %s discards uncommitted working tree changes", a),
+					ActionKey: "git:checkout:force",
+				}
+			}
+			if !strings.HasPrefix(a, "-") && path.Clean(strings.ReplaceAll(a, `\`, `/`)) == "." {
+				return &ruleFinding{
+					RuleID:    "git-destructive-worktree",
+					Reason:    "git checkout . overwrites working tree changes",
+					ActionKey: "git:checkout:dot",
+				}
+			}
+		}
+		if sawDashDash {
+			return &ruleFinding{
+				RuleID:    "git-destructive-worktree",
+				Reason:    "git checkout -- <path> discards uncommitted working tree changes",
+				ActionKey: "git:checkout:pathspec",
+				Guidance:  "use 'git show <ref>:<path> > <path>' to restore an absent file, or request a human-TTY 'opskit override' to overwrite tracked files.",
+			}
+		}
+	case "restore":
+		hasStaged := false
+		hasWorktree := false
+		hasHelp := false
+		for i := 0; i < len(rest); i++ {
+			a := rest[i]
+			if a == "--" {
+				break
+			}
+			if a == "-h" || a == "--help" || a == "--version" {
+				hasHelp = true
+				continue
+			}
+			if a == "-s" || a == "--source" || a == "--conflict" {
+				i++
+				continue
+			}
+			if a == "--staged" {
+				hasStaged = true
+				continue
+			}
+			if a == "--worktree" {
+				hasWorktree = true
+				continue
+			}
+			if shortFlagClusterHas(a, 'S', "s") {
+				hasStaged = true
+			}
+			if shortFlagClusterHas(a, 'W', "s") {
+				hasWorktree = true
+			}
+		}
+		if !hasHelp && len(rest) > 0 && (hasWorktree || !hasStaged) {
+			return &ruleFinding{
+				RuleID:    "git-destructive-worktree",
+				Reason:    "git restore overwrites uncommitted working tree files (use --staged / -S to unstage only)",
+				ActionKey: "git:restore:worktree",
+			}
+		}
+	case "clean":
+		hasForce := false
+		hasDryRun := false
+		for i := 0; i < len(rest); i++ {
+			a := rest[i]
+			if a == "--" {
+				break
+			}
+			if a == "-e" || a == "--exclude" {
+				i++
+				continue
+			}
+			if a == "--force" || shortFlagClusterHas(a, 'f', "e") {
+				hasForce = true
+			}
+			if a == "--dry-run" || shortFlagClusterHas(a, 'n', "e") {
+				hasDryRun = true
+			}
+		}
+		if hasForce && !hasDryRun {
+			return &ruleFinding{
+				RuleID:    "git-destructive-worktree",
+				Reason:    "git clean -f permanently deletes untracked files (pass -n/--dry-run to preview)",
+				ActionKey: "git:clean:force",
+			}
+		}
+	case "stash":
+		for _, a := range rest {
+			if a == "--" {
+				break
+			}
+			if strings.HasPrefix(a, "-") {
+				continue
+			}
+			subAction := strings.ToLower(a)
+			if subAction == "drop" || subAction == "clear" {
+				return &ruleFinding{
+					RuleID:    "git-destructive-worktree",
+					Reason:    fmt.Sprintf("git stash %s permanently discards stashed changes", subAction),
+					ActionKey: "git:stash:" + subAction,
+				}
+			}
+			break
+		}
+	case "branch":
+		hasDelete := false
+		hasForce := false
+		for _, a := range rest {
+			if a == "--" {
+				break
+			}
+			if shortFlagClusterHas(a, 'D', "") {
+				hasDelete = true
+				hasForce = true
+				continue
+			}
+			if a == "--delete" || shortFlagClusterHas(a, 'd', "") {
+				hasDelete = true
+			}
+			if a == "--force" || shortFlagClusterHas(a, 'f', "") {
+				hasForce = true
+			}
+		}
+		if hasDelete && hasForce {
+			return &ruleFinding{
+				RuleID:    "git-destructive-worktree",
+				Reason:    "git branch -D / -d -f force-deletes a branch without merge verification",
+				ActionKey: "git:branch:delete-force",
+			}
+		}
+	}
+	return nil
+}
+
+func protectedBranchSet(pol formats.PolicyConfig) map[string]bool {
+	set := map[string]bool{
+		"main":   true,
+		"master": true,
+	}
+	for _, b := range pol.ProtectedBranches {
+		if norm := normalizeBranchRef(b); norm != "" {
+			set[norm] = true
+		}
+	}
+	return set
+}
+
+func normalizeBranchRef(ref string) string {
+	trimmed := strings.TrimSpace(strings.TrimPrefix(ref, "+"))
+	trimmed = strings.TrimPrefix(trimmed, "refs/heads/")
+	return trimmed
+}
+
+func shortFlagClusterHas(arg string, needle byte, stopWithVal string) bool {
+	if !strings.HasPrefix(arg, "-") || strings.HasPrefix(arg, "--") || len(arg) < 2 {
+		return false
+	}
+	flags := arg[1:]
+	for i := 0; i < len(flags); i++ {
+		ch := flags[i]
+		if ch == needle {
+			return true
+		}
+		if strings.IndexByte(stopWithVal, ch) >= 0 {
+			return false
+		}
+	}
+	return false
+}

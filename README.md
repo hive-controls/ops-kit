@@ -1,0 +1,194 @@
+# ops-kit (`opskit`)
+
+**`ops-kit`** is a vendor-neutral, single-binary Go kernel (`opskit`) that delivers consistent rules, skills, MCP tooling, AST-enforced safety guardrails, cross-session memory, and push-wake coordination across coding harnesses and operating systems (**macOS, Linux, Windows**).
+
+- **Zero Bash in runtime hot paths** (pure Go `1.26.3`, single static binary, pure-Go `modernc.org/sqlite`, `mvdan.cc/sh/v3/syntax` shell AST)
+- **Zero committed git symlinks** and **zero plaintext secrets on disk** (`equip.yaml` stores secret references only)
+- **Surgical, comment-preserving config patching** (JSON, JSONC via `hujson`, YAML `Node`, content-owned TOML) backed by SHA-256 compare-and-swap (CAS) + `0600` backups
+- **Standalone offline-first**, with optional pairing to an always-on **Cockpit** HTTP/SSE server for cross-machine coordination
+
+---
+
+## Quickstart
+
+**1. Get the binary.** No release has been published yet, so install from source. You need Go `1.26.3` or newer.
+
+```bash
+go install github.com/hive-controls/ops-kit/cmd/opskit@latest
+```
+
+This puts `opskit` in `$(go env GOBIN)` (by default `$(go env GOPATH)/bin`). Make sure that directory is on your `PATH`. Or build from a clone:
+
+```bash
+git clone https://github.com/hive-controls/ops-kit.git
+cd ops-kit
+go build -o opskit ./cmd/opskit    # then move `opskit` onto your PATH
+```
+
+> **Prebuilt installers (these work once a release is published; until then they fail because there is no release to download).** They verify the SHA-256 of the archive against `checksums.txt` and need no Go toolchain.
+>
+> - macOS / Linux ([`install.sh`](install.sh), installs to `~/.local/bin/opskit`): `curl -fsSL https://raw.githubusercontent.com/hive-controls/ops-kit/main/install.sh | sh`
+> - Windows PowerShell ([`install.ps1`](install.ps1), installs to `%LOCALAPPDATA%\ops-kit\bin\opskit.exe`): `irm https://raw.githubusercontent.com/hive-controls/ops-kit/main/install.ps1 | iex`
+>
+> Set `OPSKIT_VERSION` to a release tag to install that version instead of the latest. Set `GITHUB_TOKEN` or `GH_TOKEN` (the macOS/Linux installer also tries `gh auth token`) if GitHub rate-limits anonymous requests from your network; the installers do not need a token otherwise.
+
+**2. Set up a repository.** Run these from the repository root. `opskit sync` writes to the configs of the harnesses installed on this machine; add `--dry-run` to `opskit sync` first to preview it.
+
+```bash
+opskit enroll --profile standard   # writes .opskit.yaml; run this first
+opskit adopt --scope repo          # plan only: discover existing AI strata, broken hooks, linters & suggested packs
+opskit adopt --apply --sync        # consolidate & reversibly quarantine approved items, then sync harness configs
+opskit git-gate install            # arm the local git hooks
+opskit doctor --board              # verify health
+```
+
+For a repository with nothing to adopt (or for non-interactive CI setup), replace the two `adopt` lines with `opskit sync`. Without `opskit enroll`, `opskit doctor` reports the repository as not enrolled.
+
+**3. Check your changes** (contributors; see [CONTRIBUTING.md](CONTRIBUTING.md) for what this needs installed):
+
+```bash
+make check
+```
+
+---
+
+## Supported Harnesses
+
+| Harness | Rules & Skills | MCP Wiring | Native Hook Sync | Wake Delivery |
+|---|---|---|---|---|
+| **Claude Code** | `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `.claude/skills/`, `~/.claude/skills/` | `~/.claude.json`, `.mcp.json` | `~/.claude/settings.json` (`SessionStart`, `PreToolUse`, `PostToolUse`, `Stop`) | Daemon (`ExecDriver`) + local wait |
+| **Gemini CLI** | `AGENTS.md`, `AGENTS.override.md` (`context.fileName`), `.gemini/skills/`, `~/.gemini/skills/` | `~/.gemini/settings.json`, `.gemini/settings.json` | `~/.gemini/settings.json` (`BeforeTool`, `AfterTool`, `SessionStart`) | Daemon + local wait |
+| **Antigravity** | `AGENTS.md`, `.agents/rules/opskit.md`, `.agents/skills/`, `~/.agents/skills/` | `~/.gemini/config/mcp_config.json` | `<repo>/.agents/hooks.json` (`SessionStart`, `PreToolUse`, `PostToolUse`, `Stop`) | Daemon + local wait |
+| **Codex CLI** | `AGENTS.md`, `AGENTS.override.md`, `.codex/skills/`, `~/.codex/skills/` | `~/.codex/config.toml`, `.codex/config.toml` | Diagnostic / experimental | Daemon (`ExecDriver`) + local wait |
+| **OpenCode** | `AGENTS.md`, `AGENTS.override.md`, `.opencode/skills/`, `~/.config/opencode/skills/` | `~/.config/opencode/opencode.jsonc`, `opencode.jsonc` | Diagnostic / experimental | Daemon (`ExecDriver`) + local wait |
+| **Hermes** | `AGENTS.md`, profile `SOUL.md`, skills | Profile `config.yaml` | Diagnostic / experimental | Direct CLI wake |
+| **Kimi** | `AGENTS.md`, `AGENTS.override.md`, `.agents/skills/`, `~/.agents/skills/` | `~/.kimi-code/mcp.json`, `.kimi-code/mcp.json` | Diagnostic / experimental | Daemon (`ExecDriver`) + local wait |
+| **Grok** | `AGENTS.md`, `AGENTS.override.md`, skills | `~/.grok/config.toml` | Diagnostic / experimental | Daemon (`ExecDriver`) + local wait |
+| **T3 Code** | Detection & readiness | Delegates to active provider CLI | Diagnostic / readiness | Direct `t3 thread send` |
+
+**What the policy floor is.** `opskit hook` catches agent mistakes and plain injected commands before the harness runs them. It is not a sandbox. A repository's own `.opskit.yaml` can switch most of its rules off, and for shell commands the secret-file check covers only a fixed list of reader commands. [SECURITY.md](SECURITY.md) lists every limit.
+
+**What a failed hook does.** `opskit doctor` states it per harness (`hooks.floor.<harness>`): which tools reach the `PreToolUse` hook and whether a hook that crashes, cannot start or times out blocks the call, lets it continue, or is not known (labelled documented or measured). Claude Code's projected `PreToolUse` hook carries `"onFailure": "block"`, so a failure blocks; its `PowerShell` tool is not hooked. Gemini CLI and Antigravity have no fail-closed setting. The floor is reported `armed` for all three, never `live`: that word is kept for what was verified just now, and the failure outcomes are documented (Antigravity: measured on macOS and Windows), not measured here. Because the hook runs `opskit` by name, remove the hooks before removing the binary: set `hooks.enabled: false` in `profile.yaml` and run `opskit sync` (it removes the entries `kit.lock` records and leaves your own hooks alone; a hand-edited opskit entry is reported and kept unless you pass `--force`). With the binary gone first, Claude Code blocks every hooked tool call until the `opskit` entries are deleted from `~/.claude/settings.json` by hand.
+
+---
+
+## CLI Overview
+
+| Command | Purpose |
+|---|---|
+| `opskit adopt` | Discover, consolidate, and reversibly quarantine existing AI strata (`--json`, `--out-plan`, `--apply`, `--restore`) |
+| `opskit enroll` | Initialize `<repo>/.opskit.yaml` (`solo`, `standard`, `team`) |
+| `opskit profile` | Initialize or update machine-global `profile.yaml` (`set-mcp --env-ref KEY=REF`, `set-harness`) |
+| `opskit equip` | Manage secret references (`env:`, `bws:`, `keychain:`, `credman:`, `file:`) and verify availability |
+| `opskit exec-env` | Resolve secret refs strictly into child-process memory and exec a command |
+| `opskit sync` | 3-way heal-vs-protect reconciliation across installed harnesses (`--dry-run`, `--check`, `--force`) |
+| `opskit mcp` | Run multiplexed JSON-RPC 2.0 stdio MCP server (or `--proxy -- <cmd>` policy proxy) |
+| `opskit bus` | Send or inspect Bus v2 coordination messages (`send`, `inbox [--cursor]`, `get`) |
+| `opskit memory` | Search or read curated memory entries (`search`, `show`; `--fleet` adds or reads from the Cockpit) |
+| `opskit outbox` | Bus messages and memory entries going to the Cockpit: `list` shows the rows it refused for good (status and reason), `list --pending` the rows still waiting to be sent, `requeue <id>... \| --all` sends refused rows again |
+| `opskit hook <harness> <event>` | Evaluate harness lifecycle events through the Go shell AST guardrail engine |
+| `opskit override` | Mint a single-use, rule/action-bound human-TTY override token (`~/.opskit/override.<nonce>.json`; `--ttl` default 10m, maximum 1h; tokens minted by an older binary with more than an hour left are rejected and must be re-minted) |
+| `opskit git-gate` | Install and run `.githooks/{pre-commit,commit-msg,pre-push}` checks (staged blobs; pre-push also scans every new commit, ref and tag it publishes). `scan-commits --range A..B` and `scan-text` run the same scans for CI (`--json`). |
+| `opskit context` | Emit a fast orientation bundle (`--delta` / `--full`, `--json`) |
+| `opskit daemon` / `wait` | Manage background Cockpit SSE push-wake service (`run`, `install`, `uninstall`, `restart`, `status`) |
+| `opskit docs` | Lint doc frontmatter & `[[wikilinks]]`, generate `llms.txt`, scaffold, or run catchup audits |
+| `opskit fleet` | Manage private fleet overlay repositories (`init`, `status`, `join`, `update`, `trust`); `fleet nodes` lists the machines a Cockpit knows |
+| `opskit local` | Scaffold a repo-local (`.opskit/local-*`) or `--fleet` rule/skill/agent and sync across harnesses |
+| `opskit pack` | List or inspect available embedded, overlay, and local packs (`list`, `show`, `--json`) |
+| `opskit upgrade` | Check for or apply checksum-verified self-upgrades from published releases (`--check`, `--dry-run`, `--pre`, `--version`, `--yes`, `--json`); needs a release to exist |
+| `opskit doctor` | Run budget, schema, denylist, canary, harness, hook, git-gate, docs, and drift checks (`--board`, `--ci`, `--json`) |
+
+### `--json` envelope
+
+Every command that accepts `--json` prints one document ([`schema/cli-envelope.schema.json`](schema/cli-envelope.schema.json)):
+
+```json
+{"envelope":1,"kind":"sync.plan","ok":true,"data":{},"warnings":[],"error":null}
+```
+
+`kind` is `<verb>.<sub>` (the full list is the `jsonSurfaces` table in `cmd/opskit/envelope.go`). `data` is the command's own payload, unchanged; a payload's `version` / `schema_version` stays inside it (`adopt.plan` data is [`schema/adopt-plan.schema.json`](schema/adopt-plan.schema.json)). `ok` is true exactly when the exit code is 0. On failure `ok` is `false`, the exit code is non-zero, `error` is `{"code","message","hint"}`, and `data` holds the partial payload when the command printed one (for example a sync drift plan) and is `null` otherwise. `error.code` is the machine contract; `error.message` and `error.hint` are human text, may contain local paths, and must not be parsed. Consumers must check `envelope` and `kind` and fail on values they do not know.
+
+Guarantee: once a registered `--json` surface is reached and `--json` is given as a flag before any positional argument, exactly one envelope is printed. These print usage or human output and no envelope: a group command with no or an unknown subcommand (exit 2), a malformed boolean such as `--json=maybe` (exit 2), `daemon run --json` without `--check`, and `--json` after a positional argument (the flag parser treats it as an ordinary argument, so the command runs in human mode). A `usage` failure before the command knows its mode reports the surface's default kind.
+
+---
+
+## Configuration Model
+
+- **`<repo>/.opskit.yaml`** ([`schema/opskit.schema.json`](schema/opskit.schema.json)): Repository profile, optional `public_repo: true` (adds `.opskit/kit.lock` and generated rule/skill files to `.git/info/exclude`), repo-scoped `packs` (`ui-verify`, `planning`, `async-dispatch`, `providers`, `decide`, `ci-light`, `ci-full`, `react`, `go`, `typescript`, `python`, `rust`, `swift`, `luau`, `tauri`, `electron`, `design-review`, `design-sprint`, `orchestration-advanced`), `policy`, `docs`, and repo `mcps` (projected across Claude, Codex, Gemini, OpenCode, and Kimi).
+- **`<repo>/.opskit/local-rules/*.md`**, **`<repo>/.opskit/local-skills/*/SKILL.md`**, & **`<repo>/.opskit/local-agents/*.md`**: Optional single-repo markdown rule, skill, and subagent extensions synced solely within that repository.
+- **`<config-dir>/profile.yaml`** ([`schema/profile.schema.json`](schema/profile.schema.json)): Enabled harnesses, user MCP catalog, optional `overlays` (`opskit fleet init`), global `packs`, `external_skills`, `disabled_core_rules`, `disabled_core_skills`, `preserve_paths`, `hooks`, `daemon`, and `cockpit` fleet URLs/secret refs.
+- **`<overlay>/providers.yaml`** / **`<config-dir>/providers.yaml`** ([`schema/providers.schema.json`](schema/providers.schema.json)): Optional provider/model catalog powering capability-gated `ops_providers`, `ops_assign`, and `ops_decide` MCP tools using secret refs only.
+- **`<config-dir>/fleet-index.yaml`** / **`<data-dir>/fleet-index.json`**: Optional operator-defined and daemon-cached Fleet Index inventory surfaced concisely via `opskit context` and hydrated via `ops_fleet(detail=true)`.
+- **`<config-dir>/equip.yaml`** ([`schema/equip.schema.json`](schema/equip.schema.json)): Secret references (`bws:`, `keychain:`, `credman:`, `env:`, `file:`) — plaintext secrets are rejected by schema.
+
+Paths follow platform conventions via `os.UserHomeDir()`: `~/.config/ops-kit` and `~/.local/share/ops-kit` on macOS/Linux (`XDG_CONFIG_HOME` / `XDG_DATA_HOME`), and `%APPDATA%\ops-kit` / `%LOCALAPPDATA%\ops-kit` on Windows.
+
+---
+
+## Credential Hosting Tiers (`equip.yaml`)
+
+`opskit` never writes plaintext secrets into harness configs, LaunchAgent plists, systemd units, or `equip.yaml`. Choose the secret-reference backend that fits your machine topology:
+
+| Tier | Scheme | Recommended For | Notes |
+|---|---|---|---|
+| **Fleet / Multi-Machine** | `bws:<uuid>` | Multiple machines & teams | Single source of truth in Bitwarden Secrets Manager with central rotation. Requires `bws` CLI + `BWS_ACCESS_TOKEN`. |
+| **Single Machine (Zero Extra CLI)** | `keychain:<service>[/<account>]` (macOS) / `credman:<target>` (Windows) | Solo desktop setups | Encrypted by the OS login vault; works offline and inside background daemons and GUI-launched MCP hosts. |
+| **Headless Linux / WSL2** | `file:<path>#<KEY>` | Servers & WSL2 without an unlocked desktop keyring | Enforces `0600` owner-only permissions and rejects symlinks. |
+| **CI / Containers** | `env.<VAR>` | Ephemeral runners & interactive shells | Simple, zero vault setup; shell exports do **not** propagate into macOS LaunchAgents or GUI-launched MCP hosts. |
+
+### Using Bitwarden (`bws:<uuid>`) with Background Daemons & GUI Harnesses
+
+Because macOS LaunchAgents, Linux `systemd --user`, Windows Task Scheduler, and GUI-launched MCP hosts do not inherit interactive shell exports (`~/.zshrc`), store **only** your `BWS_ACCESS_TOKEN` in your OS vault (or a `0600` file on headless Linux) and point `equip.yaml` at it:
+
+```bash
+# macOS: store BWS_ACCESS_TOKEN in login Keychain (ACL grants /usr/bin/security non-interactive reads)
+security add-generic-password -a "$USER" -s "opskit-bws-access-token" -T /usr/bin/security -U -w
+
+# Wire the bootstrap ref + Bitwarden secret UUIDs in equip.yaml
+opskit equip secret BWS_ACCESS_TOKEN "keychain:opskit-bws-access-token/$USER"
+opskit equip secret OPSKIT_COCKPIT_READ_TOKEN "bws:<read-uuid>"
+opskit equip secret OPSKIT_COCKPIT_INGEST_TOKEN "bws:<ingest-uuid>"
+opskit equip check
+```
+
+`opskit` resolves `BWS_ACCESS_TOKEN` strictly into the `bws` child process's memory (allowing only `keychain:`, `credman:`, or `file:` bootstrap refs to prevent recursion) and automatically probes `~/.local/bin/bws`, `/opt/homebrew/bin/bws`, and `/usr/local/bin/bws` when GUI hosts run with a minimal `PATH`.
+
+---
+
+## Cockpit (optional)
+
+A Cockpit server gives a fleet one bus, shared memory search and a machine board; without it everything stays local. The Cockpit server lives in a separate repository, `ops-cockpit`, which is not public yet; this repository holds the client, the wire contract (`cockpitapi/`) and the conformance suite. A workstation needs:
+
+- `cockpit_url` in `profile.yaml` (one origin; the wake stream URL is derived from it) and `cockpit.machine_id`, this machine's id on the server (no verb sets it yet; edit `profile.yaml`).
+- Two tokens as `equip.yaml` references: the read token and **this machine's own** token, issued for its machine id. No admin token on a workstation.
+
+```bash
+opskit equip secret OPSKIT_COCKPIT_READ_TOKEN "bws:<read-uuid>"
+opskit equip secret OPSKIT_COCKPIT_INGEST_TOKEN "bws:<this-machine-token-uuid>"
+opskit daemon restart   # the daemon reads profile.yaml and equip.yaml once, at start
+```
+
+A changed `cockpit` setting, label or token reference only takes effect after `opskit daemon restart`.
+
+Check it with `opskit doctor`: `daemon.service` (live only with a daemon running for *this* data directory), `cockpit.handshake` (live only when verified now), `cockpit.node_push`, `cockpit.stream` and `cockpit.delivery`. `opskit outbox list` shows rows the Cockpit refused and `opskit outbox list --pending` rows still waiting to be sent. Memory writes and bus claim/complete are MCP tools today (`write_memory`, `bus_manage`); there is no CLI verb for them yet.
+
+The design, route contract and capability rules are in [ADR-0007](docs/adr/0007-cockpit-v2-control-plane.md).
+
+---
+
+## Documentation
+
+- [Architectural Vision & Code-Review Charter](docs/north-star/review-charter.md)
+- [Architecture & Invariants](docs/north-star/architecture.md)
+- [Private Fleet Overlay Guide](docs/guides/private-overlay.md)
+- [Public Roadmap](docs/north-star/roadmap.md)
+- Architectural Decision Records:
+  - [ADR-0001: v1 Foundation Decisions](docs/adr/0001-v1-foundation-decisions.md)
+  - [ADR-0002: Phase 2 Data Plane, MCP & Cockpit Decisions](docs/adr/0002-phase2-data-mcp-cockpit-decisions.md)
+  - [ADR-0003: Phase 3 Shell AST Hooks, Git-Gate & MCP Proxy](docs/adr/0003-phase3-ast-hooks-gitgate-proxy-migrate.md)
+  - [ADR-0004: Generic Adoption & Consolidation Infrastructure, Git-Gate Chaining & Daemon Secret Bootstrap](docs/adr/0004-generic-adoption-and-hook-ergonomics.md)
+  - [ADR-0005: Product Distribution, High-Trust Self-Updater, Fleet Overlay Lifecycle, Multi-Repo Projection & Unified One-Offs](docs/adr/0005-distribution-updater-fleet-lifecycle.md)
+  - [ADR-0006: Agents as Pack Content & Universal Subagent Projection](docs/adr/0006-agents-as-pack-content.md)
+  - [ADR-0007: Cockpit V2 Control Plane](docs/adr/0007-cockpit-v2-control-plane.md) (Accepted)
+  - [ADR-0008: Remote Approval Queue](docs/adr/0008-remote-approval-queue.md) (Proposed)
+  - [ADR-0009: Policy Floor Shell Analysis](docs/adr/0009-policy-floor-shell-analysis.md) (Accepted; delivered in steps, not complete)

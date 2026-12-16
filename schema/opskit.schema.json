@@ -1,0 +1,308 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/hive-controls/ops-kit/main/schema/opskit.schema.json",
+  "title": "OpskitConfig",
+  "description": "Repository-level .opskit.yaml configuration declaring profile, packs, policy overrides, and optional repo-local MCPs.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "profile"],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "version": {
+      "type": "integer",
+      "const": 1
+    },
+    "profile": {
+      "type": "string",
+      "enum": ["solo", "standard", "team"]
+    },
+    "public_repo": {
+      "type": "boolean"
+    },
+    "projection": {
+      "type": "string",
+      "enum": ["local", "committed"]
+    },
+    "track_local_authored": {
+      "type": "boolean"
+    },
+    "preserve_paths": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "include_instructions": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "packs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9-]*$"
+      }
+    },
+    "policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "protected_branches": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "allow_direct_main": {
+          "type": "boolean"
+        },
+        "block_commit_on_protected": {
+          "type": "boolean"
+        },
+        "strict_doctor": {
+          "type": "boolean"
+        },
+        "rtk_rewrite": {
+          "type": "boolean"
+        },
+        "git_gate": {
+          "type": "boolean"
+        },
+        "pre_commit_commands": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/gitGateCommand"
+          }
+        },
+        "pre_push_commands": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/gitGateCommand"
+          }
+        },
+        "extra_secret_paths": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "denylist_ignore": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "allow_ai_attribution": {
+          "type": "boolean"
+        },
+        "disabled_rules": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "docs": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "layout": {
+          "type": "string",
+          "enum": ["standard", "minimal"]
+        },
+        "wiki_lint": {
+          "type": "boolean"
+        },
+        "llms_txt": {
+          "type": "boolean"
+        },
+        "roots": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "baseline_file": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "mcps": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9._-]+$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/mcpServer"
+      }
+    },
+    "lifecycle_hooks": {
+      "$ref": "#/$defs/lifecycleHooks"
+    }
+  },
+  "$defs": {
+    "gitGateCommand": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "argv"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "argv": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "timeout_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 600
+        }
+      }
+    },
+    "mcpServer": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "type": "string",
+          "minLength": 1
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "env_refs": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[A-Z][A-Z0-9_]*$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^(env\\.[A-Z][A-Z0-9_]*|bws:[^\\s]+|keychain:[^\\s]+|credman:[^\\s]+|file:[^\\s#]+#[^\\s#]+)$"
+          }
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "lifecycleHooks": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session_start": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/lifecycleHook"
+          }
+        },
+        "pre_tool_use": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/preToolUseLifecycleHook"
+          }
+        },
+        "post_tool_use": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/lifecycleHook"
+          }
+        },
+        "stop": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/lifecycleHook"
+          }
+        }
+      }
+    },
+    "lifecycleHook": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "argv"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "argv": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "matcher": {
+          "type": "string"
+        },
+        "timeout_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10
+        },
+        "on_failure": {
+          "type": "string",
+          "enum": ["block", "warn"]
+        }
+      }
+    },
+    "preToolUseLifecycleHook": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "argv", "matcher"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "argv": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "matcher": {
+          "type": "string",
+          "minLength": 1
+        },
+        "timeout_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10
+        },
+        "on_failure": {
+          "type": "string",
+          "enum": ["block", "warn"]
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,212 @@
+== SendBusMessages/nil
+(no request)
+== SendBusMessages/minimal
+POST ingest /v1/bus/messages tier=ingest
+  body=[{"id":"m1","to_project":"p","subject":"s"}]
+== SendBusMessages/full-and-empty
+POST ingest /v1/bus/messages tier=ingest
+  body=[{"id":"m1","from_project":"a","to_project":"b","from_session":"s","machine_id":"mc","kind":"k","subject":"subj","body":"body","created_at":"2026-01-02T03:04:05Z","to_agent":"ta","from_agent":"fa","attempts":2},{"id":"","to_project":"","subject":""}]
+== ListBusMessages/zero
+GET api /v1/bus/messages tier=read
+  body=-
+== ListBusMessages/project
+GET api /v1/bus/messages?to_project=ops+kit tier=read
+  body=-
+== ListBusMessages/full
+GET api /v1/bus/messages?id=i%26d&include_read=true&limit=25&status=unread&to_agent=ag&to_project=p tier=read
+  body=-
+== ListBusMessages/negative-limit
+GET api /v1/bus/messages?id=i tier=read
+  body=-
+== GetBusMessage
+GET api /v1/bus/messages?id=m+1%2Fx&include_read=true tier=read
+  body=-
+== ResolveBusMessageID/empty
+(no request)
+== ResolveBusMessageID/prefix
+GET api /v1/bus/messages?id=abc&include_read=true tier=read
+  body=-
+GET api /v1/bus/messages?include_read=true&limit=200&to_project=ops-kit tier=read
+  body=-
+== ClaimBusMessage/lease-zero
+POST ingest /v1/bus/claim tier=ingest
+  body={"agent":"agent","id":"m1"}
+== ClaimBusMessage/lease-negative
+POST ingest /v1/bus/claim tier=ingest
+  body={"agent":"agent","id":"m1"}
+== ClaimBusMessage/lease-30
+POST ingest /v1/bus/claim tier=ingest
+  body={"agent":"agent","id":"m1","lease_seconds":30}
+== CompleteBusMessage/with-note
+POST ingest /v1/bus/complete tier=ingest
+  body={"agent":"agent","id":"m1","note":"all good","outcome":"done"}
+== CompleteBusMessage/empty-note
+POST ingest /v1/bus/complete tier=ingest
+  body={"agent":"","id":"m1","note":"","outcome":"failed"}
+== ReleaseBusMessage
+POST ingest /v1/bus/release tier=ingest
+  body={"agent":"agent","id":"m1"}
+== MarkBusRead/nil
+(no request)
+== MarkBusRead/ids
+POST ingest /v1/bus/read tier=ingest
+  body={"ids":["a","b"]}
+== RedeliverLocalOutbox
+POST ingest /v1/bus/messages tier=ingest
+  body=[{"id":"out-1","from_project":"a","to_project":"b","kind":"note","subject":"s","body":"b","created_at":"2026-01-01T00:00:00Z","to_agent":"ta"}]
+== TakeSeat/minimal
+POST ingest /v1/rooms/seats/take tier=ingest
+  body={"repo":"r","machine_id":"m","runtime":"rt"}
+== TakeSeat/full
+POST ingest /v1/rooms/seats/take tier=ingest
+  body={"repo":"r","machine_id":"m","runtime":"rt","session_id":"s","wake_kind":"wk","wake_address":"wa","handle":"h","alias":"al","lane":"l"}
+== ListRooms/default
+GET api /v1/rooms tier=read
+  body=-
+== ListRooms/blank-seat
+GET api /v1/rooms tier=read
+  body=-
+== ListRooms/seat
+GET api /v1/rooms?seat=mac+codex%26x tier=read
+  body=-
+== ListRooms/listed-ignores-seat
+GET api /v1/rooms/listed tier=read
+  body=-
+== ListClosedRooms
+GET api /v1/rooms?status=closed tier=read
+  body=-
+== GetRoom
+GET api /v1/rooms/room%201%2F..%2Fx tier=read
+  body=-
+== ReadRoom/zero
+POST ingest /v1/rooms/read tier=ingest
+  body={}
+== ReadRoom/since-zero
+POST ingest /v1/rooms/read tier=ingest
+  body={"seat":"mac-codex","since_seq":0}
+== ReadRoom/since-negative
+POST ingest /v1/rooms/read tier=ingest
+  body={"seat":"mac-codex","since_seq":-1,"headers":true}
+== ReadRoom/full
+POST ingest /v1/rooms/read tier=ingest
+  body={"room":"rm-1","seat":"mac-codex","identity":{"repo":"ops-kit","machine_id":"m1","runtime":"codex","lane":"l1"},"session_id":"sess-1","since_seq":5,"headers":true}
+== PostRoom/minimal
+POST ingest /v1/rooms/post tier=ingest
+  body={"id":"id-1","text":"","doing":""}
+== PostRoom/full
+POST ingest /v1/rooms/post tier=ingest
+  body={"room":"rm-1","seat":"mac-codex","identity":{"repo":"ops-kit","machine_id":"m1","runtime":"codex","lane":"l1"},"session_id":"sess-1","id":"id-1","text":"hello","doing":"testing"}
+== BriefRoom/empty-target
+POST ingest /v1/rooms/brief tier=ingest
+  body={"room":"","text":""}
+== BriefRoom/full
+POST ingest /v1/rooms/brief tier=ingest
+  body={"identity":{"repo":"ops-kit","machine_id":"m1","runtime":"codex","lane":"l1"},"room":"rm-1","seat":"mac-codex","session_id":"sess-1","text":"the brief"}
+== JoinRoom/empty
+POST ingest /v1/rooms/join tier=ingest
+  body={}
+== JoinRoom/full
+POST ingest /v1/rooms/join tier=ingest
+  body={"room":"rm-1","seat":"mac-codex","identity":{"repo":"ops-kit","machine_id":"m1","runtime":"codex","lane":"l1"},"session_id":"sess-1"}
+== LeaveRoom/seat
+POST ingest /v1/rooms/leave tier=ingest
+  body={"room":"rm-1","seat":"s"}
+== PassRoom/full
+POST ingest /v1/rooms/pass tier=ingest
+  body={"room":"rm-1","seat":"mac-codex","identity":{"repo":"ops-kit","machine_id":"m1","runtime":"codex","lane":"l1"},"session_id":"sess-1"}
+== BusyRoom/zero
+POST ingest /v1/rooms/busy tier=ingest
+  body={"identity":{"repo":"ops-kit","machine_id":"m1","runtime":"codex","lane":"l1"},"seat":"mac-codex","session_id":"sess-1"}
+== BusyRoom/negative
+POST ingest /v1/rooms/busy tier=ingest
+  body={"seat":"mac-codex"}
+== BusyRoom/minutes
+POST ingest /v1/rooms/busy tier=ingest
+  body={"identity":{"repo":"ops-kit","machine_id":"m1","runtime":"codex","lane":"l1"},"minutes":15,"seat":"mac-codex","session_id":"sess-1"}
+== BusyRoom/clear
+POST ingest /v1/rooms/busy tier=ingest
+  body={"clear":true,"minutes":15,"seat":"mac-codex"}
+== BusyRoom/empty-target
+POST ingest /v1/rooms/busy tier=ingest
+  body={}
+== PinRoom/text
+POST ingest /v1/rooms/pin tier=ingest
+  body={"identity":{"repo":"ops-kit","machine_id":"m1","runtime":"codex","lane":"l1"},"room":"rm-1","seat":"mac-codex","session_id":"sess-1","text":"decision"}
+== PinRoom/text-with-seq
+POST ingest /v1/rooms/pin tier=ingest
+  body={"room":"","seat":"mac-codex","seq":4,"text":"decision"}
+== PinRoom/strike
+POST ingest /v1/rooms/pin tier=ingest
+  body={"identity":{"repo":"ops-kit","machine_id":"m1","runtime":"codex","lane":"l1"},"room":"rm-1","seat":"mac-codex","session_id":"sess-1","strike":2}
+== PinRoom/negative
+POST ingest /v1/rooms/pin tier=ingest
+  body={"room":"","seat":"mac-codex","text":"decision"}
+== PinRoom/empty-target
+POST ingest /v1/rooms/pin tier=ingest
+  body={"room":"","text":""}
+== RequestRoom/minimal
+POST ingest /v1/rooms/request tier=ingest
+  body={"kind":"join"}
+== RequestRoom/full
+POST ingest /v1/rooms/request tier=ingest
+  body={"room":"rm-1","seat":"mac-codex","identity":{"repo":"ops-kit","machine_id":"m1","runtime":"codex","lane":"l1"},"session_id":"sess-1","kind":"create","name":"n","purpose":"p","members":["a","b"],"note":"no"}
+== ListRoomRequests
+GET api /v1/rooms/requests?status=all&seat=mac+codex%26x tier=read
+  body=-
+== ConfirmRoomRequest/full
+POST ingest /v1/rooms/request/confirm tier=ingest
+  body={"identity":{"repo":"ops-kit","machine_id":"m1","runtime":"codex","lane":"l1"},"request":"req-1","seat":"mac-codex","session_id":"sess-1"}
+== ConfirmRoomRequest/empty
+POST ingest /v1/rooms/request/confirm tier=ingest
+  body={"request":""}
+== ReactRoom/zero
+POST ingest /v1/rooms/react tier=ingest
+  body={"reaction":"","room":"","seq":0}
+== ReactRoom/negative
+POST ingest /v1/rooms/react tier=ingest
+  body={"reaction":"up","room":"","seat":"mac-codex","seq":-2}
+== ReactRoom/full
+POST ingest /v1/rooms/react tier=ingest
+  body={"identity":{"repo":"ops-kit","machine_id":"m1","runtime":"codex","lane":"l1"},"reaction":"down","room":"rm-1","seat":"mac-codex","seq":5,"session_id":"sess-1"}
+== WaitRoom/zero
+POST ingest /v1/rooms/wait tier=ingest
+  body={"seat":"mac-codex"}
+== WaitRoom/negative
+POST ingest /v1/rooms/wait tier=ingest
+  body={"seat":"mac-codex"}
+== WaitRoom/timeout
+POST ingest /v1/rooms/wait tier=ingest
+  body={"seat":"mac-codex","timeout_seconds":30}
+== RelayClaim
+POST ingest /v1/rooms/relay/claim tier=ingest
+  body={"label":"Studio","machine_id":"mac.studio_01","relay_started_at":"2026-01-02T03:04:05Z","repos":["ops-kit","other"],"runtimes":["codex","t3"]}
+== RelayClaim/empty-lists
+POST ingest /v1/rooms/relay/claim tier=ingest
+  body={"label":"opskit-host","machine_id":"m","relay_started_at":"2026-01-02T03:04:05Z","repos":[],"runtimes":[]}
+== RelayDone/full
+POST ingest /v1/rooms/relay/done tier=ingest
+  body={"turn_id":1022,"machine_id":"m","ok":true,"reason":"r","t3_status":"ts","thread_id":"th","said":"sa"}
+== RelayDone/minimal
+POST ingest /v1/rooms/relay/done tier=ingest
+  body={"turn_id":7,"machine_id":"m","ok":false}
+== GetFleetIndex
+GET api /v1/fleet/index tier=read
+  body=-
+== SearchFleetMemory/zero
+GET api /v1/memory/search?limit=10&q=q tier=read
+  body=-
+== SearchFleetMemory/negative-and-repo
+GET api /v1/memory/search?limit=10&q=a+b%26c&repo=ops-kit tier=read
+  body=-
+== SearchFleetMemory/limit
+GET api /v1/memory/search?limit=5&q=q&repo=r tier=read
+  body=-
+== PushMemory/full
+POST ingest /v1/memory tier=ingest
+  body=[{"action":"decision","body":"B","content_hash":"h","created_at":"2026-01-01T00:00:00Z","id":"e1","machine_id":"mac","machine_label":"cfg-label","narrative":"S","origin_id":"e1","repo":"ops-kit","runtime":"codex","scope":"repo","subtype":"decision","summary":"T","tags":["x","y"],"thread_id":"th","top_type":"memory"}]
+== PushMemory/nil-tags-config-machine
+POST ingest /v1/memory tier=ingest
+  body=[{"action":"","body":"","content_hash":"","created_at":"","id":"e2","machine_id":"cfg-machine","machine_label":"cfg-label","narrative":"","origin_id":"e2","repo":"","runtime":"","scope":"","subtype":"","summary":"T","tags":null,"thread_id":"","top_type":"memory"}]
+== PushMemory/empty-tags
+POST ingest /v1/memory tier=ingest
+  body=[{"action":"","body":"","content_hash":"","created_at":"","id":"e3","machine_id":"cfg-machine","machine_label":"cfg-label","narrative":"","origin_id":"e3","repo":"","runtime":"","scope":"","subtype":"","summary":"","tags":[],"thread_id":"","top_type":"memory"}]

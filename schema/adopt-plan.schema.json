@@ -1,0 +1,101 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/hive-controls/ops-kit/main/schema/adopt-plan.schema.json",
+  "title": "AdoptionPlan",
+  "description": "Versioned JSON contract shared between opskit adopt CLI and Cockpit onboarding/settings UI. It is the schema of the plan file written by --out-plan and of the `data` member of the `adopt.plan` kind in cli-envelope.schema.json.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "scope", "generated_at", "items"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "version": { "type": "integer", "const": 1 },
+    "scope": { "type": "string", "enum": ["repo", "machine", "all"] },
+    "repo_root": { "type": "string" },
+    "home_dir": { "type": "string" },
+    "generated_at": { "type": "string", "minLength": 1 },
+    "plan_sha256": { "type": "string" },
+    "recommended_profile": { "type": "string", "enum": ["", "solo", "standard", "team"] },
+    "public_repo": { "type": "boolean" },
+    "recommended_packs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["pack", "evidence"],
+        "properties": {
+          "pack": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+          "evidence": { "type": "array", "items": { "type": "string" } },
+          "selected": { "type": "boolean" }
+        }
+      }
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "scope", "category", "target", "severity", "source", "recommended_action", "allowed_actions", "selected_action"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "scope": { "type": "string", "enum": ["repo", "machine"] },
+          "category": { "type": "string", "minLength": 1 },
+          "harness": { "type": "string" },
+          "target": { "type": "string", "minLength": 1 },
+          "sub_key": { "type": "string" },
+          "mcp_name": { "type": "string" },
+          "project_path": { "type": "string" },
+          "hook_group": { "type": "string" },
+          "hook_event": { "type": "string" },
+          "hook_command": { "type": "string" },
+          "plugin_id": { "type": "string" },
+          "marketplace": { "type": "string" },
+          "gitignore_line": { "type": "string" },
+          "skill_name": { "type": "string" },
+          "symlink_target": { "type": "string" },
+          "severity": { "type": "string", "enum": ["conflict", "broken", "security", "redundant", "preserve", "info"] },
+          "source": { "type": "string", "minLength": 1 },
+          "evidence": { "type": "string" },
+          "sha256": { "type": "string" },
+          "bytes": { "type": "integer", "minimum": 0 },
+          "est_tokens": { "type": "integer", "minimum": 0 },
+          "recommended_action": { "type": "string", "minLength": 1 },
+          "allowed_actions": { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1 },
+          "selected_action": { "type": "string", "minLength": 1 },
+          "replacement_hint": { "type": "string" },
+          "duplicate_paths": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "referenced_by": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "file_count": { "type": "integer", "minimum": 0 },
+          "mcp_section_path": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "pre_commit_command": { "$ref": "#/$defs/gitGateCommand" },
+          "pre_push_command": { "$ref": "#/$defs/gitGateCommand" },
+          "is_core_collision": { "type": "boolean" }
+        }
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  },
+  "$defs": {
+    "gitGateCommand": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "argv"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "argv": { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1 },
+        "timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 600 }
+      }
+    }
+  }
+}

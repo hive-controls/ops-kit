@@ -1,0 +1,4 @@
+== populated
+{"label":"Studio","machine_id":"mac.studio_01","relay_started_at":"2026-01-02T03:04:05Z","repos":["ops-kit","zeta"],"runtimes":["codex","t3"]}
+== empty
+{"label":"m1","machine_id":"m1","relay_started_at":"2026-01-02T03:04:05Z","repos":[],"runtimes":[]}

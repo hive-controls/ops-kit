@@ -1,0 +1,21 @@
+# Binaries and build outputs
+/opskit
+/opskit.exe
+/bin/
+/dist/
+coverage.*
+*.out
+
+# Local secrets and environment files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Local ops-kit overrides
+.opskit/local-*
+
+# OS junk
+.DS_Store
+Thumbs.db

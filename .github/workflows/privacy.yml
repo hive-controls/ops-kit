@@ -1,0 +1,94 @@
+name: Privacy
+
+# What a pull request or a push would publish: every commit's author and committer,
+# message and trailers, every new file name and file, tag objects, ref names, and the pull
+# request's title and body. Universal scrubs always run. The private terms list is a secret
+# (OPSKIT_PRIVATE_TERMS); a pull request from a fork has no secrets, so there only the
+# universal scrubs run and the log says so. It is a separate workflow so that editing a PR
+# description reruns this and not the test suite.
+#
+# Pull request text and ref names reach the scan through env variables only, never
+# interpolated into a shell line.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+  push:
+    branches: [main]
+    tags: ["**"]
+
+permissions:
+  contents: read
+
+jobs:
+  privacy:
+    name: Privacy scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+
+      - name: Build opskit
+        run: go build -o "$RUNNER_TEMP/opskit" ./cmd/opskit
+
+      - name: Private terms
+        env:
+          PRIVATE_TERMS: ${{ secrets.OPSKIT_PRIVATE_TERMS }}
+        run: |
+          if [ -n "$PRIVATE_TERMS" ]; then
+            umask 077
+            printf '%s\n' "$PRIVATE_TERMS" > "$RUNNER_TEMP/private-terms.txt"
+            echo "OPSKIT_DENYLIST_LITERALS=$RUNNER_TEMP/private-terms.txt" >> "$GITHUB_ENV"
+            echo "private terms list loaded"
+          else
+            echo "::notice::OPSKIT_PRIVATE_TERMS is not available to this run (a fork pull request has no secrets, or none is configured): only the universal scrubs run"
+          fi
+
+      - name: Scan the pull request's commits, files and text
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          # The current tip of the base branch, fetched: the base the PR will merge into now.
+          git fetch --no-tags origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+          "$RUNNER_TEMP/opskit" git-gate scan-commits --public --range "refs/remotes/origin/${BASE_REF}..${HEAD_SHA}"
+          printf '%s\n\n%s\n' "$PR_TITLE" "$PR_BODY" | "$RUNNER_TEMP/opskit" git-gate scan-text --public
+
+      - name: Scan what this push added
+        if: github.event_name == 'push'
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.sha }}
+          PUSHED_REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          case "$PUSHED_REF" in
+            # A tag: the tag object itself plus commits the default branch does not have.
+            refs/tags/*)
+              # checkout may have fetched the tag as its commit, turning an annotated tag into
+              # a lightweight one; fetch the tag object itself so tagger and message are scanned.
+              git fetch --force origin "+${PUSHED_REF}:${PUSHED_REF}"
+              range="refs/remotes/origin/${DEFAULT_BRANCH}..${PUSHED_REF}" ;;
+            *)
+              case "$BEFORE_SHA" in
+                ""|*[!0]*)
+                  if git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+                    range="${BEFORE_SHA}..${AFTER_SHA}"
+                  else
+                    echo "::notice::the previous tip is not in this clone (forced update): scanning everything reachable"
+                    range="$AFTER_SHA"
+                  fi ;;
+                *) range="$AFTER_SHA" ;;
+              esac ;;
+          esac
+          "$RUNNER_TEMP/opskit" git-gate scan-commits --public --ref "$PUSHED_REF" --range "$range"

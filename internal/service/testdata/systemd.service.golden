@@ -1,0 +1,18 @@
+[Unit]
+Description=ops-kit Daemon (Cross-Machine Wake Relay)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart="/usr/local/bin/opskit" daemon run --poll-seconds 15
+WorkingDirectory=/home/example/.local/share/ops-kit
+Restart=on-failure
+RestartSec=5
+Environment="PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
+Environment="OPSKIT_CONFIG_DIR=/home/example/.config/ops-kit"
+Environment="OPSKIT_DATA_DIR=/home/example/.local/share/ops-kit"
+EnvironmentFile=-%h/.config/ops-kit/daemon.env
+
+[Install]
+WantedBy=default.target

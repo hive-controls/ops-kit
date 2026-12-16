@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/hive-controls/ops-kit/main/schema/adopt-rules.schema.json",
+  "title": "AdoptRulesManifest",
+  "description": "Declarative overlay deprecation/cleanup manifest loaded from <overlay>/adopt-rules/*.yaml.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "version": { "type": "integer", "const": 1 },
+    "name": { "type": "string", "minLength": 1 },
+    "description": { "type": "string" },
+    "preserve_markers": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "paths": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "scope", "reason"],
+        "properties": {
+          "path": { "type": "string", "minLength": 1 },
+          "scope": { "type": "string", "enum": ["repo", "machine"] },
+          "reason": { "type": "string", "minLength": 1 },
+          "replacement_pack": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+          "replacement_hint": { "type": "string" },
+          "default_action": { "type": "string", "enum": ["quarantine", "keep"] },
+          "preserve_markers": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "stock_markers": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "stock_sha256": {
+            "type": "array",
+            "items": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+          }
+        }
+      }
+    },
+    "claude_plugins": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "reason"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[A-Za-z0-9._@/-]{1,128}$" },
+          "marketplace": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$" },
+          "reason": { "type": "string", "minLength": 1 },
+          "replacement_hint": { "type": "string" },
+          "default_action": { "type": "string", "enum": ["strip", "keep"] }
+        }
+      }
+    },
+    "mcp_servers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "reason"],
+        "properties": {
+          "name": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$" },
+          "reason": { "type": "string", "minLength": 1 },
+          "replacement_hint": { "type": "string" },
+          "default_action": { "type": "string", "enum": ["strip", "keep"] }
+        }
+      }
+    },
+    "hook_substrings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["substring", "reason"],
+        "properties": {
+          "substring": { "type": "string", "minLength": 6 },
+          "scope": { "type": "string", "enum": ["repo", "machine", "all"] },
+          "reason": { "type": "string", "minLength": 1 },
+          "replacement_hint": { "type": "string" },
+          "default_action": { "type": "string", "enum": ["strip", "keep"] }
+        }
+      }
+    },
+    "gitignore_lines": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["line", "reason"],
+        "properties": {
+          "line": { "type": "string", "minLength": 1 },
+          "reason": { "type": "string", "minLength": 1 },
+          "default_action": { "type": "string", "enum": ["strip", "keep"] }
+        }
+      }
+    }
+  }
+}

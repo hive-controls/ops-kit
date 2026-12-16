@@ -1,0 +1,86 @@
+{
+  "env": {
+    "KEEP": "1"
+  },
+  "hooks": {
+    "Notification": [
+      {
+        "hooks": [
+          {
+            "command": "/opt/user/notify",
+            "onFailure": "block",
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "command": "opskit hook claude PostToolUse",
+            "timeout": 9,
+            "type": "command"
+          }
+        ],
+        "matcher": "Bash|Read|Edit|Write|MultiEdit"
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "command": "/opt/user/pre-guard",
+            "onFailure": "continue",
+            "timeout": 3,
+            "type": "command"
+          }
+        ],
+        "matcher": "Bash"
+      },
+      {
+        "hooks": [
+          {
+            "command": "/opt/user/pre-write",
+            "type": "command"
+          }
+        ],
+        "matcher": "Write"
+      },
+      {
+        "hooks": [
+          {
+            "command": "opskit hook claude PreToolUse",
+            "onFailure": "block",
+            "timeout": 9,
+            "type": "command"
+          }
+        ],
+        "matcher": "Bash|Read|Edit|Write|MultiEdit"
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "command": "opskit hook claude SessionStart",
+            "timeout": 9,
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "command": "opskit hook claude Stop",
+            "timeout": 9,
+            "type": "command"
+          }
+        ]
+      }
+    ]
+  },
+  "model": "sonnet"
+}

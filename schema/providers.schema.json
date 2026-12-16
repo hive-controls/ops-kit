@@ -1,0 +1,145 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/hive-controls/ops-kit/main/schema/providers.schema.json",
+  "title": "ProvidersConfig",
+  "description": "Declarative model and API provider catalog stored in private overlays (<overlay>/providers.yaml) or <config-dir>/providers.yaml using secret references only.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version"],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "version": {
+      "type": "integer",
+      "const": 1
+    },
+    "providers": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/providerSpec"
+      }
+    }
+  },
+  "$defs": {
+    "capability": {
+      "type": "string",
+      "enum": [
+        "chat",
+        "assign",
+        "decide",
+        "embed",
+        "search"
+      ]
+    },
+    "providerSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9._-]*$"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["llm", "decision", "search", "api", "custom"]
+        },
+        "protocol": {
+          "type": "string",
+          "enum": [
+            "openai-compat",
+            "anthropic-messages",
+            "gemini-api",
+            "http-json",
+            "cli",
+            "custom"
+          ]
+        },
+        "base_url": {
+          "type": "string",
+          "minLength": 1
+        },
+        "env_var": {
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_]*$"
+        },
+        "secret_ref": {
+          "type": "string",
+          "pattern": "^(env\\.[A-Z][A-Z0-9_]*|bws:[^\\s]+|keychain:[^\\s]+|credman:[^\\s]+|file:[^\\s#]+#[^\\s#]+)$"
+        },
+        "auth_header": {
+          "type": "string",
+          "minLength": 1
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/capability"
+          }
+        },
+        "timeout_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 300
+        },
+        "notes": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/modelSpec"
+          }
+        }
+      }
+    },
+    "modelSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "alias": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]*$"
+        },
+        "tier": {
+          "type": "string",
+          "enum": ["xhigh", "high", "standard", "low", "xlow"]
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/capability"
+          }
+        },
+        "context_window": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_output": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "input_price_per_m": {
+          "type": "number",
+          "minimum": 0
+        },
+        "output_price_per_m": {
+          "type": "number",
+          "minimum": 0
+        },
+        "notes": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

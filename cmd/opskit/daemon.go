@@ -1,0 +1,494 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/hive-controls/ops-kit/internal/cockpit"
+	"github.com/hive-controls/ops-kit/internal/daemon"
+	"github.com/hive-controls/ops-kit/internal/formats"
+	"github.com/hive-controls/ops-kit/internal/harness/hermes"
+	"github.com/hive-controls/ops-kit/internal/harness/notify"
+	"github.com/hive-controls/ops-kit/internal/harness/t3"
+	"github.com/hive-controls/ops-kit/internal/paths"
+	"github.com/hive-controls/ops-kit/internal/service"
+)
+
+func runDaemon(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		printDaemonUsage(stderr)
+		return 2
+	}
+
+	sub := args[0]
+	rest := args[1:]
+	if strings.HasPrefix(sub, "-") {
+		// Allow shorthand forms such as `opskit daemon --check` or `opskit daemon --once`.
+		sub = "run"
+		rest = args
+	}
+
+	switch sub {
+	case "run":
+		return runDaemonRun(rest, stdout, stderr)
+	case "install":
+		return runDaemonInstall(rest, stdout, stderr)
+	case "uninstall":
+		return runDaemonUninstall(rest, stdout, stderr)
+	case "restart":
+		return runDaemonRestart(rest, stdout, stderr)
+	case "status":
+		return runDaemonStatus(rest, stdout, stderr)
+	case "help", "-h", "--help":
+		printDaemonUsage(stdout)
+		return 0
+	default:
+		fmt.Fprintf(stderr, "opskit daemon: unknown subcommand %q\n", sub)
+		printDaemonUsage(stderr)
+		return 2
+	}
+}
+
+func printDaemonUsage(w io.Writer) {
+	fmt.Fprintln(w, `usage: opskit daemon <subcommand> [flags]
+
+Subcommands:
+  run        Start the foreground wake relay & maintenance daemon (--poll-seconds N, --once, --check, --json)
+  install    Render and install the OS background service (--dry-run, --bin PATH, --poll-seconds N, --json)
+  uninstall  Remove the OS background service (--dry-run, --json)
+  restart    Restart the installed OS background service (--dry-run, --if-installed, --json)
+  status     Inspect OS service, runtime daemon, and staleness status (--json)`)
+}
+
+func runDaemonRun(args []string, stdout, stderr io.Writer) (code int) {
+	env, stderr := beginEnvelope(args, kindDaemonCheck, stdout, stderr)
+	defer env.finish(&code)
+	fs := flag.NewFlagSet("daemon run", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	pollSeconds := fs.Int("poll-seconds", 0, "relay poll interval in seconds")
+	once := fs.Bool("once", false, "run one claim/dispatch/janitor cycle and exit")
+	checkOnly := fs.Bool("check", false, "read-only health check (never acquires lock or calls relay/claim)")
+	jsonOut := fs.Bool("json", false, "output JSON summary (--check mode)")
+	if err := fs.Parse(args); err != nil {
+		return env.usage(err)
+	}
+	// --json only shapes the --check summary; a running daemon prints no envelope.
+	env.bind(*jsonOut && *checkOnly)
+
+	resolver := paths.Default()
+	homeDir, err := resolver.Home()
+	if err != nil {
+		fmt.Fprintf(stderr, "opskit daemon: %v\n", err)
+		return 1
+	}
+	dataDir, err := resolver.DataDir()
+	if err != nil {
+		fmt.Fprintf(stderr, "opskit daemon: %v\n", err)
+		return 1
+	}
+	cfgDir, err := resolver.ConfigDir()
+	if err != nil {
+		fmt.Fprintf(stderr, "opskit daemon: %v\n", err)
+		return 1
+	}
+
+	cpClient, cpCfg, err := cockpit.LoadClient(cockpit.LoadOptions{Resolver: resolver, EnvLookup: os.LookupEnv})
+	if err != nil {
+		fmt.Fprintf(stderr, "opskit daemon: %v\n", err)
+		return 1
+	}
+
+	if *checkOnly {
+		snap, err := daemon.CheckStatus(context.Background(), dataDir, homeDir, cpClient)
+		if err != nil {
+			fmt.Fprintf(stderr, "opskit daemon --check: %v\n", err)
+			return 1
+		}
+		if *jsonOut {
+			env.payload(kindDaemonCheck, snap)
+			return 0
+		}
+		fmt.Fprintf(stdout, "daemon check: lock_held=%t pending_spool=%d deadletter=%d legacy_relay=%t cockpit=%t stream=%t\n",
+			snap.LockHeld, snap.PendingSpool, snap.DeadLetterSpool, snap.LegacyRelayActive, snap.CockpitConfigured, snap.StreamEnabled)
+		return 0
+	}
+
+	memStore, msgStore, err := openDataStores(resolver)
+	if err != nil {
+		fmt.Fprintf(stderr, "opskit daemon: %v\n", err)
+		return 1
+	}
+	defer func() { _ = memStore.Close() }()
+	defer func() { _ = msgStore.Close() }()
+
+	adapters := daemon.DefaultCLIWakeAdapters(homeDir)
+	adapters["t3"] = t3.NewWakeAdapter(homeDir)
+	adapters["hermes"] = hermes.NewWakeAdapter()
+	binPath, _ := os.Executable()
+	binSHA := daemon.CurrentBinarySHA256()
+	updateCheckDisabled := loadDaemonUpdateCheckDisabled(resolver)
+
+	d, err := daemon.New(daemon.Options{
+		DataDir:             dataDir,
+		HomeDir:             homeDir,
+		ConfigDir:           cfgDir,
+		MachineID:           cpCfg.MachineID,
+		Label:               cpCfg.Label,
+		BuildVersion:        version,
+		BuildCommit:         commit,
+		BinaryPath:          binPath,
+		BinarySHA256:        binSHA,
+		Cockpit:             cpClient,
+		Memory:              memStore,
+		Messages:            msgStore,
+		PollSeconds:         *pollSeconds,
+		UpdateCheckDisabled: updateCheckDisabled,
+		DoctorSummary:       machineDoctorSummary(homeDir, resolver),
+		Adapters:            adapters,
+		Notify:              notify.New(),
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "opskit daemon: %v\n", err)
+		return 1
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if err := d.Run(ctx, *once); err != nil && !errors.Is(err, context.Canceled) {
+		fmt.Fprintf(stderr, "opskit daemon: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func runDaemonInstall(args []string, stdout, stderr io.Writer) (code int) {
+	env, stderr := beginEnvelope(args, kindDaemonInstall, stdout, stderr)
+	defer env.finish(&code)
+	fs := flag.NewFlagSet("daemon install", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dryRun := fs.Bool("dry-run", false, "render service manifest without installing or mutating system state")
+	binFlag := fs.String("bin", "", "explicit opskit executable path for the service manifest")
+	pollSeconds := fs.Int("poll-seconds", service.DefaultPollSeconds, "daemon poll interval in seconds")
+	jsonOut := fs.Bool("json", false, "output JSON")
+	if err := fs.Parse(args); err != nil {
+		return env.usage(err)
+	}
+	env.bind(*jsonOut)
+
+	resolver := paths.Default()
+	homeDir, err := resolver.Home()
+	if err != nil {
+		fmt.Fprintf(stderr, "opskit daemon install: %v\n", err)
+		return 1
+	}
+	dataDir, err := resolver.DataDir()
+	if err != nil {
+		fmt.Fprintf(stderr, "opskit daemon install: %v\n", err)
+		return 1
+	}
+	cfgDir, err := resolver.ConfigDir()
+	if err != nil {
+		fmt.Fprintf(stderr, "opskit daemon install: %v\n", err)
+		return 1
+	}
+	binPath, err := service.ResolveStableBinary(*binFlag)
+	if err != nil {
+		fmt.Fprintf(stderr, "opskit daemon install: %v\n", err)
+		return 1
+	}
+
+	rep, err := service.Install(context.Background(), service.Options{
+		DryRun:  *dryRun,
+		Backup:  true,
+		HomeDir: homeDir,
+		Spec: service.ServiceSpec{
+			BinaryPath:  binPath,
+			DataDir:     dataDir,
+			ConfigDir:   cfgDir,
+			HomeDir:     homeDir,
+			PollSeconds: *pollSeconds,
+		},
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "opskit daemon install: %v\n", err)
+		return 1
+	}
+	if *jsonOut {
+		env.payload(kindDaemonInstall, rep)
+		return 0
+	}
+	if rep.LegacyRelayWarning != "" {
+		fmt.Fprintf(stderr, "warning: %s\n", rep.LegacyRelayWarning)
+	}
+	if rep.DryRun {
+		fmt.Fprintf(stdout, "# target=%s path=%s (dry-run)\n%s\n", rep.TargetOS, rep.ManifestPath, strings.TrimRight(rep.ManifestContent, "\n"))
+		return 0
+	}
+	fmt.Fprintf(stdout, "Installed daemon service (%s): %s (changed=%t)\n", rep.TargetOS, rep.ManifestPath, rep.Changed)
+	return 0
+}
+
+func runDaemonUninstall(args []string, stdout, stderr io.Writer) (code int) {
+	env, stderr := beginEnvelope(args, kindDaemonUninstall, stdout, stderr)
+	defer env.finish(&code)
+	fs := flag.NewFlagSet("daemon uninstall", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dryRun := fs.Bool("dry-run", false, "plan removal without modifying OS service state")
+	jsonOut := fs.Bool("json", false, "output JSON")
+	if err := fs.Parse(args); err != nil {
+		return env.usage(err)
+	}
+	env.bind(*jsonOut)
+
+	resolver := paths.Default()
+	homeDir, err := resolver.Home()
+	if err != nil {
+		fmt.Fprintf(stderr, "opskit daemon uninstall: %v\n", err)
+		return 1
+	}
+
+	dataDir, _ := resolver.DataDir()
+	rep, err := service.Uninstall(context.Background(), service.Options{
+		DryRun:  *dryRun,
+		Backup:  true,
+		HomeDir: homeDir,
+		Spec: service.ServiceSpec{
+			DataDir: dataDir,
+			HomeDir: homeDir,
+		},
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "opskit daemon uninstall: %v\n", err)
+		return 1
+	}
+	if *jsonOut {
+		env.payload(kindDaemonUninstall, rep)
+		return 0
+	}
+	fmt.Fprintf(stdout, "Uninstalled daemon service (%s): %s (dry_run=%t, changed=%t)\n", rep.TargetOS, rep.ManifestPath, rep.DryRun, rep.Changed)
+	return 0
+}
+
+func runDaemonRestart(args []string, stdout, stderr io.Writer) (code int) {
+	env, stderr := beginEnvelope(args, kindDaemonRestart, stdout, stderr)
+	defer env.finish(&code)
+	fs := flag.NewFlagSet("daemon restart", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dryRun := fs.Bool("dry-run", false, "plan restart without modifying OS service state")
+	ifInstalled := fs.Bool("if-installed", false, "exit 0 cleanly if no daemon service is installed")
+	jsonOut := fs.Bool("json", false, "output JSON")
+	if err := fs.Parse(args); err != nil {
+		return env.usage(err)
+	}
+	env.bind(*jsonOut)
+
+	resolver := paths.Default()
+	homeDir, err := resolver.Home()
+	if err != nil {
+		fmt.Fprintf(stderr, "opskit daemon restart: %v\n", err)
+		return 1
+	}
+	dataDir, err := resolver.DataDir()
+	if err != nil {
+		fmt.Fprintf(stderr, "opskit daemon restart: %v\n", err)
+		return 1
+	}
+	cfgDir, err := resolver.ConfigDir()
+	if err != nil {
+		fmt.Fprintf(stderr, "opskit daemon restart: %v\n", err)
+		return 1
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	rep, err := service.Restart(ctx, service.Options{
+		DryRun:  *dryRun,
+		HomeDir: homeDir,
+		Spec: service.ServiceSpec{
+			DataDir:   dataDir,
+			ConfigDir: cfgDir,
+			HomeDir:   homeDir,
+		},
+	})
+	if err != nil {
+		if *ifInstalled && errors.Is(err, service.ErrServiceNotInstalled) {
+			if *jsonOut {
+				env.payload(kindDaemonRestart, rep)
+				return 0
+			}
+			fmt.Fprintln(stdout, "Daemon service not installed; skipping restart (--if-installed).")
+			return 0
+		}
+		fmt.Fprintf(stderr, "opskit daemon restart: %v\n", err)
+		return 1
+	}
+	if *jsonOut {
+		env.payload(kindDaemonRestart, rep)
+		return 0
+	}
+	if rep.LegacyRelayWarning != "" {
+		fmt.Fprintf(stderr, "warning: %s\n", rep.LegacyRelayWarning)
+	}
+	fmt.Fprintf(stdout, "Restarted daemon service (%s): %s (dry_run=%t, changed=%t)\n", rep.TargetOS, rep.ManifestPath, rep.DryRun, rep.Changed)
+	return 0
+}
+
+func runDaemonStatus(args []string, stdout, stderr io.Writer) (code int) {
+	env, stderr := beginEnvelope(args, kindDaemonStatus, stdout, stderr)
+	defer env.finish(&code)
+	fs := flag.NewFlagSet("daemon status", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	jsonOut := fs.Bool("json", false, "output JSON")
+	if err := fs.Parse(args); err != nil {
+		return env.usage(err)
+	}
+	env.bind(*jsonOut)
+
+	resolver := paths.Default()
+	homeDir, err := resolver.Home()
+	if err != nil {
+		fmt.Fprintf(stderr, "opskit daemon status: %v\n", err)
+		return 1
+	}
+	dataDir, err := resolver.DataDir()
+	if err != nil {
+		fmt.Fprintf(stderr, "opskit daemon status: %v\n", err)
+		return 1
+	}
+	cfgDir, err := resolver.ConfigDir()
+	if err != nil {
+		fmt.Fprintf(stderr, "opskit daemon status: %v\n", err)
+		return 1
+	}
+
+	cpClient, _, cpErr := cockpit.LoadClient(cockpit.LoadOptions{Resolver: resolver, EnvLookup: os.LookupEnv})
+	if cpErr != nil {
+		fmt.Fprintf(stderr, "opskit daemon status: %v\n", cpErr)
+		return 1
+	}
+
+	svcOpts := service.Options{
+		HomeDir: homeDir,
+		Spec: service.ServiceSpec{
+			DataDir:   dataDir,
+			ConfigDir: cfgDir,
+			HomeDir:   homeDir,
+		},
+	}
+	svcStatus, err := service.Status(context.Background(), svcOpts)
+	if err != nil {
+		fmt.Fprintf(stderr, "opskit daemon status: %v\n", err)
+		return 1
+	}
+	health, err := daemon.CheckStatus(context.Background(), dataDir, homeDir, cpClient)
+	if err != nil {
+		fmt.Fprintf(stderr, "opskit daemon status: %v\n", err)
+		return 1
+	}
+
+	repoRoot, _ := resolveOptionalRepo("")
+	staleness := daemon.InspectStaleness(context.Background(), daemon.InspectStalenessOptions{
+		DataDir:             dataDir,
+		ConfigDir:           cfgDir,
+		HomeDir:             homeDir,
+		ServiceOptions:      &svcOpts,
+		ServiceRunning:      svcStatus.Running,
+		LockHeldOverride:    &health.LockHeld,
+		DaemonStateOverride: health.DaemonState,
+		CLIVersion:          version,
+		CLICommit:           commit,
+		CLISHA256Func:       daemon.CurrentBinarySHA256,
+		RepoRoot:            repoRoot,
+		LookPath:            exec.LookPath,
+	})
+
+	payload := struct {
+		Service   service.StatusReport   `json:"service"`
+		Runtime   daemon.HealthSnapshot  `json:"runtime"`
+		Staleness daemon.StalenessReport `json:"staleness"`
+	}{
+		Service:   svcStatus,
+		Runtime:   health,
+		Staleness: staleness,
+	}
+
+	if *jsonOut {
+		env.payload(kindDaemonStatus, payload)
+		return 0
+	}
+	fmt.Fprintf(stdout, "Service: %s (%s) installed=%t loaded=%t running=%t%s\n", svcStatus.ServiceName, svcStatus.TargetOS, svcStatus.ManifestInstalled, svcStatus.Loaded, svcStatus.Running, daemonServicePIDText(svcStatus.PID))
+	if line := daemonServiceServesLine(svcStatus); line != "" {
+		fmt.Fprintln(stdout, line)
+	}
+	fmt.Fprintf(stdout, "Runtime (this data directory): lock_held=%t pending_spool=%d deadletter=%d legacy_relay=%t\n",
+		health.LockHeld, health.PendingSpool, health.DeadLetterSpool, health.LegacyRelayActive)
+	if svcStatus.LegacyRelayWarning != "" {
+		fmt.Fprintf(stderr, "Warning: %s\n", svcStatus.LegacyRelayWarning)
+	}
+	if health.DaemonState != nil && health.DaemonState.StartedAt != "" {
+		buildMeta := ""
+		if health.DaemonState.Version != "" || health.DaemonState.Commit != "" {
+			buildMeta = fmt.Sprintf(", version=%s commit=%s", health.DaemonState.Version, health.DaemonState.Commit)
+		}
+		fmt.Fprintf(stdout, "Started: %s (base_url=%s%s)\n", health.DaemonState.StartedAt, health.DaemonState.BaseURL, buildMeta)
+	}
+	if staleness.Stale {
+		fmt.Fprintf(stdout, "Stale: %s (%s)\n", strings.Join(staleness.Reasons, "; "), staleness.Hint)
+	}
+	return 0
+}
+
+// daemonServicePIDText renders " pid=N" only for a real pid: the OS service
+// managers report 0 when they know none, and "pid=0" must never read as a process.
+func daemonServicePIDText(pid int) string {
+	if pid <= 0 {
+		return ""
+	}
+	return fmt.Sprintf(" pid=%d", pid)
+}
+
+// daemonServiceServesLine says which data directory the machine-wide service
+// serves relative to this one, so a service belonging to another installation is
+// never mistaken for this installation's daemon.
+func daemonServiceServesLine(st service.StatusReport) string {
+	switch st.DataDirRelation {
+	case service.DataDirThis:
+		return "Serves: this data directory"
+	case service.DataDirOther:
+		if st.ManifestDataDir == "" {
+			return "Serves: a different data directory, not this one"
+		}
+		return fmt.Sprintf("Serves: a different data directory (%s), not this one", st.ManifestDataDir)
+	case service.DataDirUnknown:
+		return "Serves: unknown (its manifest names no data directory, or none was found)"
+	default:
+		return ""
+	}
+}
+
+func loadDaemonUpdateCheckDisabled(resolver paths.Resolver) bool {
+	profPath, err := resolver.ProfilePath()
+	if err != nil {
+		return false
+	}
+	raw, err := os.ReadFile(profPath)
+	if err != nil {
+		return false
+	}
+	prof, err := formats.LoadProfileYAML(raw)
+	if err != nil {
+		return false
+	}
+	return prof.Daemon != nil && prof.Daemon.UpdateCheck != nil && !*prof.Daemon.UpdateCheck
+}

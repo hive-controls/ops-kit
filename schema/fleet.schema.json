@@ -1,0 +1,162 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/hive-controls/ops-kit/main/schema/fleet.schema.json",
+  "title": "FleetConfig",
+  "description": "Declarative fleet overlay manifest (<overlay>/fleet.yaml) separating join-time seed defaults from overlay-managed live contributions.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version"],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "version": {
+      "type": "integer",
+      "const": 1
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$"
+    },
+    "description": {
+      "type": "string"
+    },
+    "seed": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "min_opskit_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "profile": {
+          "type": "string",
+          "enum": ["solo", "standard", "team"]
+        },
+        "cockpit": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "api_url": {
+              "type": "string",
+              "minLength": 1
+            },
+            "ingest_url": {
+              "type": "string",
+              "minLength": 1
+            },
+            "stream_url": {
+              "type": "string",
+              "minLength": 1
+            },
+            "fleet_search_default": {
+              "type": "boolean"
+            },
+            "read_token_ref": {
+              "type": "string",
+              "pattern": "^(env\\.[A-Z][A-Z0-9_]*|bws:[^\\s]+|keychain:[^\\s]+|credman:[^\\s]+|file:[^\\s#]+#[^\\s#]+)$"
+            },
+            "ingest_token_ref": {
+              "type": "string",
+              "pattern": "^(env\\.[A-Z][A-Z0-9_]*|bws:[^\\s]+|keychain:[^\\s]+|credman:[^\\s]+|file:[^\\s#]+#[^\\s#]+)$"
+            },
+            "admin_token_ref": {
+              "type": "string",
+              "pattern": "^(env\\.[A-Z][A-Z0-9_]*|bws:[^\\s]+|keychain:[^\\s]+|credman:[^\\s]+|file:[^\\s#]+#[^\\s#]+)$"
+            }
+          }
+        },
+        "daemon": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "update_check": {
+              "type": "boolean"
+            }
+          }
+        },
+        "required_secrets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["key", "hint"],
+            "properties": {
+              "key": {
+                "type": "string",
+                "pattern": "^[A-Z][A-Z0-9_]*$"
+              },
+              "hint": {
+                "type": "string",
+                "minLength": 1
+              },
+              "ref_example": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "live": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "packs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$"
+          }
+        },
+        "mcps": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[A-Za-z0-9._-]+$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/mcpServer"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "mcpServer": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "type": "string",
+          "minLength": 1
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "env_refs": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[A-Z][A-Z0-9_]*$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^(env\\.[A-Z][A-Z0-9_]*|bws:[^\\s]+|keychain:[^\\s]+|credman:[^\\s]+|file:[^\\s#]+#[^\\s#]+)$"
+          }
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,264 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/hive-controls/ops-kit/main/schema/profile.schema.json",
+  "title": "ProfileConfig",
+  "description": "Machine-global profile.yaml holding enabled harnesses, user-scope MCP catalog, and global defaults.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version"],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "version": {
+      "type": "integer",
+      "const": 1
+    },
+    "default_profile": {
+      "type": "string",
+      "enum": ["solo", "standard", "team"]
+    },
+    "cockpit_url": {
+      "type": "string",
+      "minLength": 1
+    },
+    "cockpit": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "api_url": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ingest_url": {
+          "type": "string",
+          "minLength": 1
+        },
+        "stream_url": {
+          "type": "string",
+          "minLength": 1
+        },
+        "machine_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:@+~-]{1,64}$"
+        },
+        "label": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]{1,40}$"
+        },
+        "fleet_search_default": {
+          "type": "boolean"
+        },
+        "read_token_ref": {
+          "type": "string",
+          "pattern": "^(env\\.[A-Z][A-Z0-9_]*|bws:[^\\s]+|keychain:[^\\s]+|credman:[^\\s]+|file:[^\\s#]+#[^\\s#]+)$"
+        },
+        "ingest_token_ref": {
+          "type": "string",
+          "pattern": "^(env\\.[A-Z][A-Z0-9_]*|bws:[^\\s]+|keychain:[^\\s]+|credman:[^\\s]+|file:[^\\s#]+#[^\\s#]+)$"
+        },
+        "admin_token_ref": {
+          "type": "string",
+          "pattern": "^(env\\.[A-Z][A-Z0-9_]*|bws:[^\\s]+|keychain:[^\\s]+|credman:[^\\s]+|file:[^\\s#]+#[^\\s#]+)$"
+        },
+        "repos": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "daemon": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "poll_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 300
+        },
+        "max_parallel_turns": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16
+        },
+        "turn_timeout_seconds": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 3600
+        },
+        "launch_if_down": {
+          "type": "boolean"
+        },
+        "briefing_sweep_minutes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1440
+        },
+        "update_check": {
+          "type": "boolean",
+          "description": "Daemon release polling. Unset: on for release builds (a tagged version such as v0.1.0 or v0.1.0-rc1), off for development builds (unstamped, git-describe, GoReleaser snapshot, or dirty). true: poll in every build. false: never poll."
+        }
+      }
+    },
+    "hooks": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "rtk_rewrite": {
+          "type": "boolean"
+        },
+        "timeout_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60,
+          "description": "Harness-side timeout for every projected opskit hook, in seconds (default 10). Values below 3 are accepted but act as 3: the hook process keeps at least one second in reserve to answer before the harness gives up."
+        }
+      }
+    },
+    "private_terms_file": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Absolute path of a file outside every repository: one private term per line (names, machine names, handles), `#` comments allowed. git-gate refuses to commit or push a public_repo repository whose files, commit metadata, messages, paths, branch or tag names contain a term, matched case-insensitively on word boundaries (letters glue, digits and punctuation separate). The list is never printed or committed. Set but missing, unreadable, empty or inside the repository: the gate refuses. Unset: only the universal scrubs run (opskit doctor reports that). Only profile.yaml can name it. A repository's .opskit.yaml cannot name it; it only decides whether the repository counts as public, and a push cannot switch that off by flipping the flag."
+    },
+    "packs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9-]*$"
+      }
+    },
+    "overlays": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "path"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$"
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "trusted_adopt_rules": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "disabled_core_rules": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "disabled_core_skills": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "preserve_paths": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "external_skills": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "path"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$"
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "harnesses": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["enabled"],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "config_path": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "mcps": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9._-]+$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/mcpServer"
+      }
+    }
+  },
+  "$defs": {
+    "mcpServer": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "type": "string",
+          "minLength": 1
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "env_refs": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[A-Z][A-Z0-9_]*$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^(env\\.[A-Z][A-Z0-9_]*|bws:[^\\s]+|keychain:[^\\s]+|credman:[^\\s]+|file:[^\\s#]+#[^\\s#]+)$"
+          }
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

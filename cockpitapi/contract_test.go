@@ -1,0 +1,490 @@
+package cockpitapi
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+// The expected JSON in testdata/types.golden was captured from the client types as they existed
+// before they moved into this package (the relay-done payload from the daemon's
+// private type), so these tests pin the wire format across the move. Struct
+// field order is part of the contract: encoding/json emits fields in
+// declaration order.
+
+// loadTypeGoldens reads testdata/types.golden: one "name<TAB>json" line per case.
+func loadTypeGoldens(t *testing.T) map[string]string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", "types.golden"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]string{}
+	for _, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
+		if line == "" {
+			continue
+		}
+		name, golden, ok := strings.Cut(line, "\t")
+		if !ok {
+			t.Fatalf("malformed golden line %q", line)
+		}
+		out[name] = golden
+	}
+	return out
+}
+
+func TestMarshalGolden(t *testing.T) {
+	created := true
+	sinceSeq := 7
+	cases := []struct {
+		name  string
+		value any
+		fresh func() any
+	}{
+		{"BusEnvelopeFull", BusEnvelope{ID: "m1", FromProject: "a", ToProject: "b", FromSession: "s", MachineID: "mc", Kind: "k", Subject: "subj", Body: "body", CreatedAt: "2026-01-02T03:04:05Z", ReadAt: "r", Status: "in_progress", ToAgent: "ta", FromAgent: "fa", ClaimedBy: "cb", ClaimedAt: "ca", LeaseUntil: "lu", CompletedAt: "co", Attempts: 2, LastError: "boom"}, func() any { return new(BusEnvelope) }},
+		{"BusEnvelopeMinimal", BusEnvelope{ID: "m1", ToProject: "b", Subject: "subj"}, func() any { return new(BusEnvelope) }},
+		{"BusEnvelopeEmpty", BusEnvelope{}, func() any { return new(BusEnvelope) }},
+		{"SeatIdentityFull", SeatIdentity{Repo: "r", MachineID: "m", Runtime: "rt", Lane: "l"}, func() any { return new(SeatIdentity) }},
+		{"SeatIdentityMinimal", SeatIdentity{Repo: "r", MachineID: "m", Runtime: "rt"}, func() any { return new(SeatIdentity) }},
+		{"RoomTargetFull", RoomTarget{Room: "rm", Seat: "s", Identity: &SeatIdentity{Repo: "r", MachineID: "m", Runtime: "rt"}, SessionID: "sid"}, func() any { return new(RoomTarget) }},
+		{"RoomTargetEmpty", RoomTarget{}, func() any { return new(RoomTarget) }},
+		{"WatcherInfoFull", WatcherInfo{PollState: "idle", Waiting: []string{"a", "b"}}, func() any { return new(WatcherInfo) }},
+		{"WatcherInfoEmpty", WatcherInfo{}, func() any { return new(WatcherInfo) }},
+		{"TakeSeatRequestFull", TakeSeatRequest{Repo: "r", MachineID: "m", Runtime: "rt", SessionID: "s", WakeKind: "wk", WakeAddress: "wa", Handle: "h", Alias: "al", Lane: "l"}, func() any { return new(TakeSeatRequest) }},
+		{"TakeSeatRequestMinimal", TakeSeatRequest{Repo: "r", MachineID: "m", Runtime: "rt"}, func() any { return new(TakeSeatRequest) }},
+		{"SeatInfoFull", SeatInfo{Handle: "h", Alias: "a", Model: "mo", Repo: "r", MachineID: "m", Runtime: "rt", Lane: "l"}, func() any { return new(SeatInfo) }},
+		{"SeatInfoMinimal", SeatInfo{Handle: "h"}, func() any { return new(SeatInfo) }},
+		{"TakeSeatResponseCreatedTrue", TakeSeatResponse{Seat: SeatInfo{Handle: "h"}, Created: &created, Renamed: "h2"}, func() any { return new(TakeSeatResponse) }},
+		{"TakeSeatResponseCreatedNil", TakeSeatResponse{Seat: SeatInfo{Handle: "h"}}, func() any { return new(TakeSeatResponse) }},
+		{"RoomSummaryFull", RoomSummary{ID: "i", Name: "n", Purpose: "p", State: "st", Status: "s", WaitingReason: "w", MemberCount: 2, Members: []SeatInfo{{Handle: "h"}}}, func() any { return new(RoomSummary) }},
+		{"RoomSummaryMinimal", RoomSummary{ID: "i", Name: "n"}, func() any { return new(RoomSummary) }},
+		{"ReadRoomRequestFull", ReadRoomRequest{RoomTarget: RoomTarget{Room: "rm", Seat: "s"}, SinceSeq: &sinceSeq, Headers: true}, func() any { return new(ReadRoomRequest) }},
+		{"ReadRoomRequestMinimal", ReadRoomRequest{RoomTarget: RoomTarget{Room: "rm"}}, func() any { return new(ReadRoomRequest) }},
+		{"RoomPinLineFull", RoomPinLine{ID: 9, Author: "a", Seq: 3, Text: "t", At: "at"}, func() any { return new(RoomPinLine) }},
+		{"RoomPinLineMinimal", RoomPinLine{ID: 9, Text: "t"}, func() any { return new(RoomPinLine) }},
+		{"RoomMessageRecordFull", RoomMessageRecord{Seq: 1, Author: "a", Doing: "d", Body: "b", Text: "t", At: "at"}, func() any { return new(RoomMessageRecord) }},
+		{"RoomMessageRecordMinimal", RoomMessageRecord{Seq: 1}, func() any { return new(RoomMessageRecord) }},
+		{"RoomBriefFull", RoomBrief{Summary: "s", UpdatedAt: "u"}, func() any { return new(RoomBrief) }},
+		{"RoomDetailResponseFull", RoomDetailResponse{Room: RoomSummary{ID: "i", Name: "n"}, Brief: &RoomBrief{Summary: "s"}, Members: []SeatInfo{{Handle: "h"}}}, func() any { return new(RoomDetailResponse) }},
+		{"RoomDetailResponseMinimal", RoomDetailResponse{Room: RoomSummary{ID: "i", Name: "n"}}, func() any { return new(RoomDetailResponse) }},
+		{"ReadRoomResponseFull", ReadRoomResponse{Text: "t", Messages: []RoomMessageRecord{{Seq: 1}}, Pins: []RoomPinLine{{ID: 1, Text: "p"}}, Watcher: &WatcherInfo{PollState: "x"}}, func() any { return new(ReadRoomResponse) }},
+		{"ReadRoomResponseEmpty", ReadRoomResponse{}, func() any { return new(ReadRoomResponse) }},
+		{"PostRoomRequestFull", PostRoomRequest{RoomTarget: RoomTarget{Room: "rm", Seat: "s"}, ID: "id", Text: "t", Doing: "d"}, func() any { return new(PostRoomRequest) }},
+		{"PostRoomRequestMinimal", PostRoomRequest{ID: "id"}, func() any { return new(PostRoomRequest) }},
+		{"PostRoomResponseFull", PostRoomResponse{Seq: 4, Duplicate: true, Started: []SeatRef{{Seat: "s"}}, Notes: []string{"n"}, Watcher: &WatcherInfo{}}, func() any { return new(PostRoomResponse) }},
+		{"PostRoomResponseMinimal", PostRoomResponse{Seq: 4}, func() any { return new(PostRoomResponse) }},
+		{"RoomActionResponseFull", RoomActionResponse{Status: "s", BusyUntil: "b", Pin: map[string]any{"k": 1}, Room: "r", Up: 1, Down: 2, Watcher: &WatcherInfo{}}, func() any { return new(RoomActionResponse) }},
+		{"RoomActionResponseEmpty", RoomActionResponse{}, func() any { return new(RoomActionResponse) }},
+		{"RequestRoomPayloadFull", RequestRoomPayload{RoomTarget: RoomTarget{Seat: "s"}, Kind: "join", Name: "n", Purpose: "p", Members: []string{"a"}, Note: "no"}, func() any { return new(RequestRoomPayload) }},
+		{"RequestRoomPayloadMinimal", RequestRoomPayload{Kind: "join"}, func() any { return new(RequestRoomPayload) }},
+		{"RequestRoomResponseFull", RequestRoomResponse{Request: RoomRequestSummary{ID: "i", Status: "s", Kind: "k"}, Duplicate: true, Watcher: &WatcherInfo{}}, func() any { return new(RequestRoomResponse) }},
+		{"RequestRoomResponseMinimal", RequestRoomResponse{Request: RoomRequestSummary{ID: "i", Status: "s", Kind: "k"}}, func() any { return new(RequestRoomResponse) }},
+		{"RoomRequestSummaryFull", RoomRequestSummary{ID: "i", Status: "s", Kind: "k", Room: "r", RoomName: "rn", Name: "n", ApprovedVia: "av", ResultRoom: "rr", Reason: "re"}, func() any { return new(RoomRequestSummary) }},
+		{"RelayTurnInt", RelayTurn{TurnID: int64(1022), Room: "r", Handle: "h", Repo: "re", Runtime: "rt", Model: "m", WakeKind: "wk", WakeAddress: "wa", Lane: "l", Prompt: "p"}, func() any { return new(RelayTurn) }},
+		{"RelayTurnString", RelayTurn{TurnID: "1022"}, func() any { return new(RelayTurn) }},
+		{"RelayTurnNil", RelayTurn{}, func() any { return new(RelayTurn) }},
+		{"RelayDoneFull", RelayDonePayload{TurnID: 1022, MachineID: "m", OK: true, Reason: "r", T3Status: "ts", ThreadID: "th", Said: "sa"}, func() any { return new(RelayDonePayload) }},
+		{"RelayDoneMinimal", RelayDonePayload{TurnID: 9007199254740991, MachineID: "m"}, func() any { return new(RelayDonePayload) }},
+		{"FleetMemoryHitFull", FleetMemoryHit{ID: "i", OriginID: "o", ContentHash: "h", Title: "t", Repo: "r", Project: "p", Summary: "s", Narrative: "n", Body: "b", TopType: "tt", Action: "a", MachineID: "m", MachineLabel: "ml", SupersededBy: "sb", Score: 0.5}, func() any { return new(FleetMemoryHit) }},
+		{"FleetMemoryHitMinimal", FleetMemoryHit{ID: "i"}, func() any { return new(FleetMemoryHit) }},
+
+		// Contract 1.1 additions. Every entry above is a 1.0 entry and must stay byte-identical.
+		{"FleetMemoryHitTruncated", FleetMemoryHit{ID: "i", Narrative: "n", Score: 0.5, Truncated: true}, func() any { return new(FleetMemoryHit) }},
+		{"FleetMemoryHitWithEntryFields", FleetMemoryHit{ID: "i", CreatedAt: "2026-01-02T03:04:05Z", Kind: "decision", Tags: []string{"a", "b"}, Score: 0.5}, func() any { return new(FleetMemoryHit) }},
+		{"MemoryEntryFull", MemoryEntry{ID: "i", OriginID: "o", ContentHash: "h", Title: "t", Repo: "r", Project: "p", Summary: "s", Narrative: "n", Body: "b", TopType: "tt", Action: "a", MachineID: "m", MachineLabel: "ml", SupersededBy: "sb", CreatedAt: "2026-01-02T03:04:05Z", Kind: "decision", Tags: []string{"a", "b"}}, func() any { return new(MemoryEntry) }},
+		{"MemoryEntryMinimal", MemoryEntry{ID: "i"}, func() any { return new(MemoryEntry) }},
+		{"MemoryEntryEmpty", MemoryEntry{}, func() any { return new(MemoryEntry) }},
+		{"BusListResponseFull", BusListResponse{Messages: []BusEnvelope{{ID: "m1", ToProject: "b", Subject: "s"}}, NextCursor: "c1"}, func() any { return new(BusListResponse) }},
+		{"BusListResponseLastPage", BusListResponse{Messages: []BusEnvelope{{ID: "m1", ToProject: "b", Subject: "s"}}}, func() any { return new(BusListResponse) }},
+		{"BusListResponseEmpty", BusListResponse{}, func() any { return new(BusListResponse) }},
+		{"MetaFull", Meta{ContractVersion: "1.1", ServerVersion: "1.2.3", Mode: MetaModeFleet, Capabilities: []string{CapabilityBus, CapabilityMemory, CapabilityMemorySearchFTS, CapabilityStreamTyped, CapabilityFleetNodes, CapabilityFleetIndex}}, func() any { return new(Meta) }},
+		{"MetaUnauthenticated", Meta{ContractVersion: "1.1", Mode: MetaModeLocal}, func() any { return new(Meta) }},
+		{"MetaEmpty", Meta{}, func() any { return new(Meta) }},
+		{"DoctorCheckFull", DoctorCheck{ID: "cockpit.stream", Status: DoctorStatusWarn, Mechanism: MechanismPresentInert}, func() any { return new(DoctorCheck) }},
+		{"DoctorCheckNoMechanism", DoctorCheck{ID: "core.rules", Status: DoctorStatusPass}, func() any { return new(DoctorCheck) }},
+		{"DoctorSummaryFull", DoctorSummary{SchemaVersion: 1, GeneratedAt: "2026-01-02T03:04:05Z", Summary: DoctorCounts{Total: 4, Pass: 1, Warn: 1, Fail: 1, Skip: 1}, Checks: []DoctorCheck{{ID: "a", Status: DoctorStatusPass, Mechanism: MechanismLive}, {ID: "b", Status: DoctorStatusWarn, Mechanism: MechanismArmed}, {ID: "c", Status: DoctorStatusFail, Mechanism: MechanismAbsent}, {ID: "d", Status: DoctorStatusSkip}}}, func() any { return new(DoctorSummary) }},
+		{"DoctorSummaryEmpty", DoctorSummary{}, func() any { return new(DoctorSummary) }},
+		{"InventoryUpdateCheckFull", InventoryUpdateCheck{CheckedAt: "2026-01-02T03:04:05Z", CurrentVersion: "v0.1.0", LatestVersion: "v0.2.0", ReleaseURL: "https://example.invalid/releases/v0.2.0", Prerelease: true, UpdateAvailable: true}, func() any { return new(InventoryUpdateCheck) }},
+		{"InventoryUpdateCheckMinimal", InventoryUpdateCheck{CheckedAt: "2026-01-02T03:04:05Z"}, func() any { return new(InventoryUpdateCheck) }},
+		{"OverlayInventoryFull", OverlayInventory{Name: "team", Enabled: true, TrustedAdoptRules: true, Exists: true, HeadCommit: "abc1234"}, func() any { return new(OverlayInventory) }},
+		{"OverlayInventoryMinimal", OverlayInventory{Name: "team"}, func() any { return new(OverlayInventory) }},
+		{"RepoInventoryFull", RepoInventory{Slug: "example-repo", Projection: "claude", PublicRepo: true, Exists: true, UpdatedAt: "2026-01-02T03:04:05Z"}, func() any { return new(RepoInventory) }},
+		{"RepoInventoryMinimal", RepoInventory{Slug: "example-repo"}, func() any { return new(RepoInventory) }},
+		{"NodeInventoryFull", fullInventory(), func() any { return new(NodeInventory) }},
+		{"NodeInventoryMinimal", NodeInventory{Version: 1, OS: "linux", Arch: "amd64", CollectedAt: "2026-01-02T03:04:05Z"}, func() any { return new(NodeInventory) }},
+		{"NodeInventoryEmpty", NodeInventory{}, func() any { return new(NodeInventory) }},
+		{"NodePushRequestFull", NodePushRequest{Label: "workstation-a", Inventory: fullInventory(), Doctor: fullDoctor()}, func() any { return new(NodePushRequest) }},
+		{"NodePushRequestNoDoctorNoLabel", NodePushRequest{Inventory: NodeInventory{Version: 1, OS: "linux", Arch: "amd64", CollectedAt: "2026-01-02T03:04:05Z"}}, func() any { return new(NodePushRequest) }},
+		{"NodeFull", func() any {
+			inv, doc := fullInventory(), fullDoctor()
+			return Node{MachineID: "m1", Label: "workstation-a", LastSeen: "2026-01-02T03:05:00Z", InventoryReceivedAt: "2026-01-02T03:04:06Z", Inventory: &inv, Doctor: doc}
+		}(), func() any { return new(Node) }},
+		{"NodeNoDoctor", func() any {
+			inv := fullInventory()
+			return Node{MachineID: "m1", Label: "workstation-a", LastSeen: "2026-01-02T03:05:00Z", InventoryReceivedAt: "2026-01-02T03:04:06Z", Inventory: &inv}
+		}(), func() any { return new(Node) }},
+		{"NodeNoLabel", func() any {
+			inv, doc := fullInventory(), fullDoctor()
+			return Node{MachineID: "m1", LastSeen: "2026-01-02T03:05:00Z", InventoryReceivedAt: "2026-01-02T03:04:06Z", Inventory: &inv, Doctor: doc}
+		}(), func() any { return new(Node) }},
+		{"NodeNeverPushed", Node{MachineID: "m1", LastSeen: "2026-01-02T03:05:00Z"}, func() any { return new(Node) }},
+		{"NodeEmpty", Node{}, func() any { return new(Node) }},
+		{"NodeListResponseFull", NodeListResponse{Nodes: []Node{{MachineID: "m1", LastSeen: "2026-01-02T03:05:00Z"}, {MachineID: "m2", Label: "l", LastSeen: "2026-01-02T03:05:01Z"}}}, func() any { return new(NodeListResponse) }},
+		{"NodeListResponseEmpty", NodeListResponse{}, func() any { return new(NodeListResponse) }},
+		{"StreamEventDataEmpty", StreamEventData{}, func() any { return new(StreamEventData) }},
+		{"StreamEventDataID", StreamEventData{ID: "m1"}, func() any { return new(StreamEventData) }},
+		{"SessionRequestFull", SessionRequest{LoginSecret: "s"}, func() any { return new(SessionRequest) }},
+		{"SessionRequestEmpty", SessionRequest{}, func() any { return new(SessionRequest) }},
+	}
+	goldens := loadTypeGoldens(t)
+	if len(goldens) != len(cases) {
+		t.Fatalf("testdata/types.golden has %d entries, test has %d cases", len(goldens), len(cases))
+	}
+	for _, tc := range cases {
+		golden, ok := goldens[tc.name]
+		if !ok {
+			t.Fatalf("no golden for %s", tc.name)
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := json.Marshal(tc.value)
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			if string(got) != golden {
+				t.Fatalf("wire JSON changed\n got: %s\nwant: %s", got, golden)
+			}
+			// The golden must also decode and re-encode to itself, so a server
+			// reading the kit's payloads and a client reading a server's agree.
+			decoded := tc.fresh()
+			if err := json.Unmarshal([]byte(golden), decoded); err != nil {
+				t.Fatalf("unmarshal golden: %v", err)
+			}
+			again, err := json.Marshal(decoded)
+			if err != nil {
+				t.Fatalf("re-marshal: %v", err)
+			}
+			if string(again) != golden {
+				t.Fatalf("round trip changed JSON\n got: %s\nwant: %s", again, golden)
+			}
+		})
+	}
+}
+
+// TestRelayDoneTurnID pins the turn_id handling captured from the daemon's
+// former private payload: it is a plain int64, written as a JSON integer
+// (never a string or float) and read back only from a JSON integer.
+func TestRelayDoneTurnID(t *testing.T) {
+	var p RelayDonePayload
+	if err := json.Unmarshal([]byte(`{"turn_id":1022,"machine_id":"m","ok":true}`), &p); err != nil {
+		t.Fatalf("integer turn_id must decode: %v", err)
+	}
+	if p.TurnID != 1022 || p.MachineID != "m" || !p.OK {
+		t.Fatalf("decoded %+v", p)
+	}
+	for name, raw := range map[string]string{
+		"legacy string": `{"turn_id":"1022","machine_id":"m","ok":true}`,
+		"float literal": `{"turn_id":1022.0,"machine_id":"m","ok":true}`,
+	} {
+		var q RelayDonePayload
+		if err := json.Unmarshal([]byte(raw), &q); err == nil {
+			t.Fatalf("%s turn_id must keep failing to decode into the integer payload, got %+v", name, q)
+		}
+	}
+}
+
+// TestRelayTurnDecodesTurnIDUntyped pins that a claimed turn keeps turn_id as
+// an untyped value: a JSON number decodes to float64 and a legacy string stays
+// a string, leaving validation to the consumer.
+func TestRelayTurnDecodesTurnIDUntyped(t *testing.T) {
+	var num RelayTurn
+	if err := json.Unmarshal([]byte(`{"turn_id":1022,"text":"hi"}`), &num); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := num.TurnID.(float64); !ok || v != 1022 || num.Prompt != "hi" {
+		t.Fatalf("numeric turn_id decoded as %T(%v), prompt=%q", num.TurnID, num.TurnID, num.Prompt)
+	}
+	var str RelayTurn
+	if err := json.Unmarshal([]byte(`{"turn_id":"1022"}`), &str); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := str.TurnID.(string); !ok || v != "1022" {
+		t.Fatalf("string turn_id decoded as %T(%v)", str.TurnID, str.TurnID)
+	}
+}
+
+// TestResponseWrappersDecode pins the JSON keys of the response wrappers; they
+// were anonymous structs in the client with these exact tags.
+func TestResponseWrappersDecode(t *testing.T) {
+	var bus BusListResponse
+	if err := json.Unmarshal([]byte(`{"messages":[{"id":"m1","to_project":"b","subject":"s"}]}`), &bus); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(bus.Messages, []BusEnvelope{{ID: "m1", ToProject: "b", Subject: "s"}}) {
+		t.Fatalf("bus list: %+v", bus)
+	}
+	var claim BusClaimResponse
+	if err := json.Unmarshal([]byte(`{"claimed":0,"status":"in_progress","claimed_by":"x"}`), &claim); err != nil {
+		t.Fatal(err)
+	}
+	if claim != (BusClaimResponse{Claimed: 0, Status: "in_progress", ClaimedBy: "x"}) {
+		t.Fatalf("bus claim: %+v", claim)
+	}
+	var rooms RoomListResponse
+	if err := json.Unmarshal([]byte(`{"rooms":[{"id":"i","name":"n"}]}`), &rooms); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(rooms.Rooms, []RoomSummary{{ID: "i", Name: "n"}}) {
+		t.Fatalf("rooms: %+v", rooms)
+	}
+	var reqs RoomRequestListResponse
+	if err := json.Unmarshal([]byte(`{"requests":[{"id":"i","status":"s","kind":"k"}]}`), &reqs); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(reqs.Requests, []RoomRequestSummary{{ID: "i", Status: "s", Kind: "k"}}) {
+		t.Fatalf("requests: %+v", reqs)
+	}
+	var wait WaitRoomResponse
+	if err := json.Unmarshal([]byte(`{"watcher":{"poll_state":"p"},"waiting":["a"]}`), &wait); err != nil {
+		t.Fatal(err)
+	}
+	if wait.Watcher == nil || wait.Watcher.PollState != "p" || !reflect.DeepEqual(wait.Waiting, []string{"a"}) {
+		t.Fatalf("wait: %+v", wait)
+	}
+	var turns RelayClaimResponse
+	if err := json.Unmarshal([]byte(`{"turns":[{"turn_id":7,"room":"r"}]}`), &turns); err != nil {
+		t.Fatal(err)
+	}
+	if len(turns.Turns) != 1 || turns.Turns[0].Room != "r" {
+		t.Fatalf("turns: %+v", turns)
+	}
+	var mem FleetMemorySearchResponse
+	if err := json.Unmarshal([]byte(`{"results":[{"id":"i","score":0.25}]}`), &mem); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(mem.Results, []FleetMemoryHit{{ID: "i", Score: 0.25}}) {
+		t.Fatalf("memory: %+v", mem)
+	}
+}
+
+func TestErrorBodyAndMeta(t *testing.T) {
+	var e ErrorBody
+	if err := json.Unmarshal([]byte(`{"error":"nope","hint":"try again"}`), &e); err != nil {
+		t.Fatal(err)
+	}
+	if e != (ErrorBody{Error: "nope", Hint: "try again"}) {
+		t.Fatalf("error body: %+v", e)
+	}
+
+	got, err := json.Marshal(Meta{ContractVersion: ContractVersion, ServerVersion: "1.2.3", Mode: "standalone", Capabilities: []string{"bus", "rooms"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `{"contract_version":"1.4","server_version":"1.2.3","mode":"standalone","capabilities":["bus","rooms"]}`
+	if string(got) != want {
+		t.Fatalf("meta JSON\n got: %s\nwant: %s", got, want)
+	}
+}
+
+// TestRoutes pins every route path to the literal the client called before the
+// paths became constants.
+func TestRoutes(t *testing.T) {
+	for want, got := range map[string]string{
+		"/v1/meta":                  RouteMeta,
+		"/v1/events":                RouteEvents,
+		"/v1/fleet-events/stream":   RouteFleetEventsStream,
+		"/v1/fleet/index":           RouteFleetIndex,
+		"/v1/bus/messages":          RouteBusMessages,
+		"/v1/bus/claim":             RouteBusClaim,
+		"/v1/bus/complete":          RouteBusComplete,
+		"/v1/bus/release":           RouteBusRelease,
+		"/v1/bus/read":              RouteBusRead,
+		"/v1/rooms":                 RouteRooms,
+		"/v1/rooms/listed":          RouteRoomsListed,
+		"/v1/rooms/seats/take":      RouteRoomsSeatsTake,
+		"/v1/rooms/read":            RouteRoomsRead,
+		"/v1/rooms/post":            RouteRoomsPost,
+		"/v1/rooms/brief":           RouteRoomsBrief,
+		"/v1/rooms/join":            RouteRoomsJoin,
+		"/v1/rooms/leave":           RouteRoomsLeave,
+		"/v1/rooms/pass":            RouteRoomsPass,
+		"/v1/rooms/busy":            RouteRoomsBusy,
+		"/v1/rooms/pin":             RouteRoomsPin,
+		"/v1/rooms/request":         RouteRoomsRequest,
+		"/v1/rooms/requests":        RouteRoomsRequests,
+		"/v1/rooms/request/confirm": RouteRoomsRequestConfirm,
+		"/v1/rooms/react":           RouteRoomsReact,
+		"/v1/rooms/wait":            RouteRoomsWait,
+		"/v1/rooms/relay/claim":     RouteRoomsRelayClaim,
+		"/v1/rooms/relay/done":      RouteRoomsRelayDone,
+		"/v1/memory":                RouteMemory,
+		"/v1/memory/search":         RouteMemorySearch,
+		"/v1/session":               RouteSession,
+		"/v1/fleet/nodes":           RouteFleetNodes,
+	} {
+		if got != want {
+			t.Errorf("route = %q, want %q", got, want)
+		}
+	}
+	if ContractVersion != "1.4" {
+		t.Errorf("ContractVersion = %q, want 1.4", ContractVersion)
+	}
+}
+
+func fullInventory() NodeInventory {
+	return NodeInventory{
+		Version: 1, MachineID: "m1", OpskitVersion: "v0.1.0", Commit: "0123456789ab", OS: "linux", Arch: "amd64",
+		UpdateCheck: &InventoryUpdateCheck{CheckedAt: "2026-01-02T03:00:00Z", CurrentVersion: "v0.1.0", LatestVersion: "v0.2.0", UpdateAvailable: true},
+		Overlays:    []OverlayInventory{{Name: "team", Enabled: true, Exists: true, HeadCommit: "abc1234"}},
+		Repos:       []RepoInventory{{Slug: "example-repo", Projection: "claude", Exists: true}},
+		CollectedAt: "2026-01-02T03:04:05Z",
+	}
+}
+
+func fullDoctor() *DoctorSummary {
+	return &DoctorSummary{
+		SchemaVersion: 1, GeneratedAt: "2026-01-02T03:04:00Z",
+		Summary: DoctorCounts{Total: 2, Pass: 1, Warn: 1},
+		Checks:  []DoctorCheck{{ID: "cockpit.contract", Status: DoctorStatusPass, Mechanism: MechanismLive}, {ID: "cockpit.stream", Status: DoctorStatusWarn, Mechanism: MechanismArmed}},
+	}
+}
+
+// TestMetaForms pins the two forms of Meta: an unauthenticated caller gets
+// only contract_version and mode, the read tier or a human session gets the
+// full object, and each form decodes back into the same Meta.
+func TestMetaForms(t *testing.T) {
+	const (
+		unauth = `{"contract_version":"1.1","mode":"fleet"}`
+		full   = `{"contract_version":"1.1","server_version":"0.3.0","mode":"fleet","capabilities":["bus","fleet.nodes"]}`
+	)
+	var u, f Meta
+	if err := json.Unmarshal([]byte(unauth), &u); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(full), &f); err != nil {
+		t.Fatal(err)
+	}
+	if u.ServerVersion != "" || u.Capabilities != nil || u.ContractVersion != "1.1" || u.Mode != MetaModeFleet {
+		t.Fatalf("unauthenticated form decoded as %+v", u)
+	}
+	if f.ServerVersion != "0.3.0" || !reflect.DeepEqual(f.Capabilities, []string{CapabilityBus, CapabilityFleetNodes}) {
+		t.Fatalf("full form decoded as %+v", f)
+	}
+	for want, m := range map[string]Meta{unauth: u, full: f} {
+		got, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != want {
+			t.Fatalf("round trip\n got: %s\nwant: %s", got, want)
+		}
+	}
+}
+
+// TestNodeMissingParts pins that a Node is representable without a doctor
+// summary and without a label (the UI then shows the machine id alone), and
+// that those absences decode to nil and "", not to zero-valued objects.
+func TestNodeMissingParts(t *testing.T) {
+	const raw = `{"machine_id":"m1","last_seen":"2026-01-02T03:05:00Z","inventory_received_at":"2026-01-02T03:04:06Z","inventory":{"version":1,"os":"linux","arch":"amd64","collected_at":"2026-01-02T03:04:05Z"}}`
+	var n Node
+	if err := json.Unmarshal([]byte(raw), &n); err != nil {
+		t.Fatal(err)
+	}
+	if n.Label != "" || n.Doctor != nil || n.Inventory == nil || n.Inventory.OS != "linux" {
+		t.Fatalf("decoded %+v", n)
+	}
+	got, err := json.Marshal(n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != raw {
+		t.Fatalf("round trip\n got: %s\nwant: %s", got, raw)
+	}
+	var list NodeListResponse
+	if err := json.Unmarshal([]byte(`{"nodes":[`+raw+`,{"machine_id":"m2","label":"b","last_seen":"x"}]}`), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Nodes) != 2 || list.Nodes[1].Label != "b" || list.Nodes[1].Inventory != nil {
+		t.Fatalf("list decoded %+v", list)
+	}
+}
+
+// jsonKeys returns the JSON key of every field of the struct type of v.
+func jsonKeys(t *testing.T, v any) []string {
+	t.Helper()
+	var keys []string
+	rt := reflect.TypeOf(v)
+	for i := 0; i < rt.NumField(); i++ {
+		key, _, _ := strings.Cut(rt.Field(i).Tag.Get("json"), ",")
+		keys = append(keys, key)
+	}
+	return keys
+}
+
+// TestMemoryEntryMatchesHit keeps MemoryEntry equal to FleetMemoryHit without
+// its score and its truncated flag: the same keys in the same order.
+func TestMemoryEntryMatchesHit(t *testing.T) {
+	var want []string
+	for _, k := range jsonKeys(t, FleetMemoryHit{}) {
+		if k != "score" && k != "truncated" {
+			want = append(want, k)
+		}
+	}
+	if got := jsonKeys(t, MemoryEntry{}); !reflect.DeepEqual(got, want) {
+		t.Fatalf("MemoryEntry keys\n got: %v\nwant: %v", got, want)
+	}
+}
+
+// TestPushedInventoryHasNoPaths pins the privacy boundary of the pushed
+// inventory: no JSON key anywhere in it can carry a local path, and the
+// doctor summary has no free-text message.
+func TestPushedInventoryHasNoPaths(t *testing.T) {
+	for _, v := range []any{NodeInventory{}, OverlayInventory{}, RepoInventory{}, InventoryUpdateCheck{}, DoctorSummary{}, DoctorCheck{}, DoctorCounts{}, NodePushRequest{}, Node{}} {
+		for _, k := range jsonKeys(t, v) {
+			switch k {
+			case "path", "root", "dir", "message", "hint", "details", "error":
+				t.Errorf("%T has JSON key %q, which can carry local paths or free text", v, k)
+			}
+		}
+	}
+}
+
+// TestIntervals pins the two timing constants and the rules built on them.
+func TestIntervals(t *testing.T) {
+	if InventoryMaxPushInterval != time.Hour {
+		t.Errorf("InventoryMaxPushInterval = %v, want 1h", InventoryMaxPushInterval)
+	}
+	if StreamPingInterval != 25*time.Second {
+		t.Errorf("StreamPingInterval = %v, want 25s", StreamPingInterval)
+	}
+}
+
+// TestV2Constants pins the string values of the V2 handshake, stream and
+// doctor vocabularies, which a server and a client must agree on.
+func TestV2Constants(t *testing.T) {
+	for _, c := range []struct{ want, got string }{
+		{"fleet", MetaModeFleet}, {"local", MetaModeLocal},
+		{"bus", CapabilityBus}, {"memory", CapabilityMemory}, {"memory.search.fts", CapabilityMemorySearchFTS},
+		{"stream.typed", CapabilityStreamTyped}, {"fleet.nodes", CapabilityFleetNodes}, {"fleet.index", CapabilityFleetIndex}, {"rooms", CapabilityRooms},
+		{"relay", StreamEventRelay}, {"fleet-index", StreamEventFleetIndex}, {"fleet-nodes", StreamEventFleetNodes}, {"bus", StreamEventBus},
+		{"pass", DoctorStatusPass}, {"warn", DoctorStatusWarn}, {"fail", DoctorStatusFail}, {"skip", DoctorStatusSkip},
+		{"absent", MechanismAbsent}, {"present-inert", MechanismPresentInert}, {"armed", MechanismArmed}, {"live", MechanismLive},
+		{"cursor", QueryCursor},
+	} {
+		if c.got != c.want {
+			t.Errorf("constant = %q, want %q", c.got, c.want)
+		}
+	}
+}
+
+// TestStreamEventDataIgnoresUnknownKeys pins that a consumer reads the id and
+// ignores any other key of a wake event's data object.
+func TestStreamEventDataIgnoresUnknownKeys(t *testing.T) {
+	var d StreamEventData
+	if err := json.Unmarshal([]byte(`{"id":"r1","future":{"x":1}}`), &d); err != nil || d.ID != "r1" {
+		t.Fatalf("decoded %+v, err %v", d, err)
+	}
+}

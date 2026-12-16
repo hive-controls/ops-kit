@@ -1,0 +1,473 @@
+// Package policy implements ops-kit's pure-Go shell AST guardrail engine,
+// single-use override token validation, and post-gate RTK command compaction.
+package policy
+
+import (
+	"errors"
+	"fmt"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/hive-controls/ops-kit/internal/formats"
+)
+
+// Decision strings emitted by Evaluate and consumed by hook runtime / CLI callers.
+const (
+	DecisionAllow = "allow"
+	DecisionDeny  = "deny"
+	DecisionAsk   = "ask"
+)
+
+// Request describes a tool invocation or shell command evaluated against guardrail policy.
+type Request struct {
+	ToolName string
+	Command  string
+	// Commands are further shell scripts of the same tool call (an MCP call can carry several). Each starts in
+	// Cwd; all of them and Command form one decision.
+	Commands     []string
+	Paths        []string
+	Cwd          string
+	RepoRoot     string
+	Harness      string
+	Event        string
+	Policy       formats.PolicyConfig
+	RTKRewrite   bool
+	OverridesDir string
+	LookPath     func(string) (string, error)
+}
+
+// Result reports the deterministic outcome of Evaluate. When a call raises several findings, RuleID, Reason and
+// the action fields describe the one that blocks it (a permanent finding first, else the first uncovered one).
+type Result struct {
+	Decision         string `json:"decision"`
+	RuleID           string `json:"rule_id,omitempty"`
+	Reason           string `json:"reason,omitempty"`
+	Guidance         string `json:"guidance,omitempty"`
+	Overridable      bool   `json:"overridable,omitempty"`
+	ActionKey        string `json:"action_key,omitempty"`
+	ActionDigest     string `json:"action_digest,omitempty"`
+	RewrittenCommand string `json:"rewritten_command,omitempty"`
+	// MatchedOverride lists the consumed override token IDs, comma-separated.
+	MatchedOverride string `json:"matched_override,omitempty"`
+}
+
+type ruleFinding struct {
+	RuleID    string
+	Reason    string
+	ActionKey string
+	Guidance  string
+}
+
+// maxBlockReason caps the block message, which lands in the agent's context.
+const maxBlockReason = 1536
+
+// maxListedFindings is how many uncovered overridable findings a block message spells out.
+const maxListedFindings = 3
+
+// Decision is the outcome of Decide: either final (allow without overrides, or deny), or an allow that becomes
+// final only once Commit consumes the overrides it found. Nothing is consumed before Commit.
+type Decision struct {
+	result  Result
+	pending Pending
+	rules   []string // RuleIDs of the overridden findings, for messages
+}
+
+// Denied returns the deny result when the decision is already a deny.
+func (d Decision) Denied() (Result, bool) { return d.result, d.result.Decision == DecisionDeny }
+
+// Commit consumes the overrides the decision relies on (all or none) and returns the final result. A failed
+// consume denies the call and says whether the overrides were left intact or spent.
+func (d Decision) Commit() Result {
+	if d.result.Decision == DecisionDeny || d.pending.Empty() {
+		return d.result
+	}
+	ids, err := d.pending.Commit()
+	if err != nil {
+		var spent *SpentOverridesError
+		reason := fmt.Sprintf("[override] the override for %s could not be used: %v. Nothing was consumed; retry, or mint the override again if it expired.", strings.Join(d.rules, ", "), err)
+		if errors.As(err, &spent) {
+			reason = "[override] " + spent.Error() + ". This call was not allowed."
+		}
+		return Result{Decision: DecisionDeny, RuleID: d.rules[0], Reason: reason}
+	}
+	res := d.result
+	res.MatchedOverride = strings.Join(ids, ",")
+	return res
+}
+
+// Evaluate decides and, when the decision relies on overrides, consumes them. Callers that run further checks
+// after the policy (lifecycle hooks, git-gate staged scans) use Decide, then Commit last.
+func Evaluate(req Request) Result { return Decide(req).Commit() }
+
+// Decide checks tool paths and every shell script of the call against the active rules and collects ALL
+// findings. The call is allowed only when every finding is covered: a permanent finding never is, an
+// overridable one only by its own unexpired override token. Decide consumes nothing.
+func Decide(req Request) Decision {
+	// Single boundary where repo-supplied disabled_rules becomes active: the permanent floor
+	// (secret-file-access, override-tamper) can never be switched off by repo config.
+	disabled := effectiveDisabledRules(req.Policy.DisabledRules)
+
+	lookPath := req.LookPath
+	if lookPath == nil {
+		lookPath = exec.LookPath
+	}
+	baseDir := strings.TrimSpace(req.Cwd)
+	if baseDir == "" {
+		baseDir = strings.TrimSpace(req.RepoRoot)
+	}
+	scopeRoot := strings.TrimSpace(req.RepoRoot)
+	if scopeRoot == "" {
+		scopeRoot = baseDir
+	}
+
+	sc := newScan(req.Policy, disabled, scopeRoot)
+	sc.toolPaths(req.Paths, baseDir)
+	for _, cmd := range append([]string{req.Command}, req.Commands...) {
+		if strings.TrimSpace(cmd) != "" {
+			sc.evalShell(cmd, map[string]string{}, 0, baseDir)
+		}
+	}
+
+	if len(sc.findings) == 0 {
+		res := Result{Decision: DecisionAllow}
+		if req.RTKRewrite && !disabled["rtk-compaction"] && strings.TrimSpace(req.Command) != "" && len(req.Commands) == 0 {
+			if rewritten, ok := RewriteForRTK(req.Command, lookPath); ok {
+				res.RewrittenCommand = rewritten
+			}
+		}
+		return Decision{result: res}
+	}
+
+	// A permanent finding anywhere denies, alone, with no override hint: no override could ever be enough.
+	for _, f := range sc.findings {
+		if !isOverridable(f.RuleID) {
+			return Decision{result: blockResult(f, false, scopeRoot, len(sc.findings)-1)}
+		}
+	}
+	needs := make([]OverrideNeed, len(sc.findings))
+	for i, f := range sc.findings {
+		needs[i] = OverrideNeed{RuleID: f.RuleID, ActionKey: f.ActionKey, ScopeRoot: scopeRoot}
+	}
+	var pending Pending
+	missing := needs
+	if strings.TrimSpace(req.OverridesDir) != "" {
+		pending, missing = CheckOverrides(req.OverridesDir, needs)
+	}
+	if len(missing) > 0 {
+		return Decision{result: uncoveredResult(sc.findings, missing, scopeRoot)}
+	}
+	rules := make([]string, 0, len(pending.needs))
+	for _, n := range pending.needs {
+		rules = append(rules, n.RuleID)
+	}
+	return Decision{result: Result{Decision: DecisionAllow, RuleID: sc.findings[0].RuleID}, pending: pending, rules: rules}
+}
+
+// OverrideInstruction tells a human how to allow one blocked action: the override command to paste from an
+// interactive terminal, or, when any part of that command is not safe to paste into a shell, a note naming that
+// part. Every override command ops-kit prints outside the hook's own block message goes through it.
+func OverrideInstruction(ruleID, actionKey, scopeRoot string) string {
+	if hint, ok := overrideHint(ruleID, actionKey, scopeRoot); ok {
+		return "to allow it once, run from an interactive terminal: " + hint
+	}
+	return unsafeHintNote(ruleID, actionKey, scopeRoot)
+}
+
+// overrideHint returns the command a human pastes to allow f once, or ok=false when any part of it contains a
+// character outside a small allowlist: the command is pasted into a shell (bash, zsh, PowerShell or cmd), so a
+// rule id, action key or directory derived from the agent's command must never carry shell syntax into it.
+func overrideHint(ruleID, actionKey, scopeRoot string) (string, bool) {
+	if len(unsafeHintParts(ruleID, actionKey, scopeRoot)) > 0 {
+		return "", false
+	}
+	return fmt.Sprintf(`opskit override --rule %s --action "%s" --cwd "%s" --reason "<why>"`, ruleID, actionKey, scopeRoot), true
+}
+
+// unsafeHintParts names the parts of f's override command that fail hintSafe.
+func unsafeHintParts(ruleID, actionKey, scopeRoot string) []string {
+	var parts []string
+	if !hintSafe(ruleID, false) {
+		parts = append(parts, "rule id")
+	}
+	if !hintSafe(actionKey, true) {
+		parts = append(parts, "action key")
+	}
+	if !hintSafe(scopeRoot, true) {
+		parts = append(parts, "repository path")
+	}
+	return parts
+}
+
+// unsafeHintNote replaces the override command of a finding whose command would carry unsafe characters, and
+// names the part that carries them.
+func unsafeHintNote(ruleID, actionKey, scopeRoot string) string {
+	parts := unsafeHintParts(ruleID, actionKey, scopeRoot)
+	if len(parts) == 0 {
+		parts = []string{"action key"}
+	}
+	verb := "contains"
+	if len(parts) > 1 {
+		verb = "contain"
+	}
+	return fmt.Sprintf("This finding cannot be allowed by a pasted override command because its %s %s characters that are not safe to paste into a shell.", strings.Join(parts, " and "), verb)
+}
+
+// hintSafe reports whether s may appear in a printed override command. The command is pasted by a human into
+// bash, zsh, PowerShell (5.1 or 7) or cmd. The rule id is printed bare, so it is held to letters, digits and
+// : . _ / \ = + , @ -. Every other value is printed inside double quotes, and it is printed only when each of those
+// shells reads it, so quoted, as exactly its own text. Inside double quotes these characters stay live in at least
+// one of them, so a value holding one is refused:
+//
+//	"  “ ” „        end the quoted value (PowerShell reads the three typographic double quotes as ")
+//	$               bash, zsh and PowerShell expand $NAME and $(...) inside double quotes
+//	`               command substitution in bash and zsh; PowerShell's escape character
+//	%               cmd expands %NAME% inside double quotes, and nothing escapes it there at the prompt
+//	!               history expansion at an interactive bash or zsh prompt; cmd's delayed expansion
+//	\\ or a final \ bash reads \\ and \" inside double quotes as escapes, and Windows argument parsing reads a
+//	                backslash before the closing quote as escaping it: the shells would disagree on the value
+//	                (so a network path \\host\share is refused)
+//	control and format characters (newline, tab, escape, bidi overrides, zero-width marks, line separators)
+//	                end the line or hide from the human what they paste
+//
+// Every other character is inert inside double quotes in all four shells, among them space ~ ( ) & | ; < > ^ ' +
+// , = @ # [ ] { } * ? and letters outside ASCII, so ordinary paths (C:\Program Files (x86), RUNNER~1, a name
+// with an accent) print a working command. This assumes opskit runs as a native executable, as every install
+// method provides (Scoop's shims are executables): a .cmd or .bat wrapper would hand its arguments to cmd again.
+func hintSafe(s string, quoted bool) bool {
+	if strings.TrimSpace(s) == "" || strings.HasSuffix(s, `\`) || strings.Contains(s, `\\`) {
+		return false
+	}
+	if !quoted {
+		for _, r := range s {
+			switch {
+			case r < utf8.RuneSelf && (r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9'):
+			case r >= utf8.RuneSelf && (unicode.IsLetter(r) || unicode.IsDigit(r)):
+			case strings.ContainsRune(`:._/\=+,@-`, r):
+			default:
+				return false
+			}
+		}
+		return true
+	}
+	for _, r := range s {
+		if strings.ContainsRune(hintRefused, r) || unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp) {
+			return false
+		}
+	}
+	return true
+}
+
+// hintRefused is the characters that stay live inside double quotes in bash, zsh, PowerShell or cmd (see hintSafe).
+const hintRefused = "\"\u201c\u201d\u201e$`%!"
+
+// blockResult renders one blocking finding. others counts further findings not shown.
+func blockResult(f ruleFinding, overridable bool, scopeRoot string, others int) Result {
+	guidance := cleanText(f.Guidance)
+	desc := cleanText(f.Reason)
+	hint, hintOK := "", false
+	if overridable {
+		hint, hintOK = overrideHint(f.RuleID, f.ActionKey, scopeRoot)
+	}
+	render := func(desc, hint string, hintOK bool) (string, string) {
+		g := guidance
+		tail := ""
+		if overridable {
+			tail = unsafeHintNote(f.RuleID, f.ActionKey, scopeRoot)
+			if hintOK {
+				tail = "To allow once from an interactive terminal: " + hint
+			}
+		}
+		if tail != "" {
+			if g != "" {
+				g += " " + tail
+			} else {
+				g = tail
+			}
+		}
+		reason := fmt.Sprintf("[%s] %s", f.RuleID, desc)
+		if g != "" {
+			reason = fmt.Sprintf("[%s] %s (%s)", f.RuleID, desc, g)
+		}
+		if others > 0 {
+			reason += fmt.Sprintf(" (+%d more %s)", others, plural(others, "finding", "findings"))
+		}
+		return reason, g
+	}
+	reason, g := render(desc, hint, hintOK)
+	if len(reason) > maxBlockReason {
+		// Shorten the description, never the override command; a command that cannot fit is not printed.
+		room := len(desc) - (len(reason) - maxBlockReason)
+		if room >= 40 {
+			reason, g = render(truncate(desc, room), hint, hintOK)
+		} else {
+			reason, g = render(truncate(desc, 160), "", false)
+			if hintOK {
+				note := unsafeHintNote(f.RuleID, f.ActionKey, scopeRoot)
+				reason = strings.Replace(reason, note, "Its override command is too long to print; split the command into smaller ones.", 1)
+				g = strings.Replace(g, note, "Its override command is too long to print; split the command into smaller ones.", 1)
+			}
+		}
+	}
+	res := Result{
+		Decision:    DecisionDeny,
+		RuleID:      f.RuleID,
+		Reason:      boundReason(reason),
+		Guidance:    g,
+		Overridable: overridable,
+		ActionKey:   f.ActionKey,
+	}
+	res.ActionDigest = ActionDigest(f.RuleID, f.ActionKey, scopeRoot)
+	return res
+}
+
+// uncoveredResult renders a deny whose findings are all overridable but some lack a token: each uncovered
+// finding up to maxListedFindings with its own override command, then a count of the rest. Override commands
+// are printed whole or not at all.
+func uncoveredResult(all []ruleFinding, missing []OverrideNeed, scopeRoot string) Result {
+	byKey := map[string]ruleFinding{}
+	for _, f := range all {
+		byKey[f.RuleID+"\x00"+f.ActionKey] = f
+	}
+	uncovered := make([]ruleFinding, 0, len(missing))
+	for _, n := range missing {
+		uncovered = append(uncovered, byKey[n.RuleID+"\x00"+n.ActionKey])
+	}
+	covered := len(all) - len(uncovered)
+	if len(uncovered) == 1 {
+		res := blockResult(uncovered[0], true, scopeRoot, 0)
+		if covered > 0 {
+			note := fmt.Sprintf(" (%d other %s already covered by an override, not consumed)", covered, plural(covered, "finding", "findings"))
+			if len(res.Reason)+len(note) <= maxBlockReason {
+				res.Reason += note
+			}
+		}
+		return res
+	}
+	listed := uncovered
+	if len(listed) > maxListedFindings {
+		listed = listed[:maxListedFindings]
+	}
+	build := func(descLen, cmds int) string {
+		var b strings.Builder
+		fmt.Fprintf(&b, "%d findings need a one-time override", len(uncovered))
+		if covered > 0 {
+			fmt.Fprintf(&b, " (%d more already covered, not consumed)", covered)
+		}
+		b.WriteString(":")
+		for i, f := range listed {
+			fmt.Fprintf(&b, " %d) [%s] %s", i+1, f.RuleID, truncate(cleanText(f.Reason), descLen))
+		}
+		if len(uncovered) > len(listed) {
+			fmt.Fprintf(&b, " (+%d more uncovered; rerun after granting these to see them)", len(uncovered)-len(listed))
+		}
+		b.WriteString(". To allow once, a human runs each from an interactive terminal:")
+		for i, f := range listed {
+			if i == cmds {
+				fmt.Fprintf(&b, " (+%d more override %s not shown; rerun after granting these)", len(listed)-cmds, plural(len(listed)-cmds, "command", "commands"))
+				break
+			}
+			if hint, ok := overrideHint(f.RuleID, f.ActionKey, scopeRoot); ok {
+				fmt.Fprintf(&b, " %d) %s", i+1, hint)
+			} else {
+				fmt.Fprintf(&b, " %d) %s", i+1, unsafeHintNote(f.RuleID, f.ActionKey, scopeRoot))
+			}
+		}
+		return b.String()
+	}
+	reason := build(160, len(listed))
+	for _, descLen := range []int{80, 40} {
+		if len(reason) <= maxBlockReason {
+			break
+		}
+		reason = build(descLen, len(listed))
+	}
+	for cmds := len(listed) - 1; len(reason) > maxBlockReason && cmds >= 0; cmds-- {
+		reason = build(40, cmds)
+	}
+	first := uncovered[0]
+	return Result{
+		Decision:     DecisionDeny,
+		RuleID:       first.RuleID,
+		Reason:       boundReason(reason),
+		Overridable:  true,
+		ActionKey:    first.ActionKey,
+		ActionDigest: ActionDigest(first.RuleID, first.ActionKey, scopeRoot),
+	}
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}
+
+// truncate shortens s to at most n bytes, cutting on a character boundary.
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	cut := n - 3
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "..."
+}
+
+func boundReason(s string) string { return truncate(cleanText(s), maxBlockReason) }
+
+// cleanText removes terminal escape sequences and every other control or non-printable character from text
+// derived from the agent's command before it reaches a block message.
+func cleanText(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == 0x1b || r == 0x9b { // ESC / CSI: skip the whole sequence
+			i += size
+			if i < len(s) && (s[i] == '[' || r == 0x9b) {
+				if s[i] == '[' {
+					i++
+				}
+				for i < len(s) && !(s[i] >= 0x40 && s[i] <= 0x7e) {
+					i++
+				}
+				i++
+			} else if i < len(s) && (s[i] == ']' || s[i] == 'P' || s[i] == '_' || s[i] == '^') {
+				for i < len(s) && s[i] != 0x07 && !(s[i] == 0x1b && i+1 < len(s) && s[i+1] == '\\') {
+					i++
+				}
+				if i < len(s) && s[i] == 0x1b {
+					i++
+				}
+				i++
+			} else if i < len(s) {
+				i++
+			}
+			continue
+		}
+		i += size
+		if r == utf8.RuneError && size == 1 || r != ' ' && !unicode.IsPrint(r) {
+			b.WriteByte('?')
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func resolveAbsForCompare(baseDir, p string) string {
+	cleaned := filepath.Clean(strings.TrimSpace(p))
+	if cleaned == "" || cleaned == "." {
+		return cleaned
+	}
+	if !filepath.IsAbs(cleaned) && baseDir != "" {
+		cleaned = filepath.Join(baseDir, cleaned)
+	}
+	if abs, err := filepath.Abs(cleaned); err == nil {
+		return abs
+	}
+	return cleaned
+}

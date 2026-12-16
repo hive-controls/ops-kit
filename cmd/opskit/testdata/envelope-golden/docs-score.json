@@ -1,0 +1,1 @@
+{"repo_root":"<TMP>/repo-alpha","roots":["docs"],"nodes_scored":2,"top_slug":"hub","top_score":1.0326,"entries":[{"slug":"hub","prior":3,"score":1.0326,"inbound_weighted":0.9674,"rank":1},{"slug":"spoke","prior":1,"score":0.9674,"inbound_weighted":1.0326,"rank":2}]}

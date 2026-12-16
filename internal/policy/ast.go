@@ -1,0 +1,689 @@
+package policy
+
+import (
+	"fmt"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/hive-controls/ops-kit/internal/formats"
+	"mvdan.cc/sh/v3/syntax"
+)
+
+const (
+	maxASTDepth     = 32
+	maxWrapperDepth = 8
+)
+
+var (
+	wrapperCommands = map[string]bool{
+		"env": true, "sudo": true, "command": true, "builtin": true,
+		"exec": true, "nohup": true, "nice": true, "ionice": true,
+		"time": true, "stdbuf": true, "timeout": true, "xargs": true, "watch": true,
+	}
+	subshellCommands = map[string]bool{
+		"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true,
+		"ash": true, "pwsh": true, "powershell": true, "cmd": true, "eval": true,
+	}
+	networkFetchCommands = map[string]bool{
+		"curl": true, "wget": true, "fetch": true, "http": true, "xh": true,
+	}
+	shellSinkCommands = map[string]bool{
+		"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true,
+		"pwsh": true, "powershell": true, "python": true, "python3": true, "node": true,
+		"ruby": true, "perl": true, "iex": true, "invoke-expression": true,
+	}
+)
+
+// scan is one evaluation: it walks every command of a call and records every finding, so the call can be
+// allowed only when each finding is covered by an override.
+type scan struct {
+	pol       formats.PolicyConfig
+	disabled  map[string]bool
+	scopeRoot string
+
+	findings []ruleFinding
+	seen     map[string]bool
+}
+
+func newScan(pol formats.PolicyConfig, disabled map[string]bool, scopeRoot string) *scan {
+	return &scan{pol: pol, disabled: disabled, scopeRoot: scopeRoot, seen: map[string]bool{}}
+}
+
+// add records a finding once per (rule, action key): one override token covers exactly that pair.
+func (s *scan) add(f *ruleFinding) {
+	if f == nil {
+		return
+	}
+	k := f.RuleID + "\x00" + f.ActionKey
+	if s.seen[k] {
+		return
+	}
+	s.seen[k] = true
+	s.findings = append(s.findings, *f)
+}
+
+func (s *scan) addAll(fs []*ruleFinding) {
+	for _, f := range fs {
+		s.add(f)
+	}
+}
+
+func (s *scan) evalShell(command string, env map[string]string, depth int, baseDir string) {
+	if depth > maxASTDepth {
+		s.add(&ruleFinding{
+			RuleID:    "indirect-shell-exec",
+			Reason:    "shell evaluation exceeded maximum AST nesting depth",
+			ActionKey: "ast:depth",
+		})
+		return
+	}
+
+	parser := syntax.NewParser(syntax.Variant(syntax.LangBash))
+	prog, err := parser.Parse(strings.NewReader(command), "")
+	if err != nil {
+		// Fallback attempt with POSIX mode before failing closed on high-risk unparseable lines.
+		posixParser := syntax.NewParser(syntax.Variant(syntax.LangPOSIX))
+		if p2, err2 := posixParser.Parse(strings.NewReader(command), ""); err2 == nil {
+			prog = p2
+			err = nil
+		}
+	}
+	if err != nil {
+		if !s.disabled["unparsed-shell"] && looksPotentiallyHazardous(command) {
+			s.add(&ruleFinding{
+				RuleID:    "unparsed-shell",
+				Reason:    fmt.Sprintf("could not safely parse shell command (%v); failing closed", err),
+				ActionKey: "unparsed-shell",
+			})
+		}
+		return
+	}
+
+	for _, stmt := range prog.Stmts {
+		s.walkStmt(stmt, env, depth+1, baseDir)
+	}
+}
+
+func looksPotentiallyHazardous(cmd string) bool {
+	lower := strings.ToLower(cmd)
+	if strings.ContainsAny(cmd, "|;&$><`") {
+		return true
+	}
+	for _, kw := range []string{"rm ", "git ", "curl ", "wget ", ".env", ".ssh", "override", "dd ", "mkfs"} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *scan) walkStmt(stmt *syntax.Stmt, env map[string]string, depth int, baseDir string) {
+	if stmt == nil {
+		return
+	}
+	if depth > maxASTDepth {
+		s.add(&ruleFinding{
+			RuleID:    "indirect-shell-exec",
+			Reason:    "shell statement nesting depth exceeded limit",
+			ActionKey: "ast:depth",
+		})
+		return
+	}
+
+	// Inspect all I/O redirections (< .env, > .git/hooks/pre-commit, 2> ~/.opskit/override, <<< / <<EOF).
+	for _, redir := range stmt.Redirs {
+		s.inspectWordSubstitutions(redir.Word, env, depth+1, baseDir)
+		s.inspectWordSubstitutions(redir.Hdoc, env, depth+1, baseDir)
+		if redir.Op == syntax.Hdoc || redir.Op == syntax.DashHdoc || redir.Op == syntax.WordHdoc {
+			cmdNorm, okCmd := firstStmtCommandName(stmt, env)
+			if okCmd && (subshellCommands[cmdNorm] || isScriptInterpreter(cmdNorm)) {
+				var body string
+				if redir.Op == syntax.WordHdoc && redir.Word != nil {
+					if b, ok := resolveWord(redir.Word, env); ok {
+						body = b
+					}
+				} else if redir.Hdoc != nil {
+					if b, ok := resolveWord(redir.Hdoc, env); ok {
+						body = b
+					}
+				}
+				if strings.TrimSpace(body) != "" {
+					if subshellCommands[cmdNorm] {
+						s.evalShell(body, copyEnv(env), depth+1, baseDir)
+					} else {
+						s.interpreterSnippet(cmdNorm, body, baseDir)
+					}
+				}
+			}
+			continue
+		}
+		if redir.Word != nil {
+			if target, ok := resolveWord(redir.Word, env); ok {
+				if isOverrideArtifactPath(baseDir, target) {
+					s.add(&ruleFinding{
+						RuleID:    ruleOverrideTamper,
+						Reason:    fmt.Sprintf("shell redirection targets protected override path %q", target),
+						ActionKey: "override-tamper:redir",
+					})
+				}
+				if isSecretTarget(baseDir, target, s.pol.ExtraSecretPaths) {
+					s.add(&ruleFinding{
+						RuleID:    ruleSecretFileAccess,
+						Reason:    fmt.Sprintf("shell redirection references protected secret file %q", target),
+						ActionKey: "secret:redir:" + target,
+					})
+				}
+			}
+		}
+	}
+
+	s.walkCmd(stmt.Cmd, env, depth+1, baseDir)
+}
+
+func (s *scan) walkCmd(cmd syntax.Command, env map[string]string, depth int, baseDir string) {
+	if cmd == nil {
+		return
+	}
+	switch c := cmd.(type) {
+	case *syntax.CallExpr:
+		s.evalCallExpr(c, env, depth, baseDir)
+	case *syntax.BinaryCmd:
+		if (c.Op == syntax.Pipe || c.Op == syntax.PipeAll) && !s.disabled["pipe-to-shell"] {
+			if isPipeToShell(c.X, c.Y, env) {
+				s.add(&ruleFinding{
+					RuleID:    "pipe-to-shell",
+					Reason:    "piping network or encoded payload directly into a shell/interpreter is blocked",
+					ActionKey: "pipe-to-shell",
+				})
+			}
+		}
+		s.walkStmt(c.X, env, depth+1, baseDir)
+		s.walkStmt(c.Y, env, depth+1, baseDir)
+	case *syntax.Subshell:
+		for _, st := range c.Stmts {
+			s.walkStmt(st, copyEnv(env), depth+1, baseDir)
+		}
+	case *syntax.Block:
+		for _, st := range c.Stmts {
+			s.walkStmt(st, env, depth+1, baseDir)
+		}
+	case *syntax.IfClause:
+		for cur := c; cur != nil; cur = cur.Else {
+			for _, st := range cur.Cond {
+				s.walkStmt(st, env, depth+1, baseDir)
+			}
+			for _, st := range cur.Then {
+				s.walkStmt(st, env, depth+1, baseDir)
+			}
+		}
+	case *syntax.WhileClause:
+		for _, st := range c.Cond {
+			s.walkStmt(st, env, depth+1, baseDir)
+		}
+		for _, st := range c.Do {
+			s.walkStmt(st, env, depth+1, baseDir)
+		}
+	case *syntax.ForClause:
+		if wi, ok := c.Loop.(*syntax.WordIter); ok && wi != nil && wi.Name != nil {
+			loopEnv := copyEnv(env)
+			bound := false
+			for _, item := range wi.Items {
+				s.inspectWordSubstitutions(item, env, depth+1, baseDir)
+				if val, okVal := resolveWord(item, env); okVal {
+					iterEnv := copyEnv(env)
+					iterEnv[wi.Name.Value] = val
+					bound = true
+					for _, st := range c.Do {
+						s.walkStmt(st, iterEnv, depth+1, baseDir)
+					}
+				}
+			}
+			if bound {
+				return
+			}
+			for _, st := range c.Do {
+				s.walkStmt(st, loopEnv, depth+1, baseDir)
+			}
+			return
+		}
+		for _, st := range c.Do {
+			s.walkStmt(st, env, depth+1, baseDir)
+		}
+	case *syntax.CaseClause:
+		for _, item := range c.Items {
+			for _, st := range item.Stmts {
+				s.walkStmt(st, env, depth+1, baseDir)
+			}
+		}
+	case *syntax.FuncDecl:
+		s.walkStmt(c.Body, copyEnv(env), depth+1, baseDir)
+	case *syntax.TimeClause:
+		s.walkStmt(c.Stmt, env, depth+1, baseDir)
+	case *syntax.CoprocClause:
+		s.walkStmt(c.Stmt, env, depth+1, baseDir)
+	case *syntax.DeclClause:
+		for _, a := range c.Args {
+			if a.Value != nil {
+				s.inspectWordSubstitutions(a.Value, env, depth+1, baseDir)
+				if val, ok := resolveWord(a.Value, env); ok && a.Name != nil {
+					env[a.Name.Value] = val
+				}
+			}
+		}
+	}
+}
+
+func (s *scan) evalCallExpr(call *syntax.CallExpr, env map[string]string, depth int, baseDir string) {
+	localAssigns := map[string]string{}
+	for _, a := range call.Assigns {
+		if a.Value != nil {
+			s.inspectWordSubstitutions(a.Value, env, depth+1, baseDir)
+		}
+		if a.Name != nil && a.Value != nil {
+			if val, ok := resolveWord(a.Value, env); ok {
+				localAssigns[a.Name.Value] = val
+				if len(call.Args) == 0 {
+					env[a.Name.Value] = val
+				}
+			} else if len(call.Args) == 0 {
+				delete(env, a.Name.Value)
+			}
+		}
+	}
+	if len(call.Args) == 0 {
+		return
+	}
+
+	for _, w := range call.Args {
+		s.inspectWordSubstitutions(w, env, depth+1, baseDir)
+	}
+
+	resolvedArgs := make([]string, len(call.Args))
+	argOK := make([]bool, len(call.Args))
+	for i, w := range call.Args {
+		resolvedArgs[i], argOK[i] = resolveWord(w, env)
+	}
+
+	if !argOK[0] {
+		if !s.disabled["indirect-shell-exec"] && looksDangerousArgs(resolvedArgs[1:]) {
+			s.add(&ruleFinding{
+				RuleID:    "indirect-shell-exec",
+				Reason:    "dynamic/unresolvable command expansion paired with hazardous arguments is blocked",
+				ActionKey: "indirect-shell-exec:dynamic",
+			})
+		}
+		return
+	}
+
+	s.evalUnwrappedCommand(resolvedArgs[0], resolvedArgs[1:], argOK[1:], localAssigns, env, depth, baseDir)
+}
+
+func (s *scan) evalUnwrappedCommand(cmdName string, args []string, argOK []bool, assigns, env map[string]string, depth int, baseDir string) {
+	curCmd := cmdName
+	curArgs := args
+	curOK := argOK
+	curAssigns := copyEnv(assigns)
+	usedXargs := false
+
+	for step := 0; step < maxWrapperDepth; step++ {
+		norm := normalizeCommandName(curCmd)
+		if norm == "env" {
+			s.evalEnvSplitStrings(curArgs, curOK, env, depth, baseDir)
+		}
+		if wrapperCommands[norm] {
+			if norm == "xargs" {
+				usedXargs = true
+			}
+			nextCmd, nextArgs, nextOK, extraAssigns, handled := stripWrapper(norm, curArgs, curOK)
+			for k, v := range extraAssigns {
+				curAssigns[k] = v
+			}
+			if !handled || nextCmd == "" {
+				return
+			}
+			curCmd = nextCmd
+			curArgs = nextArgs
+			curOK = nextOK
+			continue
+		}
+
+		if subshellCommands[norm] {
+			if inline, isStatic, hasInline := extractSubshellInline(norm, curArgs, curOK); hasInline {
+				if !isStatic && !s.disabled["indirect-shell-exec"] {
+					s.add(&ruleFinding{
+						RuleID:    "indirect-shell-exec",
+						Reason:    fmt.Sprintf("dynamic %s execution cannot be statically verified", norm),
+						ActionKey: "indirect-shell-exec:" + norm,
+					})
+				} else {
+					s.evalShell(inline, copyEnv(env), depth+1, baseDir)
+				}
+			}
+		}
+
+		if usedXargs && !s.disabled["destructive-fs"] && isXargsRecursiveDeleteWithoutSafeTarget(norm, curArgs) {
+			s.add(&ruleFinding{
+				RuleID:    "destructive-fs",
+				Reason:    fmt.Sprintf("xargs feeding stdin paths into recursive delete (%s) is blocked", norm),
+				ActionKey: "xargs:" + norm,
+			})
+		}
+
+		s.commandRules(curCmd, curArgs, curAssigns, baseDir)
+		return
+	}
+
+	s.add(&ruleFinding{
+		RuleID:    "indirect-shell-exec",
+		Reason:    "command wrapper nesting exceeded safety depth",
+		ActionKey: "indirect-shell-exec:depth",
+	})
+}
+
+func (s *scan) evalEnvSplitStrings(args []string, ok []bool, env map[string]string, depth int, baseDir string) {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			break
+		}
+		var snippet string
+		snippetOK := true
+		hasSnippet := false
+		switch {
+		case a == "-S" || a == "--split-string":
+			if i+1 < len(args) {
+				snippet = args[i+1]
+				snippetOK = i+1 < len(ok) && ok[i+1]
+				hasSnippet = true
+				i++
+			}
+		case strings.HasPrefix(a, "-S") && len(a) > 2:
+			snippet = strings.TrimPrefix(a, "-S")
+			snippetOK = i < len(ok) && ok[i]
+			hasSnippet = true
+		case strings.HasPrefix(a, "--split-string="):
+			snippet = strings.TrimPrefix(a, "--split-string=")
+			snippetOK = i < len(ok) && ok[i]
+			hasSnippet = true
+		}
+		if hasSnippet {
+			if !snippetOK && !s.disabled["indirect-shell-exec"] {
+				s.add(&ruleFinding{
+					RuleID:    "indirect-shell-exec",
+					Reason:    "dynamic env -S split-string execution cannot be statically verified",
+					ActionKey: "indirect-shell-exec:env-S",
+				})
+				continue
+			}
+			s.evalShell(snippet, copyEnv(env), depth+1, baseDir)
+		}
+	}
+}
+
+func isXargsRecursiveDeleteWithoutSafeTarget(norm string, args []string) bool {
+	if norm != "rm" && norm != "del" && norm != "rmdir" && norm != "rd" && norm != "remove-item" && norm != "ri" {
+		return false
+	}
+	recursive := norm == "rmdir" || norm == "rd"
+	hasTarget := false
+	endOfFlags := false
+	for _, a := range args {
+		if a == "--" {
+			endOfFlags = true
+			continue
+		}
+		if !endOfFlags && strings.HasPrefix(a, "-") {
+			lower := strings.ToLower(a)
+			if lower == "--recursive" || lower == "-recurse" || (!strings.HasPrefix(lower, "--") && strings.ContainsRune(lower[1:], 'r')) {
+				recursive = true
+			}
+			continue
+		}
+		hasTarget = true
+	}
+	return recursive && !hasTarget
+}
+
+func stripWrapper(norm string, args []string, ok []bool) (string, []string, []bool, map[string]string, bool) {
+	extraAssigns := map[string]string{}
+	i := 0
+	skipOneValFlags := map[string]bool{}
+	switch norm {
+	case "env":
+		skipOneValFlags = map[string]bool{"-u": true, "--unset": true, "-C": true, "--chdir": true, "-S": true, "--split-string": true}
+		for i < len(args) {
+			a := args[i]
+			if a == "--" {
+				i++
+				break
+			}
+			if skipOneValFlags[a] {
+				i += 2
+				continue
+			}
+			if strings.HasPrefix(a, "-") {
+				i++
+				continue
+			}
+			if k, v, hasEq := strings.Cut(a, "="); hasEq && k != "" {
+				extraAssigns[k] = v
+				i++
+				continue
+			}
+			break
+		}
+	case "sudo":
+		skipOneValFlags = map[string]bool{"-u": true, "-g": true, "-h": true, "-p": true, "-c": true, "-r": true, "-t": true}
+		for i < len(args) {
+			a := args[i]
+			if a == "--" {
+				i++
+				break
+			}
+			if skipOneValFlags[a] {
+				i += 2
+				continue
+			}
+			if strings.HasPrefix(a, "-") {
+				i++
+				continue
+			}
+			break
+		}
+	case "timeout":
+		for i < len(args) && strings.HasPrefix(args[i], "-") {
+			if (args[i] == "-s" || args[i] == "--signal" || args[i] == "-k" || args[i] == "--kill-after") && i+1 < len(args) {
+				i += 2
+				continue
+			}
+			i++
+		}
+		if i < len(args) {
+			i++ // duration operand
+		}
+	case "nice", "stdbuf", "ionice", "xargs", "watch":
+		for i < len(args) && strings.HasPrefix(args[i], "-") {
+			if (args[i] == "-n" || args[i] == "-c" || args[i] == "-i" || args[i] == "-o" || args[i] == "-e" ||
+				args[i] == "-I" || args[i] == "-L" || args[i] == "-P" || args[i] == "-d" || args[i] == "-s") && i+1 < len(args) {
+				i += 2
+				continue
+			}
+			i++
+		}
+	default:
+		// command, builtin, exec, nohup, time
+		for i < len(args) && strings.HasPrefix(args[i], "-") {
+			if args[i] == "--" {
+				i++
+				break
+			}
+			i++
+		}
+	}
+	if i >= len(args) {
+		return "", nil, nil, extraAssigns, false
+	}
+	return args[i], args[i+1:], ok[i+1:], extraAssigns, true
+}
+
+func extractSubshellInline(norm string, args []string, ok []bool) (string, bool, bool) {
+	if norm == "eval" {
+		if len(args) == 0 {
+			return "", true, false
+		}
+		allOK := true
+		for _, b := range ok {
+			if !b {
+				allOK = false
+			}
+		}
+		return strings.Join(args, " "), allOK, true
+	}
+	for i := 0; i < len(args); i++ {
+		lower := strings.ToLower(args[i])
+		isShortClusterC := strings.HasPrefix(lower, "-") && !strings.HasPrefix(lower, "--") && len(lower) >= 2 && strings.ContainsRune(lower[1:], 'c') && lower != "-command"
+		if lower == "/c" || lower == "/k" || lower == "-command" || isShortClusterC {
+			if i+1 < len(args) {
+				return args[i+1], ok[i+1], true
+			}
+		}
+	}
+	return "", false, false
+}
+
+func isPipeToShell(left, right *syntax.Stmt, env map[string]string) bool {
+	leftCmd, okL := firstStmtCommandName(left, env)
+	rightCmd, okR := firstStmtCommandName(right, env)
+	if !okL || !okR {
+		return false
+	}
+	return networkFetchCommands[leftCmd] && shellSinkCommands[rightCmd]
+}
+
+func firstStmtCommandName(stmt *syntax.Stmt, env map[string]string) (string, bool) {
+	if stmt == nil {
+		return "", false
+	}
+	switch c := stmt.Cmd.(type) {
+	case *syntax.CallExpr:
+		if len(c.Args) == 0 {
+			return "", false
+		}
+		args := make([]string, len(c.Args))
+		ok := make([]bool, len(c.Args))
+		for i, w := range c.Args {
+			args[i], ok[i] = resolveWord(w, env)
+		}
+		if !ok[0] {
+			return "", false
+		}
+		cur := normalizeCommandName(args[0])
+		curArgs, curOK := args[1:], ok[1:]
+		for step := 0; step < maxWrapperDepth && wrapperCommands[cur]; step++ {
+			next, nextArgs, nextOK, _, okStrip := stripWrapper(cur, curArgs, curOK)
+			if !okStrip || next == "" {
+				break
+			}
+			cur = normalizeCommandName(next)
+			curArgs, curOK = nextArgs, nextOK
+		}
+		return cur, true
+	case *syntax.BinaryCmd:
+		return firstStmtCommandName(c.X, env)
+	}
+	return "", false
+}
+
+func (s *scan) inspectWordSubstitutions(word *syntax.Word, env map[string]string, depth int, baseDir string) {
+	if word == nil {
+		return
+	}
+	for _, part := range word.Parts {
+		switch p := part.(type) {
+		case *syntax.CmdSubst:
+			for _, st := range p.Stmts {
+				s.walkStmt(st, copyEnv(env), depth+1, baseDir)
+			}
+		case *syntax.ProcSubst:
+			for _, st := range p.Stmts {
+				s.walkStmt(st, copyEnv(env), depth+1, baseDir)
+			}
+		case *syntax.DblQuoted:
+			s.inspectWordSubstitutions(&syntax.Word{Parts: p.Parts}, env, depth, baseDir)
+		}
+	}
+}
+
+func resolveWord(w *syntax.Word, env map[string]string) (string, bool) {
+	if w == nil {
+		return "", true
+	}
+	var sb strings.Builder
+	allResolved := true
+	for _, part := range w.Parts {
+		s, ok := resolveWordPart(part, env)
+		if !ok {
+			allResolved = false
+		}
+		sb.WriteString(s)
+	}
+	return sb.String(), allResolved
+}
+
+func resolveWordPart(part syntax.WordPart, env map[string]string) (string, bool) {
+	switch p := part.(type) {
+	case *syntax.Lit:
+		return p.Value, true
+	case *syntax.SglQuoted:
+		if p.Dollar {
+			if unq, err := strconv.Unquote(`"` + strings.ReplaceAll(p.Value, `"`, `\"`) + `"`); err == nil {
+				return unq, true
+			}
+		}
+		return p.Value, true
+	case *syntax.DblQuoted:
+		return resolveWord(&syntax.Word{Parts: p.Parts}, env)
+	case *syntax.ParamExp:
+		if p.Param != nil {
+			name := p.Param.Value
+			if val, ok := env[name]; ok && p.Slice == nil && p.Repl == nil && p.Exp == nil {
+				return val, true
+			}
+			// Preserve $HOME / $USERPROFILE syntax when unset so destructive-fs detects $HOME targets.
+			if name == "HOME" || name == "USERPROFILE" {
+				return "$" + name, true
+			}
+			return "$" + name, false
+		}
+		return "", false
+	case *syntax.CmdSubst, *syntax.ProcSubst, *syntax.ArithmExp:
+		return "", false
+	default:
+		return "", false
+	}
+}
+
+func normalizeCommandName(raw string) string {
+	base := strings.ToLower(filepath.Base(strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/")))
+	for _, suf := range []string{".exe", ".cmd", ".bat", ".ps1"} {
+		base = strings.TrimSuffix(base, suf)
+	}
+	return base
+}
+
+func looksDangerousArgs(args []string) bool {
+	joined := strings.ToLower(strings.Join(args, " "))
+	return strings.Contains(joined, "-rf") || strings.Contains(joined, "--no-verify") ||
+		strings.Contains(joined, ".env") || strings.Contains(joined, ".ssh") ||
+		strings.Contains(joined, "override") || strings.Contains(joined, " / ") ||
+		strings.HasSuffix(joined, " /") || strings.Contains(joined, " ~")
+}
+
+func copyEnv(src map[string]string) map[string]string {
+	dst := make(map[string]string, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
+}
