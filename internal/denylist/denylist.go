@@ -44,6 +44,8 @@ var (
 	reHomeUserExtract = regexp.MustCompile(`^.*(?:Users|home)[/\\]+`)
 	reEmail           = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]*[A-Za-z][A-Za-z0-9-]*(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}`)
 	reAIAttribution   = regexp.MustCompile(`(?i)Co-Authored-By:.*\b(claude|anthropic|gemini|google|openai|chatgpt|copilot|cursor|windsurf|codex|antigravity|grok|kimi|gpt|bot)\b|Generated with \[?(claude|codex|grok|kimi|gpt)|🤖 Generated with|claude\.ai/code/session_`) // export-denylist: ok
+	// GitHub adds these co-author lines itself when it squashes a dependency-update pull request.
+	reMaintenanceBot = regexp.MustCompile(`(?i)^\s*Co-Authored-By:\s*(dependabot|renovate|github-actions)\[bot\]\s*<[0-9]+\+(dependabot|renovate|github-actions)\[bot\]@users\.noreply\.github\.com>\s*$`) // export-denylist: ok
 
 	reEnvAssign         = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 	reEnvLocationSuffix = regexp.MustCompile(`(?i)_(PATH|FILE|DIR|URL|HOST|PORT)$`)
@@ -281,7 +283,7 @@ func scanTextWithOptions(rel, content string, isEnvExample bool, opts Options) [
 				Message: "non-placeholder email address detected",
 			})
 		}
-		if !opts.AllowAIAttribution && reAIAttribution.MatchString(line) {
+		if !opts.AllowAIAttribution && reAIAttribution.MatchString(line) && !reMaintenanceBot.MatchString(line) {
 			findings = append(findings, Finding{
 				File:    rel,
 				Line:    lineno,
