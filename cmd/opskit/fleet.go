@@ -105,7 +105,7 @@ func runFleetWithStdin(args []string, stdin io.Reader, stdout, stderr io.Writer)
 	case "update":
 		return runFleetUpdate(res, args[1:], stdin, stdout, stderr)
 	case "trust":
-		return runFleetTrust(res, args[1:], stdin, stdout, stderr)
+		return runFleetTrust(res, args[1:], stdinGate(stdin), stdout, stderr)
 	case "nodes":
 		return runFleetNodes(res, args[1:], stdout, stderr, os.LookupEnv, nil)
 	default:
@@ -747,7 +747,7 @@ func runFleetUpdate(res paths.Resolver, args []string, stdin io.Reader, stdout, 
 	return 0
 }
 
-func runFleetTrust(res paths.Resolver, args []string, stdin io.Reader, stdout, stderr io.Writer) (code int) {
+func runFleetTrust(res paths.Resolver, args []string, gate humanGate, stdout, stderr io.Writer) (code int) {
 	env, stderr := beginEnvelope(args, kindFleetTrust, stdout, stderr)
 	defer env.finish(&code)
 	fs := flag.NewFlagSet("fleet trust", flag.ContinueOnError)
@@ -775,8 +775,14 @@ func runFleetTrust(res paths.Resolver, args []string, stdin io.Reader, stdout, s
 	}
 
 	trusted := !*revoke
+	if trusted {
+		if !gate.admit("fleet trust", stderr) ||
+			!gate.confirm("fleet trust", []string{fmt.Sprintf("trusted_adopt_rules to overlay %q: its adopt rules may then do more than keep files (an untrusted overlay's are capped to keep)", name)}, stderr) {
+			return 1
+		}
+	}
 	svc := enroll.NewProfileService(res)
-	profilePath, err := svc.SetOverlayTrust(name, trusted, isStdinTTY(stdin))
+	profilePath, err := svc.SetOverlayTrust(name, trusted, gate.isTTY != nil && gate.isTTY())
 	if err != nil {
 		fmt.Fprintf(stderr, "opskit fleet trust: %v\n", err)
 		return 1

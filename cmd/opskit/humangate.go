@@ -1,0 +1,67 @@
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/hive-controls/ops-kit/internal/proctree"
+)
+
+// humanGate is how a command that grants what the policy floor withholds (override, hook trust, git-gate trust,
+// fleet trust) makes sure a person runs it: standard input is a terminal, no known agent program is among its
+// parent processes, and the person types "yes" on that terminal after reading what is granted. The typed answer
+// is what a program that merely opens a console of its own (a hidden window, a detached process) cannot give.
+// No flag or environment variable skips any of the three.
+type humanGate struct {
+	isTTY    func() bool
+	ancestry func() ([]proctree.Ancestor, error)
+	answers  io.Reader // the terminal the answer is typed on
+}
+
+// stdinGate is the gate of a command whose standard input is stdin.
+func stdinGate(stdin io.Reader) humanGate {
+	return humanGate{isTTY: func() bool { return isStdinTTY(stdin) }, ancestry: proctree.InspectAncestry, answers: stdin}
+}
+
+// admit checks the terminal and the parent processes, and says why it refuses.
+func (g humanGate) admit(cmdName string, stderr io.Writer) bool {
+	if g.isTTY == nil || !g.isTTY() {
+		fmt.Fprintf(stderr, "opskit %s: standard input is not a terminal. %s\n", cmdName, proctree.HumanTerminalAdvice)
+		return false
+	}
+	if g.ancestry == nil {
+		fmt.Fprintf(stderr, "opskit %s: the parent processes cannot be checked. %s\n", cmdName, proctree.HumanTerminalAdvice)
+		return false
+	}
+	chain, err := g.ancestry()
+	if err != nil {
+		fmt.Fprintf(stderr, "opskit %s: the parent processes could not be checked: %v. %s\n", cmdName, err, proctree.HumanTerminalAdvice)
+		return false
+	}
+	if isAgent, who := proctree.IsAgentAncestor(chain); isAgent {
+		fmt.Fprintf(stderr, "opskit %s: refused: it runs under the agent program %q. %s\n", cmdName, who, proctree.HumanTerminalAdvice)
+		return false
+	}
+	return true
+}
+
+// confirm shows what the command grants and grants it only when the person then types "yes". Anything else, an
+// empty line or the end of input grants nothing.
+func (g humanGate) confirm(cmdName string, grant []string, stderr io.Writer) bool {
+	fmt.Fprintf(stderr, "opskit %s will grant:\n", cmdName)
+	for _, line := range grant {
+		fmt.Fprintf(stderr, "  %s\n", line)
+	}
+	fmt.Fprint(stderr, "Type yes to grant it: ")
+	answer := ""
+	if g.answers != nil {
+		answer, _ = bufio.NewReader(g.answers).ReadString('\n')
+	}
+	if strings.TrimSpace(answer) != "yes" {
+		fmt.Fprintf(stderr, "\nopskit %s: not confirmed; nothing was granted\n", cmdName)
+		return false
+	}
+	return true
+}

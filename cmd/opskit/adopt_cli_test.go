@@ -108,8 +108,8 @@ func TestCLIAdoptOutPlanAndConfirmSHAAndGitGateTrustGuards(t *testing.T) {
 	}
 	stdout.Reset()
 	stderr.Reset()
-	code = runGitGateTrustWithDeps(repo, dataDir, func() bool { return false }, nil, &stdout, &stderr)
-	if code != 1 || !strings.Contains(stderr.String(), "TTY") {
+	code = runGitGateTrustWithDeps(repo, dataDir, humanGate{isTTY: func() bool { return false }, ancestry: nil, answers: strings.NewReader("yes\n")}, &stdout, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "not a terminal") {
 		t.Fatalf("expected non-TTY refusal, got code=%d stderr=%s", code, stderr.String())
 	}
 
@@ -118,8 +118,8 @@ func TestCLIAdoptOutPlanAndConfirmSHAAndGitGateTrustGuards(t *testing.T) {
 	fakeAgentAncestry := func() ([]proctree.Ancestor, error) {
 		return []proctree.Ancestor{{PID: 100, Name: "claude"}}, nil
 	}
-	code = runGitGateTrustWithDeps(repo, dataDir, func() bool { return true }, fakeAgentAncestry, &stdout, &stderr)
-	if code != 1 || !strings.Contains(stderr.String(), "autonomous harness") {
+	code = runGitGateTrustWithDeps(repo, dataDir, humanGate{isTTY: func() bool { return true }, ancestry: fakeAgentAncestry, answers: strings.NewReader("yes\n")}, &stdout, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "under the agent program") {
 		t.Fatalf("expected agent ancestry refusal, got code=%d stderr=%s", code, stderr.String())
 	}
 
@@ -129,7 +129,7 @@ func TestCLIAdoptOutPlanAndConfirmSHAAndGitGateTrustGuards(t *testing.T) {
 	cleanAncestry := func() ([]proctree.Ancestor, error) {
 		return []proctree.Ancestor{{PID: 100, Name: "zsh"}}, nil
 	}
-	code = runGitGateTrustWithDeps(repo, dataDir, func() bool { return true }, cleanAncestry, &stdout, &stderr)
+	code = runGitGateTrustWithDeps(repo, dataDir, humanGate{isTTY: func() bool { return true }, ancestry: cleanAncestry, answers: strings.NewReader("yes\n")}, &stdout, &stderr)
 	if code != 0 || !strings.Contains(stdout.String(), `check: ["go" "version"]`) {
 		t.Fatalf("expected trust success printing exact argv, got code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}

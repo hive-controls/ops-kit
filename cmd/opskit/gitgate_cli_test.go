@@ -67,7 +67,7 @@ policy:
 	cleanAncestry := func() ([]proctree.Ancestor, error) {
 		return []proctree.Ancestor{{PID: 100, Name: "zsh"}}, nil
 	}
-	code := runGitGateTrustWithDeps(repo, dataDir, func() bool { return true }, cleanAncestry, &stdout, &stderr)
+	code := runGitGateTrustWithDeps(repo, dataDir, humanGate{isTTY: func() bool { return true }, ancestry: cleanAncestry, answers: strings.NewReader("yes\n")}, &stdout, &stderr)
 	if code != 0 {
 		t.Fatalf("git-gate trust failed: code=%d stderr=%s", code, stderr.String())
 	}

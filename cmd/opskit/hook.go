@@ -16,7 +16,6 @@ import (
 	"github.com/hive-controls/ops-kit/internal/hookrt"
 	"github.com/hive-controls/ops-kit/internal/paths"
 	"github.com/hive-controls/ops-kit/internal/policy"
-	"github.com/hive-controls/ops-kit/internal/proctree"
 )
 
 func runHook(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -49,15 +48,14 @@ func runHookTrust(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 	if err != nil {
 		return failBeforeStart(args, kindHookTrust, stdout, stderr, 1, errCodeResolveFailed, fmt.Sprintf("opskit hook trust: resolve data dir: %v", err))
 	}
-	return runHookTrustWithDeps(args, res, dataDir, func() bool { return isStdinTTY(stdin) }, proctree.InspectAncestry, stdout, stderr)
+	return runHookTrustWithDeps(args, res, dataDir, stdinGate(stdin), stdout, stderr)
 }
 
 func runHookTrustWithDeps(
 	args []string,
 	resolver paths.Resolver,
 	dataDir string,
-	isTTY func() bool,
-	inspectAncestry func() ([]proctree.Ancestor, error),
+	gate humanGate,
 	stdout, stderr io.Writer,
 ) (code int) {
 	env, stderr := beginEnvelope(args, kindHookTrust, stdout, stderr)
@@ -70,7 +68,7 @@ func runHookTrustWithDeps(
 		return env.usage(err)
 	}
 	env.bind(*jsonOut)
-	if !requireInteractiveHumanTTY("hook trust", isTTY, inspectAncestry, stderr) {
+	if !gate.admit("hook trust", stderr) {
 		return 1
 	}
 
@@ -113,6 +111,22 @@ func runHookTrustWithDeps(
 		fmt.Fprintf(stderr, "opskit hook trust: %v\n", err)
 		return 1
 	}
+	var listed strings.Builder
+	if cfg != nil {
+		printApprovedHooks(&listed, "session_start", cfg.SessionStart)
+		printApprovedHooks(&listed, "pre_tool_use", cfg.PreToolUse)
+		printApprovedHooks(&listed, "post_tool_use", cfg.PostToolUse)
+		printApprovedHooks(&listed, "stop", cfg.Stop)
+	}
+	grant := []string{fmt.Sprintf("trust for %d lifecycle hook(s) of %s; they run on agent events without asking:", hookrt.CountLifecycleHooks(cfg), repoRoot)}
+	for _, line := range strings.Split(strings.TrimRight(listed.String(), "\n"), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			grant = append(grant, line)
+		}
+	}
+	if !gate.confirm("hook trust", grant, stderr) {
+		return 1
+	}
 	digest, err := hookrt.RecordTrustedLifecycleHooks(dataDir, repoRoot, cfg)
 	if err != nil {
 		fmt.Fprintf(stderr, "opskit hook trust: %v\n", err)
@@ -151,42 +165,17 @@ func printApprovedHooks(stdout io.Writer, event string, specs []formats.Lifecycl
 	}
 }
 
-func requireInteractiveHumanTTY(
-	cmdName string,
-	isTTY func() bool,
-	inspectAncestry func() ([]proctree.Ancestor, error),
-	stderr io.Writer,
-) bool {
-	if isTTY == nil || !isTTY() {
-		fmt.Fprintf(stderr, "opskit %s: interactive terminal (TTY) required; autonomous non-interactive approval is denied\n", cmdName)
-		return false
-	}
-	if inspectAncestry != nil {
-		chain, err := inspectAncestry()
-		if err != nil {
-			fmt.Fprintf(stderr, "opskit %s: process ancestry check failed: %v\n", cmdName, err)
-			return false
-		}
-		if isAgent, who := proctree.IsAgentAncestor(chain); isAgent {
-			fmt.Fprintf(stderr, "opskit %s: refused invocation under autonomous harness ancestor %q\n", cmdName, who)
-			return false
-		}
-	}
-	return true
-}
-
 func runOverride(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	homeDir, err := paths.Default().Home()
 	if err != nil {
 		return failBeforeStart(args, kindOverrideMint, stdout, stderr, 1, errCodeResolveFailed, fmt.Sprintf("opskit override: resolve home: %v", err))
 	}
-	return runOverrideWithDeps(args, func() bool { return isStdinTTY(stdin) }, proctree.InspectAncestry, filepath.Join(homeDir, ".opskit"), stdout, stderr)
+	return runOverrideWithDeps(args, stdinGate(stdin), filepath.Join(homeDir, ".opskit"), stdout, stderr)
 }
 
 func runOverrideWithDeps(
 	args []string,
-	isTTY func() bool,
-	inspectAncestry func() ([]proctree.Ancestor, error),
+	gate humanGate,
 	overridesDir string,
 	stdout, stderr io.Writer,
 ) (code int) {
@@ -213,7 +202,7 @@ func runOverrideWithDeps(
 		return 2
 	}
 
-	if !requireInteractiveHumanTTY("override", isTTY, inspectAncestry, stderr) {
+	if !gate.admit("override", stderr) {
 		return 1
 	}
 
@@ -227,6 +216,14 @@ func runOverrideWithDeps(
 		scopeRoot = wd
 	}
 
+	grant := []string{
+		fmt.Sprintf("one use of an action the %s rule blocks: %s", ruleID, actionKey),
+		fmt.Sprintf("in %s, within %s", scopeRoot, *ttlFlag),
+		"reason: " + reason,
+	}
+	if !gate.confirm("override", grant, stderr) {
+		return 1
+	}
 	tok, path, err := policy.CreateOverride(overridesDir, ruleID, actionKey, scopeRoot, reason, *ttlFlag, time.Now().UTC())
 	if err != nil {
 		fmt.Fprintf(stderr, "opskit override: %v\n", err)

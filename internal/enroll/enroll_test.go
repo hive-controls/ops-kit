@@ -558,7 +558,7 @@ overlays:
 	svc.isAgentAncestor = func() (bool, string) { return false, "" }
 
 	// Fail closed when !interactiveTTY.
-	if _, err := svc.SetOverlayTrust("my-fleet", true, false); err == nil || !strings.Contains(err.Error(), "TTY") {
+	if _, err := svc.SetOverlayTrust("my-fleet", true, false); err == nil || !strings.Contains(err.Error(), "not a terminal") {
 		t.Fatalf("expected non-TTY SetOverlayTrust(true) to fail closed, got %v", err)
 	}
 

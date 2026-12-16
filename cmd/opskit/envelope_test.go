@@ -240,10 +240,10 @@ func surfaceInvokers() map[string]func(args []string, out, errw io.Writer) int {
 		"runSync":               cli("sync"),
 		"runWait":               cli("wait"),
 		"runHookTrustWithDeps": func(args []string, out, errw io.Writer) int {
-			return runHookTrustWithDeps(args, paths.Default(), t0DataDir(), func() bool { return true }, humanAncestryFn, out, errw)
+			return runHookTrustWithDeps(args, paths.Default(), t0DataDir(), humanGate{isTTY: func() bool { return true }, ancestry: humanAncestryFn, answers: strings.NewReader("yes\n")}, out, errw)
 		},
 		"runOverrideWithDeps": func(args []string, out, errw io.Writer) int {
-			return runOverrideWithDeps(args, func() bool { return true }, humanAncestryFn, os.TempDir(), out, errw)
+			return runOverrideWithDeps(args, humanGate{isTTY: func() bool { return true }, ancestry: humanAncestryFn, answers: strings.NewReader("yes\n")}, os.TempDir(), out, errw)
 		},
 		"runUpgradeWithDeps": func(args []string, out, errw io.Writer) int {
 			return runUpgradeWithDeps(args, strings.NewReader(""), out, errw, testUpgradeDeps(upgrade.CheckResult{}, upgrade.ApplyResult{}, nil, false))

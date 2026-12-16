@@ -227,13 +227,13 @@ func surfaceCases() []surfaceCase {
 		{name: "hook-trust", fn: "runHookTrustWithDeps", kind: kindHookTrust, run: func(fx *surfaceFx) (int, string) {
 			var out, errBuf bytes.Buffer
 			code := runHookTrustWithDeps([]string{"--repo", fx.repo, "--json"}, paths.Default(), fx.dataDir,
-				func() bool { return true }, humanAncestryFn, &out, &errBuf)
+				humanGate{isTTY: func() bool { return true }, ancestry: humanAncestryFn, answers: strings.NewReader("yes\n")}, &out, &errBuf)
 			return code, out.String()
 		}},
 		{name: "override-mint", fn: "runOverrideWithDeps", kind: kindOverrideMint, run: func(fx *surfaceFx) (int, string) {
 			var out, errBuf bytes.Buffer
 			code := runOverrideWithDeps([]string{"--rule", "protected-branch", "--action", "git push origin main", "--reason", "surface test", "--cwd", fx.repo, "--json"},
-				func() bool { return true }, humanAncestryFn, filepath.Join(fx.home, ".opskit"), &out, &errBuf)
+				humanGate{isTTY: func() bool { return true }, ancestry: humanAncestryFn, answers: strings.NewReader("yes\n")}, filepath.Join(fx.home, ".opskit"), &out, &errBuf)
 			return code, out.String()
 		}},
 		upgradeCase("upgrade-check", kindUpgradeCheck, "--check"),

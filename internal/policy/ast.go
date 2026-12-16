@@ -24,6 +24,7 @@ var (
 	subshellCommands = map[string]bool{
 		"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true,
 		"ash": true, "pwsh": true, "powershell": true, "cmd": true, "eval": true,
+		"script": true, // script -c "<command>" runs it under a new pty
 	}
 	networkFetchCommands = map[string]bool{
 		"curl": true, "wget": true, "fetch": true, "http": true, "xh": true,
@@ -348,6 +349,26 @@ func (s *scan) evalUnwrappedCommand(cmdName string, args []string, argOK []bool,
 			continue
 		}
 
+		// A launcher, or `cmd /c` / PowerShell -Command given several words, runs the rest as a command of its own.
+		if argv, argvOK, found := innerCommand(norm, curArgs, curOK); found {
+			if !argvOK[0] {
+				if !s.disabled["indirect-shell-exec"] {
+					s.add(&ruleFinding{
+						RuleID:    "indirect-shell-exec",
+						Reason:    fmt.Sprintf("%s runs a command whose name cannot be read in advance", norm),
+						ActionKey: "indirect-shell-exec:" + norm,
+					})
+				}
+				return
+			}
+			if len(argv) == 1 && strings.ContainsAny(argv[0], " \t") {
+				s.evalShell(argv[0], copyEnv(env), depth+1, baseDir) // one word holding a command line: runas "..."
+				return
+			}
+			curCmd, curArgs, curOK = argv[0], argv[1:], argvOK[1:]
+			continue
+		}
+
 		if subshellCommands[norm] {
 			if inline, isStatic, hasInline := extractSubshellInline(norm, curArgs, curOK); hasInline {
 				if !isStatic && !s.disabled["indirect-shell-exec"] {
@@ -543,7 +564,10 @@ func extractSubshellInline(norm string, args []string, ok []bool) (string, bool,
 	for i := 0; i < len(args); i++ {
 		lower := strings.ToLower(args[i])
 		isShortClusterC := strings.HasPrefix(lower, "-") && !strings.HasPrefix(lower, "--") && len(lower) >= 2 && strings.ContainsRune(lower[1:], 'c') && lower != "-command"
-		if lower == "/c" || lower == "/k" || lower == "-command" || isShortClusterC {
+		if (lower == "/c" || lower == "/k") && i+1 < len(args) {
+			return args[i+1], ok[i+1], true // several words are a command: innerCommand
+		}
+		if lower == "-command" || isShortClusterC {
 			if i+1 < len(args) {
 				return args[i+1], ok[i+1], true
 			}
