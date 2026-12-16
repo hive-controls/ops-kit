@@ -24,6 +24,7 @@ var (
 	subshellCommands = map[string]bool{
 		"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true,
 		"ash": true, "pwsh": true, "powershell": true, "cmd": true, "eval": true,
+		"script": true, // script -c "<command>" runs it under a new pty
 	}
 	networkFetchCommands = map[string]bool{
 		"curl": true, "wget": true, "fetch": true, "http": true, "xh": true,
@@ -543,7 +544,15 @@ func extractSubshellInline(norm string, args []string, ok []bool) (string, bool,
 	for i := 0; i < len(args); i++ {
 		lower := strings.ToLower(args[i])
 		isShortClusterC := strings.HasPrefix(lower, "-") && !strings.HasPrefix(lower, "--") && len(lower) >= 2 && strings.ContainsRune(lower[1:], 'c') && lower != "-command"
-		if lower == "/c" || lower == "/k" || lower == "-command" || isShortClusterC {
+		if (lower == "/c" || lower == "/k") && i+1 < len(args) {
+			// cmd runs the whole rest of its command line, not just the next word.
+			allOK := true
+			for _, b := range ok[i+1:] {
+				allOK = allOK && b
+			}
+			return strings.Join(args[i+1:], " "), allOK, true
+		}
+		if lower == "-command" || isShortClusterC {
 			if i+1 < len(args) {
 				return args[i+1], ok[i+1], true
 			}

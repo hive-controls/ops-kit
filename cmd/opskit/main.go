@@ -20,6 +20,7 @@ import (
 	"github.com/hive-controls/ops-kit/internal/harness/opencode"
 	"github.com/hive-controls/ops-kit/internal/harness/t3"
 	"github.com/hive-controls/ops-kit/internal/paths"
+	"github.com/hive-controls/ops-kit/internal/proctree"
 	"github.com/hive-controls/ops-kit/internal/secrets"
 	"github.com/hive-controls/ops-kit/internal/store"
 )
@@ -239,16 +240,11 @@ func loadSecretRegistry(resolver paths.Resolver, explicitEquipPath string) *secr
 	return reg
 }
 
+// isStdinTTY reports whether r is an interactive terminal (proctree.IsTerminal). Every command that only a person
+// may run (override, hook trust, git-gate trust, fleet trust, interactive adopt and fleet approvals) gates on it.
 func isStdinTTY(r io.Reader) bool {
 	f, ok := r.(*os.File)
-	if !ok {
-		return false
-	}
-	info, err := f.Stat()
-	if err != nil {
-		return false
-	}
-	return (info.Mode() & os.ModeCharDevice) != 0
+	return ok && proctree.IsTerminal(f)
 }
 
 func resolveOptionalRepo(repoFlag string) (string, error) {

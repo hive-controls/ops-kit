@@ -52,9 +52,29 @@ func IsAgentAncestor(chain []Ancestor) (bool, string) {
 			continue
 		}
 		norm := NormalizeProcName(anc.Name)
-		if knownAgentExecutables[norm] {
+		if isAgentName(norm) {
 			return true, norm
 		}
 	}
 	return false, ""
+}
+
+// isAgentName reports whether a normalized executable name is a known agent harness or one of its helper
+// processes: the name itself, or the name followed by "-", "_", "." or a space. Agents run tool commands through
+// such helpers, and on Windows a helper can sit outside the agent's own process tree: Codex runs commands through
+// codex-windows-sandbox-service, a Windows service whose parent is services.exe, and the T3 Code app runs as
+// "T3 Code (Beta)".
+func isAgentName(norm string) bool {
+	if knownAgentExecutables[norm] {
+		return true
+	}
+	for i := 0; i < len(norm); i++ {
+		switch norm[i] {
+		case '-', '_', '.', ' ':
+			if knownAgentExecutables[norm[:i]] {
+				return true
+			}
+		}
+	}
+	return false
 }

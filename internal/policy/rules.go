@@ -106,6 +106,12 @@ func (s *scan) commandRules(cmd string, args []string, assigns map[string]string
 		}
 	}
 
+	// The commands that grant what the floor withholds are for a person at their own terminal, never for an
+	// agent tool call (permanent, like the tokens they write).
+	if name, ok := humanOnlySubcommand(cmd, args); ok {
+		s.add(humanOnlyFinding(name))
+	}
+
 	// Secret-file exfiltration/modification across file readers, fetchers, interpreters, and encoders.
 secretLoop:
 	for _, arg := range args {
