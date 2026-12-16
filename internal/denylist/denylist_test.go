@@ -303,6 +303,23 @@ func TestDenylistPlaceholdersAndIgnoreMatching(t *testing.T) {
 	}
 }
 
+func TestAIAttributionAllowsOnlyMaintenanceBotCoAuthors(t *testing.T) {
+	const key = "Co-authored-" + "by: "
+	for line, blocked := range map[string]bool{
+		"dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>":        false,
+		"renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>":            false,
+		"some-coder[bot] <1+some-coder[bot]@users.noreply.github.com>":               true,
+		"Claude dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>": true,
+		"dependabot[bot] <1+codex[bot]@users.noreply.github.com>":                    true,
+		"dependabot[bot] <noreply@example.invalid>":                                  true,
+	} {
+		got := denylist.ScanBytesWithOptions("COMMIT_EDITMSG", []byte("chore: demo\n\n"+key+line+"\n"), denylist.Options{StrictCredentials: true})
+		if (len(got) > 0) != blocked {
+			t.Errorf("%q: findings %+v, want blocked=%v", line, got, blocked)
+		}
+	}
+}
+
 func TestCredentialNameSegmentationAndInterpolationGuards(t *testing.T) {
 	fakeTok := "AbCdEfGh" + "1234567890XyZ"
 	fakeAlphaTok := "AbCdEfGh" + "IjKlMnOpQrStU"
