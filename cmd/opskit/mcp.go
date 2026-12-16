@@ -16,6 +16,7 @@ import (
 	"github.com/hive-controls/ops-kit/internal/cockpit"
 	"github.com/hive-controls/ops-kit/internal/daemon"
 	"github.com/hive-controls/ops-kit/internal/formats"
+	"github.com/hive-controls/ops-kit/internal/gitgate"
 	"github.com/hive-controls/ops-kit/internal/mcp"
 	"github.com/hive-controls/ops-kit/internal/paths"
 )
@@ -44,10 +45,12 @@ func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return 2
 		}
 		var pol formats.PolicyConfig
+		var approval gitgate.PolicyApproval
+		dataDir, _ := resolver.DataDir()
 		if repoRoot != "" {
 			if raw, err := os.ReadFile(filepath.Join(repoRoot, ".opskit.yaml")); err == nil {
 				if cfg, err := formats.LoadOpskitYAML(raw); err == nil && cfg.Policy != nil {
-					pol = *cfg.Policy
+					pol, approval = gitgate.ApplyPolicyApproval(dataDir, repoRoot, *cfg.Policy)
 				}
 			}
 		}
@@ -63,6 +66,10 @@ func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			RepoRoot:     repoRoot,
 			OverridesDir: overDir,
 			Policy:       pol,
+			Unapproved:   approval.Unapproved,
+			ApprovalRoot: approval.Root,
+			ApprovalErr:  approval.Err,
+			DataDir:      dataDir,
 		}, stdin, stdout, stderr); err != nil && !errors.Is(err, context.Canceled) {
 			fmt.Fprintf(stderr, "opskit mcp --proxy: %v\n", err)
 			return 1

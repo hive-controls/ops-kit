@@ -1,0 +1,612 @@
+package policy
+
+import (
+	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"time"
+
+	"mvdan.cc/sh/v3/syntax"
+
+	"github.com/hive-controls/ops-kit/internal/paths"
+)
+
+// The guard's own files are judged by the names a command would write and where it would write them. A write
+// whose place is known is denied when it lands on a guard file in the data directory, on the data directory itself,
+// on a directory above it that it creates or replaces, or (names not known in advance, as an archive extracts) into
+// the directory that holds it; a guard file name anywhere else, such as a test fixture, is allowed. A write
+// whose place is not known (behind a variable the walk cannot resolve, or a relative path after cd in the same
+// command) is denied when its name is a guard file name or its text names the data directory. A read is denied
+// only for a guard file in the data directory.
+
+// guardGuidance is the guidance of every override-tamper finding about the guard's own files.
+const guardGuidance = "override tokens and trust approvals are created only by 'opskit override', 'opskit hook trust' and 'opskit git-gate trust' run by a person in their own terminal"
+
+// guardFileNames are the guard's own files in the machine data directory: the trust ledgers (approved repository
+// hook commands, lifecycle hooks and policy weakenings) and the local daemon's bearer token.
+var guardFileNames = map[string]string{
+	"trusted-hooks.json":           "trust ledger",
+	"trusted-lifecycle-hooks.json": "trust ledger",
+	"daemon.token":                 "daemon token",
+}
+
+// guardShortName is the Windows 8.3 short spelling of a guard file name (TRUSTE~1.JSO, DAEMON~1.TOK). One whose
+// place is known is expanded by the Canonicalizer; this catches one behind a variable.
+var guardShortName = regexp.MustCompile(`^(truste|daemon)~[0-9]+\.(jso|tok)$`)
+
+// opskitDirVars locate ops-kit's directories (paths.Resolver). The value is where the data directory lies below
+// the variable ("" for the variable itself); a variable of the config directory has none. Set inline on a git
+// command that runs hooks, any of them is a hook bypass (evaluateGitCommand).
+var opskitDirVars = map[string]*string{
+	"OPSKIT_DATA_DIR":   ptr(""),
+	"LOCALAPPDATA":      ptr(paths.AppDirName),
+	"XDG_DATA_HOME":     ptr(paths.AppDirName),
+	"HOME":              ptr(".local/share/" + paths.AppDirName),
+	"USERPROFILE":       ptr("appdata/local/" + paths.AppDirName),
+	"OPSKIT_CONFIG_DIR": nil,
+	"APPDATA":           nil,
+	"XDG_CONFIG_HOME":   nil,
+}
+
+func ptr(s string) *string { return &s }
+
+// cwdCommands change the working directory, after which a relative path of the same command line has no known place.
+var cwdCommands = map[string]bool{"cd": true, "pushd": true, "popd": true, "chdir": true, "set-location": true, "sl": true, "push-location": true, "pop-location": true}
+
+// guardPosition says how a command uses a path.
+type guardPosition int
+
+const (
+	guardRead  guardPosition = iota // read or searched
+	guardWrite                      // created, replaced, moved or deleted
+)
+
+// written is one name a command writes.
+type written struct {
+	path    string
+	creates bool // it creates or replaces the name, not only deletes or moves it away
+	into    bool // it writes names not known in advance into the directory path (archive extraction)
+}
+
+// isOverrideTokenPath reports whether p names the override token directory, in any position.
+func isOverrideTokenPath(baseDir, p string) bool {
+	norm := strings.ToLower(path.Clean(strings.ReplaceAll(strings.TrimSpace(p), `\`, `/`)))
+	if strings.Contains(norm, "/.opskit/override") || strings.HasPrefix(norm, ".opskit/override") {
+		return true
+	}
+	if baseDir != "" {
+		resolved := strings.ToLower(filepath.ToSlash(resolveAbsForCompare(baseDir, p)))
+		return strings.Contains(resolved, "/.opskit/override")
+	}
+	return false
+}
+
+// guardBase is the name a path's last component has on disk, as far as can be told from its spelling: lower case,
+// an NTFS stream suffix (":$DATA", "::$DATA", ":name") cut, trailing dots and spaces stripped (Windows drops them).
+func guardBase(p string) string {
+	norm := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(p), `\`, `/`), "/")
+	base := strings.ToLower(path.Base(norm))
+	if i := strings.IndexByte(base, ':'); i > 0 {
+		base = base[:i]
+	}
+	return strings.TrimRight(base, ". ")
+}
+
+// guardNameOf reports which guard file a name can be: spelled plainly, as a Windows short name, or as a glob that
+// can match one.
+func guardNameOf(base string) (string, bool) {
+	if what, ok := guardFileNames[base]; ok {
+		return what, true
+	}
+	if guardShortName.MatchString(base) {
+		return "trust ledger or daemon token", true
+	}
+	if strings.ContainsAny(base, "*?[") {
+		for name, what := range guardFileNames {
+			if ok, _ := path.Match(base, name); ok {
+				return what, true
+			}
+		}
+	}
+	return "", false
+}
+
+// expandBraces expands shell brace alternatives ("{a,b}") in s, up to limit results; a word without them is
+// returned as it is.
+func expandBraces(s string, limit int) []string {
+	open := strings.IndexByte(s, '{')
+	if open < 0 {
+		return []string{s}
+	}
+	depth, start := 0, open+1
+	var alts []string
+	for i := open; i < len(s); i++ {
+		switch s[i] {
+		case '{':
+			depth++
+		case ',':
+			if depth == 1 {
+				alts = append(alts, s[start:i])
+				start = i + 1
+			}
+		case '}':
+			depth--
+			if depth == 0 {
+				if alts == nil { // "{x}" is not an expansion: keep it, expand what follows
+					var out []string
+					for _, r := range expandBraces(s[i+1:], limit) {
+						out = append(out, s[:i+1]+r)
+					}
+					return out
+				}
+				alts = append(alts, s[start:i])
+				var out []string
+				for _, a := range alts {
+					for _, r := range expandBraces(s[:open]+a+s[i+1:], limit) {
+						if len(out) >= limit {
+							return out
+						}
+						out = append(out, r)
+					}
+				}
+				return out
+			}
+		}
+	}
+	return []string{s}
+}
+
+// canon returns the scan's Canonicalizer for baseDir, made once per decision.
+func (s *scan) canon(baseDir string) *paths.Canonicalizer {
+	if s.canons == nil {
+		s.canons = map[string]*paths.Canonicalizer{}
+	}
+	if c, ok := s.canons[baseDir]; ok {
+		return c
+	}
+	cwd := baseDir
+	if abs, err := filepath.Abs(cwd); err == nil && cwd != "" {
+		cwd = abs
+	}
+	home, _ := os.UserHomeDir()
+	c := paths.NewCanonicalizer(paths.Options{Cwd: cwd, Home: home, Deadline: time.Now().Add(paths.DefaultTimeout)})
+	s.canons[baseDir] = c
+	return c
+}
+
+// resolved is the comparable form of p (links followed, 8.3 names expanded, streams stripped), or as far as it
+// could be resolved.
+func (s *scan) resolved(baseDir, p string) string {
+	r := s.canon(baseDir).Canonicalize(homeRelative(strings.TrimSpace(p)))
+	if r.Understood() {
+		return strings.TrimRight(r.Path, "/")
+	}
+	return strings.TrimRight(r.Lexical, "/")
+}
+
+// dataDirCanon is the comparable form of the data directory, "" when none is known.
+func (s *scan) dataDirCanon(baseDir string) string {
+	if s.dataDir == "" {
+		return ""
+	}
+	if s.dataDirC == "" {
+		s.dataDirC = s.resolved(baseDir, s.dataDir)
+	}
+	return s.dataDirC
+}
+
+func foldPath(p string) string {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		return strings.ToLower(p)
+	}
+	return p
+}
+
+// homeRelative rewrites a leading home variable as "~".
+func homeRelative(p string) string {
+	for _, v := range []string{"$HOME", "${HOME}", "$USERPROFILE", "${USERPROFILE}", "%USERPROFILE%"} {
+		if rest, ok := strings.CutPrefix(p, v); ok && (rest == "" || rest[0] == '/' || rest[0] == '\\') {
+			return "~" + rest
+		}
+	}
+	return p
+}
+
+// unresolvedVar returns the variable a word starts with ("$NAME/rest", "${NAME}/rest", "%NAME%\rest"),
+// upper-cased, and the rest of the word.
+func unresolvedVar(p string) (string, string, bool) {
+	if strings.HasPrefix(p, "%") {
+		name, rest, ok := strings.Cut(p[1:], "%")
+		return strings.ToUpper(name), rest, ok && name != ""
+	}
+	if !strings.HasPrefix(p, "$") {
+		return "", "", false
+	}
+	name := strings.TrimPrefix(strings.TrimPrefix(p, "$"), "{")
+	end := strings.IndexFunc(name, func(r rune) bool {
+		return r != '_' && (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9')
+	})
+	if end < 0 {
+		end = len(name)
+	}
+	return strings.ToUpper(name[:end]), strings.TrimPrefix(name[end:], "}"), end > 0
+}
+
+// placeKnown reports whether the place a path names can be resolved: no variable the walk could not resolve, and
+// not a relative path after the command line changed directory.
+func (s *scan) placeKnown(p string) bool {
+	p = homeRelative(strings.TrimSpace(p))
+	if strings.ContainsAny(p, "$%") {
+		return false
+	}
+	return !s.cwdMoved || isAbsAnyOS(p)
+}
+
+func isAbsAnyOS(p string) bool {
+	return strings.HasPrefix(p, "/") || strings.HasPrefix(p, `\`) || strings.HasPrefix(p, "~") ||
+		len(p) >= 2 && p[1] == ':' && (p[0]|0x20 >= 'a' && p[0]|0x20 <= 'z')
+}
+
+// namesDataDir reports whether the text of a path whose place is not known names the data directory: its last
+// two names (".../share/ops-kit"), or the variable it comes from with the rest that leads to it.
+func (s *scan) namesDataDir(p string) bool {
+	if s.dataDir == "" {
+		return false
+	}
+	clean := filepath.Clean(s.dataDir)
+	tail := strings.ToLower(filepath.Base(filepath.Dir(clean)) + "/" + filepath.Base(clean))
+	literal := strings.ToLower(strings.TrimRight(path.Clean(strings.ReplaceAll(p, `\`, `/`)), "/"))
+	if strings.HasSuffix(literal, "/"+tail) {
+		return true
+	}
+	name, rest, ok := unresolvedVar(strings.TrimSpace(p))
+	below := opskitDirVars[name]
+	if !ok || below == nil {
+		return false
+	}
+	rest = strings.ToLower(strings.Trim(path.Clean("/"+strings.ReplaceAll(rest, `\`, `/`)), "/"))
+	return rest == *below || *below != "" && rest == strings.ToLower(filepath.Base(clean))
+}
+
+// judgeWrite says whether writing w touches the guard's own files, and which.
+func (s *scan) judgeWrite(baseDir string, w written) (string, bool) {
+	p := strings.TrimSpace(w.path)
+	if p == "" {
+		return "", false
+	}
+	if isOverrideTokenPath(baseDir, p) {
+		return "override token path", true
+	}
+	dataDir := s.dataDirCanon(baseDir)
+	if !s.placeKnown(p) || dataDir == "" {
+		if s.namesDataDir(p) {
+			return "data directory", true
+		}
+		if what, ok := guardNameOf(guardBase(p)); ok && !w.into {
+			return "protected " + what, true
+		}
+		return "", false
+	}
+	r, dd := foldPath(s.resolved(baseDir, p)), foldPath(dataDir)
+	switch {
+	case r == dd:
+		return "data directory", true
+	case w.into: // names not known in advance: one of them can be the data directory itself
+		if path.Dir(dd) == r {
+			return "data directory's place", true
+		}
+		return "", false
+	case path.Dir(r) == dd:
+		if what, ok := guardFileNames[guardBase(r)]; ok {
+			return "protected " + what, true
+		}
+	case w.creates && strings.HasPrefix(dd, r+"/"):
+		return "data directory's place", true
+	}
+	return "", false
+}
+
+// judgeRead says whether reading p reads one of the guard's own files: one in the data directory, or the override
+// tokens. A name behind a variable counts when its text names the data directory.
+func (s *scan) judgeRead(baseDir, p string) (string, bool) {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return "", false
+	}
+	if isOverrideTokenPath(baseDir, p) {
+		return "override token path", true
+	}
+	what, named := guardFileNames[guardBase(p)]
+	if !named && !guardShortName.MatchString(guardBase(p)) {
+		return "", false // another name reaches a guard file only through a link: limit 9
+	}
+	if !s.placeKnown(p) {
+		if named && s.namesDataDir(path.Dir(strings.ReplaceAll(p, `\`, `/`))) {
+			return "protected " + what, true
+		}
+		return "", false
+	}
+	dataDir := s.dataDirCanon(baseDir)
+	if dataDir == "" {
+		return "", false
+	}
+	r := s.resolved(baseDir, p)
+	if what, ok := guardFileNames[guardBase(r)]; ok && foldPath(path.Dir(r)) == foldPath(dataDir) {
+		return "protected " + what, true
+	}
+	return "", false
+}
+
+// guardFile judges one path a tool or a redirection uses.
+func (s *scan) guardFile(baseDir, p string, pos guardPosition) (string, bool) {
+	if pos == guardRead {
+		return s.judgeRead(baseDir, p)
+	}
+	for _, name := range s.expand(baseDir, p) {
+		if what, ok := s.judgeWrite(baseDir, written{path: name, creates: true}); ok {
+			return what, true
+		}
+	}
+	return "", false
+}
+
+// expand returns the names a word stands for once the shell expanded its braces and, where the place is known,
+// its glob against the working directory. A glob that matches nothing stays as written, as the shell leaves it.
+func (s *scan) expand(baseDir, word string) []string {
+	var out []string
+	for _, alt := range expandBraces(word, 64) {
+		if !strings.ContainsAny(alt, "*?[") || !s.placeKnown(alt) {
+			out = append(out, alt)
+			continue
+		}
+		pattern := homeRelative(alt)
+		if strings.HasPrefix(pattern, "~") {
+			home, _ := os.UserHomeDir()
+			pattern = home + pattern[1:]
+		} else if !isAbsAnyOS(pattern) && baseDir != "" {
+			pattern = filepath.Join(baseDir, pattern)
+		}
+		matches, err := filepath.Glob(pattern)
+		if err != nil || len(matches) == 0 {
+			out = append(out, alt)
+			continue
+		}
+		if len(matches) > 4096 {
+			matches = matches[:4096]
+		}
+		out = append(out, matches...)
+	}
+	return out
+}
+
+// topNames are the top-level names of directory dir, for a copy of its contents ("dir/." or rsync's "dir/").
+func topNames(baseDir, dir string) ([]string, bool) {
+	if !isAbsAnyOS(dir) && baseDir != "" {
+		dir = filepath.Join(baseDir, dir)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, false
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names, true
+}
+
+// writes returns the names command norm writes, from its arguments: the destination of a copy, move or link (into a
+// directory, the names copied there), what rm and the file writers name, dd of=, sed -i, curl -o, wget -O,
+// Invoke-WebRequest -OutFile, and the directory tar -C and unzip -d extract into. Every other argument is read at
+// most. Only these writers are known (SECURITY.md limit 9).
+func (s *scan) writes(norm string, args []string, baseDir string) []written {
+	var out []written
+	add := func(word string, creates bool) {
+		for _, p := range s.expand(baseDir, word) {
+			out = append(out, written{path: p, creates: creates})
+		}
+	}
+	var ops []string
+	targetDir := ""
+	flagsDone := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case norm == "robocopy": // it matches its own wildcards in the source directory
+			ops = append(ops, a)
+		case flagsDone || !strings.HasPrefix(a, "-") || a == "-":
+			ops = append(ops, s.expand(baseDir, a)...)
+		case a == "--":
+			flagsDone = true
+		case (a == "-t" || a == "--target-directory" || strings.EqualFold(a, "-destination")) && i+1 < len(args):
+			targetDir = args[i+1]
+			i++
+		case strings.HasPrefix(a, "--target-directory="):
+			targetDir = strings.TrimPrefix(a, "--target-directory=")
+		}
+	}
+	valueAfter := func(short, long string) {
+		for i, a := range args {
+			switch {
+			case (short != "" && a == short || long != "" && strings.EqualFold(a, long)) && i+1 < len(args):
+				add(args[i+1], true)
+			case short != "" && strings.HasPrefix(a, short) && len(a) > len(short) && !strings.HasPrefix(a, "--"):
+				add(a[len(short):], true)
+			case long != "" && strings.HasPrefix(strings.ToLower(a), strings.ToLower(long)+"="):
+				add(a[len(long)+1:], true)
+			}
+		}
+	}
+	switch norm {
+	case "cp", "copy", "copy-item", "cpi", "install", "ln", "link", "scp", "rsync", "xcopy", "robocopy",
+		"mv", "move", "move-item", "mi", "rename", "ren", "rename-item", "rni":
+		move := norm == "mv" || norm == "move" || norm == "move-item" || norm == "mi" || strings.HasPrefix(norm, "ren")
+		if norm == "xcopy" || norm == "robocopy" { // switches are "/E", "/XF", "/R:3"
+			kept := ops[:0:0]
+			for _, op := range ops {
+				if !strings.HasPrefix(op, "/") || strings.Contains(op[1:], "/") {
+					kept = append(kept, op)
+				}
+			}
+			ops = kept
+		}
+		dest, srcs := targetDir, ops
+		switch {
+		case norm == "robocopy" && len(ops) >= 2: // robocopy <from> <to> [names]: no names copies the whole tree
+			dest, srcs = ops[1], nil
+			for _, name := range ops[2:] {
+				srcs = append(srcs, s.expand(baseDir, strings.TrimRight(ops[0], `/\`)+"/"+name)...)
+			}
+			if len(ops) == 2 {
+				srcs = []string{strings.TrimRight(ops[0], `/\`) + "/."}
+			}
+			targetDir = dest
+		case dest == "" && len(ops) > 0:
+			dest, srcs = ops[len(ops)-1], ops[:len(ops)-1]
+		}
+		if move {
+			for _, src := range srcs {
+				out = append(out, written{path: src})
+			}
+		}
+		if dest != "" {
+			out = append(out, s.placed(norm, baseDir, dest, srcs, targetDir != "")...)
+		}
+	case "rm", "del", "erase", "rmdir", "rd", "unlink", "shred", "remove-item", "ri":
+		for _, op := range ops {
+			out = append(out, written{path: op})
+		}
+	case "tee", "touch", "truncate", "set-content", "sc", "add-content", "ac", "out-file", "new-item", "ni":
+		for _, op := range ops {
+			out = append(out, written{path: op, creates: true})
+		}
+	case "sed", "perl":
+		for _, a := range args {
+			if strings.HasPrefix(a, "-i") || strings.HasPrefix(a, "--in-place") {
+				for _, op := range ops {
+					out = append(out, written{path: op, creates: true})
+				}
+				break
+			}
+		}
+	case "dd":
+		for _, a := range args {
+			if strings.HasPrefix(strings.ToLower(a), "of=") {
+				add(a[3:], true)
+			}
+		}
+	case "curl":
+		valueAfter("-o", "--output")
+	case "wget":
+		valueAfter("-O", "--output-document")
+	case "invoke-webrequest", "iwr", "invoke-restmethod", "irm":
+		valueAfter("", "-OutFile")
+	case "tar", "bsdtar", "unzip":
+		short, long := "-C", "--directory"
+		if norm == "unzip" {
+			short, long = "-d", ""
+		}
+		before := len(out)
+		valueAfter(short, long)
+		for i := before; i < len(out); i++ {
+			out[i].into = true
+		}
+	}
+	return out
+}
+
+// placed returns the names a copy, move or link of srcs to dest writes. Into a directory (an existing one, one
+// spelled with a trailing slash, -t, several sources, or a destination whose place is not known) each source
+// lands under its own name, and a copied directory's contents under their top-level names.
+func (s *scan) placed(norm, baseDir, dest string, srcs []string, targetDir bool) []written {
+	destKnown := s.placeKnown(dest)
+	intoDir := targetDir || len(srcs) > 1 || !destKnown || strings.HasSuffix(dest, "/") || strings.HasSuffix(dest, `\`) || isDir(baseDir, dest)
+	if !intoDir {
+		return []written{{path: dest, creates: true}}
+	}
+	var out []written
+	if !destKnown {
+		out = append(out, written{path: dest, creates: true}) // it may name the file itself
+	}
+	join := func(name string) string { return strings.TrimRight(dest, `/\`) + "/" + name }
+	for _, src := range srcs {
+		slashed := strings.ReplaceAll(src, `\`, `/`)
+		contents := strings.HasSuffix(slashed, "/.") || norm == "rsync" && strings.HasSuffix(slashed, "/")
+		if !contents {
+			out = append(out, written{path: join(path.Base(strings.TrimRight(slashed, "/"))), creates: true})
+			continue
+		}
+		names, ok := topNames(baseDir, strings.TrimSuffix(strings.TrimRight(slashed, "/"), "/."))
+		if !ok || !s.placeKnown(src) {
+			out = append(out, written{path: dest, creates: true, into: true})
+			continue
+		}
+		for _, n := range names {
+			out = append(out, written{path: join(n), creates: true})
+		}
+	}
+	return out
+}
+
+func isDir(baseDir, p string) bool {
+	if !isAbsAnyOS(p) && baseDir != "" {
+		p = filepath.Join(baseDir, p)
+	}
+	fi, err := os.Stat(p)
+	return err == nil && fi.IsDir()
+}
+
+// guardArgs checks what a command writes and reads, and records the first guard file it touches.
+func (s *scan) guardArgs(norm string, args []string, baseDir string) {
+	finding := func(verb, what, arg string) {
+		s.add(&ruleFinding{
+			RuleID:    ruleOverrideTamper,
+			Reason:    fmt.Sprintf("command %q %s %s %q", norm, verb, what, arg),
+			ActionKey: "override-tamper:" + norm,
+			Guidance:  guardGuidance,
+		})
+	}
+	for _, w := range s.writes(norm, args, baseDir) {
+		if what, ok := s.judgeWrite(baseDir, w); ok {
+			finding("writes", what, w.path)
+			return
+		}
+	}
+	for _, a := range args {
+		if what, ok := s.judgeRead(baseDir, a); ok {
+			finding("reads", what, a)
+			return
+		}
+	}
+}
+
+// readOnlyToolPrefixes start the names of file tools that only read, list or search (Read, Grep, read_file,
+// list_directory, view_file, find_by_name ...). Any other tool's paths are treated as written.
+var readOnlyToolPrefixes = []string{"read", "view", "list", "get", "search", "find", "grep", "glob", "stat", "ls", "notebookread", "codebase", "file_search", "describe", "show", "inspect"}
+
+// toolPosition is how a file tool uses its paths, judged by its name.
+func toolPosition(toolName string) guardPosition {
+	name := strings.ToLower(strings.TrimSpace(toolName))
+	if i := strings.LastIndex(name, "__"); i >= 0 {
+		name = name[i+2:]
+	}
+	for _, p := range readOnlyToolPrefixes {
+		if name != "" && strings.HasPrefix(name, p) {
+			return guardRead
+		}
+	}
+	return guardWrite
+}
+
+// redirPosition is how a redirection uses its word: "<" and "<&" read it, every other operator writes it.
+func redirPosition(op syntax.RedirOperator) guardPosition {
+	switch op {
+	case syntax.RdrIn, syntax.DplIn:
+		return guardRead
+	}
+	return guardWrite
+}

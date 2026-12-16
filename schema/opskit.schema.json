@@ -54,6 +54,7 @@
       "additionalProperties": false,
       "properties": {
         "protected_branches": {
+          "description": "Branches protected in addition to main and master, which stay protected.",
           "type": "array",
           "items": {
             "type": "string",
@@ -61,7 +62,8 @@
           }
         },
         "allow_direct_main": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "true lets the hook and git-gate allow direct pushes to a protected branch. It switches part of the policy floor off, so it takes effect only after a human approves it on each machine with `opskit git-gate trust --policy`."
         },
         "block_commit_on_protected": {
           "type": "boolean"
@@ -73,7 +75,8 @@
           "type": "boolean"
         },
         "git_gate": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "false switches off git-gate's commit, commit-message and protected-branch checks (a configured private word list is still checked). It takes effect only after a human approves it on each machine with `opskit git-gate trust --policy`."
         },
         "pre_commit_commands": {
           "type": "array",
@@ -105,6 +108,7 @@
           "type": "boolean"
         },
         "disabled_rules": {
+          "description": "Content rules for sync and policy rules for the hook to switch off. A disableable policy rule (not secret-file-access, override-tamper or the git-gate rules) is switched off only after a human approves it on each machine with `opskit git-gate trust --policy`; rtk-compaction and content-rule names need no approval.",
           "type": "array",
           "items": {
             "type": "string",

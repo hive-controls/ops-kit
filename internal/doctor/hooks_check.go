@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/hive-controls/ops-kit/internal/formats"
+	"github.com/hive-controls/ops-kit/internal/gitgate"
 	"github.com/hive-controls/ops-kit/internal/harness"
 	"github.com/hive-controls/ops-kit/internal/hookrt"
 	"github.com/hive-controls/ops-kit/internal/paths"
@@ -190,7 +191,11 @@ func NewHooksWiringCheck(adapters []harness.HarnessAdapter, target harness.Targe
 	return CheckFunc{
 		CheckID: inner.ID(),
 		Fn: func(ctx context.Context) CheckResult {
-			return annotatePolicyDisabledRules(inner.Run(ctx), target.RepoRoot)
+			r := annotatePolicyDisabledRules(inner.Run(ctx), target.RepoRoot)
+			if dataDir, err := resolveTargetPaths(target).DataDir(); err == nil {
+				r = annotatePolicyWeakenings(r, dataDir, target.RepoRoot)
+			}
+			return r
 		},
 	}
 }
@@ -640,6 +645,47 @@ func annotatePolicyDisabledRules(r CheckResult, repoRoot string) CheckResult {
 	if len(audit.Unrecognized) > 0 {
 		r.Details["policy_disabled_rules_unrecognized"] = audit.Unrecognized
 		notes = append(notes, fmt.Sprintf("policy.disabled_rules entries that are not policy rule IDs (content-rule names for sync, or typos): %s", strings.Join(audit.Unrecognized, ", ")))
+	}
+	r.Message = appendNote(r.Message, strings.Join(notes, "; "))
+	return r
+}
+
+// annotatePolicyWeakenings reports the settings of the repo's .opskit.yaml that switch part of the floor off
+// (policy.Weakenings): which a human approved on this machine and take effect, and which are ignored, with the
+// command a human runs at a terminal to approve them. The hook and git-gate apply exactly this split.
+func annotatePolicyWeakenings(r CheckResult, dataDir, repoRoot string) CheckResult {
+	if strings.TrimSpace(repoRoot) == "" {
+		return r
+	}
+	cfg, present, err := hookrt.LoadRepoOpskitConfig(repoRoot)
+	if err != nil || !present || cfg.Policy == nil {
+		return r
+	}
+	_, a := gitgate.ApplyPolicyApproval(dataDir, repoRoot, *cfg.Policy)
+	if len(a.Requested) == 0 {
+		return r
+	}
+	r = withDetails(r)
+	r.Details["policy_weakenings_requested"] = a.Requested
+	r.Details["policy_weakenings_approved"] = a.Approved
+	r.Details["policy_weakenings_unapproved"] = a.Unapproved
+	var notes []string
+	if len(a.Approved) > 0 {
+		notes = append(notes, fmt.Sprintf("approved on this machine and in effect, switching part of the policy floor off: %s", strings.Join(a.Approved, ", ")))
+	}
+	if len(a.Unapproved) > 0 {
+		why := "not approved on this machine"
+		if a.Err != nil {
+			r.Details["policy_weakenings_error"] = a.Err.Error()
+			why = fmt.Sprintf("not honoured because the approvals could not be read (%v; fix or remove that file first: approving again fails while it cannot be read)", a.Err)
+		}
+		notes = append(notes, fmt.Sprintf(".opskit.yaml asks for %s, %s, so the floor still applies them", strings.Join(a.Unapproved, ", "), why))
+		if r.Status == StatusPass {
+			r.Status = StatusWarn
+		}
+		if r.Hint == "" {
+			r.Hint = "read .opskit.yaml; to approve its settings, a human runs from an interactive terminal: " + policy.ApprovalInstruction(a.Root)
+		}
 	}
 	r.Message = appendNote(r.Message, strings.Join(notes, "; "))
 	return r

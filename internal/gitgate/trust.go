@@ -33,6 +33,8 @@ type trustedHooksLedger struct {
 	Version int                            `json:"version"`
 	Repos   map[string]string              `json:"repos,omitempty"`
 	Phases  map[string]trustedPhaseDigests `json:"phases,omitempty"`
+	// PolicyWeakenings holds, per repository, the weakening items (policy.Weakenings) a human approved.
+	PolicyWeakenings map[string][]string `json:"policy_weakenings,omitempty"`
 }
 
 // TrustLedgerPath returns the machine-local 0600 trust ledger path under dataDir.
@@ -213,53 +215,86 @@ func RecordTrustedHooksAll(dataDir, repoRoot string, preCommit, prePush []format
 	if err != nil {
 		return "", err
 	}
-	ledgerPath := TrustLedgerPath(dataDir)
-	if err := paths.RejectSymlinks(dataDir, ledgerPath); err != nil {
-		return "", fmt.Errorf("trust ledger %s: %w", ledgerPath, err)
-	}
-	snap, err := atomicfile.ReadSnapshot(ledgerPath)
-	if err != nil {
-		return "", fmt.Errorf("read %s: %w", ledgerPath, err)
-	}
-	ledger := trustedHooksLedger{
-		Version: 2,
-		Repos:   map[string]string{},
-		Phases:  map[string]trustedPhaseDigests{},
-	}
-	if snap.Exists && len(strings.TrimSpace(string(snap.Bytes))) > 0 {
-		if err := json.Unmarshal(snap.Bytes, &ledger); err != nil {
-			return "", fmt.Errorf("parse %s: %w", ledgerPath, err)
+	err = updateTrustLedger(dataDir, func(ledger *trustedHooksLedger) {
+		if len(preCommit) == 0 && len(prePush) == 0 {
+			delete(ledger.Repos, repoKey)
+			delete(ledger.Phases, repoKey)
+			return
 		}
-		if ledger.Repos == nil {
-			ledger.Repos = map[string]string{}
-		}
-		if ledger.Phases == nil {
-			ledger.Phases = map[string]trustedPhaseDigests{}
-		}
-	}
-	ledger.Version = 2
-	if len(preCommit) == 0 && len(prePush) == 0 {
-		delete(ledger.Repos, repoKey)
-		delete(ledger.Phases, repoKey)
-	} else {
 		ledger.Repos[repoKey] = digest
 		ledger.Phases[repoKey] = trustedPhaseDigests{
 			PreCommit: preCommitDigest,
 			PrePush:   prePushDigest,
 		}
-	}
-	out, err := json.MarshalIndent(ledger, "", "  ")
+	})
 	if err != nil {
 		return "", err
+	}
+	return digest, nil
+}
+
+// updateTrustLedger applies change to the trust ledger under dataDir and writes it back atomically (0600, compare
+// and swap, symlinks rejected). A ledger that cannot be parsed is an error, never silently replaced.
+func updateTrustLedger(dataDir string, change func(*trustedHooksLedger)) error {
+	if strings.TrimSpace(dataDir) == "" {
+		return fmt.Errorf("trust ledger data dir is required")
+	}
+	ledgerPath := TrustLedgerPath(dataDir)
+	if err := paths.RejectSymlinks(dataDir, ledgerPath); err != nil {
+		return fmt.Errorf("trust ledger %s: %w", ledgerPath, err)
+	}
+	snap, err := atomicfile.ReadSnapshot(ledgerPath)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", ledgerPath, err)
+	}
+	var ledger trustedHooksLedger
+	if snap.Exists && len(strings.TrimSpace(string(snap.Bytes))) > 0 {
+		if err := json.Unmarshal(snap.Bytes, &ledger); err != nil {
+			return fmt.Errorf("parse %s: %w", ledgerPath, err)
+		}
+	}
+	if ledger.Repos == nil {
+		ledger.Repos = map[string]string{}
+	}
+	if ledger.Phases == nil {
+		ledger.Phases = map[string]trustedPhaseDigests{}
+	}
+	if ledger.PolicyWeakenings == nil {
+		ledger.PolicyWeakenings = map[string][]string{}
+	}
+	ledger.Version = 2
+	change(&ledger)
+	out, err := json.MarshalIndent(ledger, "", "  ")
+	if err != nil {
+		return err
 	}
 	out = append(out, '\n')
 	if err := atomicfile.WriteAtomic(ledgerPath, out, 0o600, atomicfile.WriteOptions{
 		CheckCAS:       true,
 		ExpectedSHA256: snap.SHA256,
 	}); err != nil {
-		return "", fmt.Errorf("write %s: %w", ledgerPath, err)
+		return fmt.Errorf("write %s: %w", ledgerPath, err)
 	}
-	return digest, nil
+	return nil
+}
+
+// readTrustLedger reads the trust ledger under dataDir; exists is false when there is none.
+func readTrustLedger(dataDir string) (ledger trustedHooksLedger, exists bool, err error) {
+	ledgerPath := TrustLedgerPath(dataDir)
+	if err := paths.RejectSymlinks(dataDir, ledgerPath); err != nil {
+		return ledger, false, fmt.Errorf("trust ledger %s: %w", ledgerPath, err)
+	}
+	raw, err := os.ReadFile(ledgerPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return ledger, false, nil
+		}
+		return ledger, false, fmt.Errorf("read trust ledger: %w", err)
+	}
+	if err := json.Unmarshal(raw, &ledger); err != nil {
+		return ledger, false, fmt.Errorf("parse trust ledger %s: %w", ledgerPath, err)
+	}
+	return ledger, true, nil
 }
 
 // VerifyTrustedHookPhase checks trust independently for a single git hook phase
@@ -279,20 +314,9 @@ func VerifyTrustedHookPhase(dataDir, repoRoot, phase string, cmds, counterpartCm
 	if err != nil {
 		return false, digest, err
 	}
-	ledgerPath := TrustLedgerPath(dataDir)
-	if err := paths.RejectSymlinks(dataDir, ledgerPath); err != nil {
-		return false, digest, fmt.Errorf("trust ledger %s: %w", ledgerPath, err)
-	}
-	raw, err := os.ReadFile(ledgerPath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return false, digest, nil
-		}
-		return false, digest, fmt.Errorf("read trust ledger: %w", err)
-	}
-	var ledger trustedHooksLedger
-	if err := json.Unmarshal(raw, &ledger); err != nil {
-		return false, digest, fmt.Errorf("parse trust ledger: %w", err)
+	ledger, exists, err := readTrustLedger(dataDir)
+	if err != nil || !exists {
+		return false, digest, err
 	}
 
 	keysToTry := []string{primaryKey}

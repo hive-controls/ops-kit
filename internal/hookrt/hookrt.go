@@ -18,6 +18,7 @@ import (
 	"github.com/hive-controls/ops-kit/internal/contextbundle"
 	"github.com/hive-controls/ops-kit/internal/daemon"
 	"github.com/hive-controls/ops-kit/internal/formats"
+	"github.com/hive-controls/ops-kit/internal/gitgate"
 	"github.com/hive-controls/ops-kit/internal/paths"
 	"github.com/hive-controls/ops-kit/internal/policy"
 	"github.com/hive-controls/ops-kit/internal/redact"
@@ -138,7 +139,8 @@ func Run(opts Options, stdin io.Reader, stdout, stderr io.Writer) (code int) {
 		return 0
 	}
 
-	polCfg, rtkEnabled := loadEffectivePolicy(opts, res, cfgCache, repoRoot)
+	dataDir := resolveDataDir(opts, res)
+	polCfg, approval, rtkEnabled := loadEffectivePolicy(opts, res, cfgCache, dataDir, repoRoot)
 	overridesDir := strings.TrimSpace(opts.OverridesDir)
 	if overridesDir == "" {
 		home := resolveHome(opts.HomeDir, res)
@@ -161,6 +163,10 @@ func Run(opts Options, stdin io.Reader, stdout, stderr io.Writer) (code int) {
 		RTKRewrite:   rtkEnabled,
 		OverridesDir: overridesDir,
 		LookPath:     opts.LookPath,
+		DataDir:      dataDir,
+		Unapproved:   approval.Unapproved,
+		ApprovalRoot: approval.Root,
+		ApprovalErr:  approval.Err,
 	})
 
 	if denied, ok := decision.Denied(); ok {
@@ -588,13 +594,16 @@ func resolveHome(override string, res paths.Resolver) string {
 	return home
 }
 
-func loadEffectivePolicy(opts Options, res paths.Resolver, cache *hookConfigCache, repoRoot string) (formats.PolicyConfig, bool) {
+// loadEffectivePolicy returns the policy the floor applies: the repository's .opskit.yaml without every weakening
+// no human approved (gitgate.ApplyPolicyApproval), or opts.PolicyOverride as given.
+func loadEffectivePolicy(opts Options, res paths.Resolver, cache *hookConfigCache, dataDir, repoRoot string) (formats.PolicyConfig, gitgate.PolicyApproval, bool) {
 	var pol formats.PolicyConfig
+	var approval gitgate.PolicyApproval
 	if opts.PolicyOverride != nil {
 		pol = *opts.PolicyOverride
 	} else if repoRoot != "" {
 		if cfg, present, err := cache.getOpskit(repoRoot); err == nil && present && cfg.Policy != nil {
-			pol = *cfg.Policy
+			pol, approval = gitgate.ApplyPolicyApproval(dataDir, repoRoot, *cfg.Policy)
 		}
 	}
 
@@ -609,5 +618,5 @@ func loadEffectivePolicy(opts Options, res paths.Resolver, cache *hookConfigCach
 			rtk = *pol.RTKRewrite
 		}
 	}
-	return pol, rtk
+	return pol, approval, rtk
 }

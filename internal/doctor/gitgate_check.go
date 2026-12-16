@@ -13,6 +13,7 @@ import (
 	"github.com/hive-controls/ops-kit/internal/formats"
 	"github.com/hive-controls/ops-kit/internal/gitgate"
 	"github.com/hive-controls/ops-kit/internal/paths"
+	"github.com/hive-controls/ops-kit/internal/policy"
 )
 
 // NewGitGateHooksCheck inspects whether an enrolled repository has core.hooksPath=.githooks
@@ -27,7 +28,18 @@ func NewGitGateHooksCheck(repoRoot string, hasRepo bool) Check {
 func NewGitGateHooksCheckWithOptions(repoRoot string, hasRepo bool, dataDir string) Check {
 	return CheckFunc{
 		CheckID: "gitgate.hooks",
-		Fn: func(_ context.Context) CheckResult {
+		Fn: func(_ context.Context) (r CheckResult) {
+			// An unapproved git_gate: false leaves the gate on: the hooks below are checked as usual and the
+			// result says the repository asks for more than is approved.
+			gateOffNote := ""
+			defer func() {
+				if gateOffNote != "" {
+					r.Message = appendNote(r.Message, gateOffNote)
+					if r.Status == StatusPass {
+						r.Status = StatusWarn
+					}
+				}
+			}()
 			if !hasRepo || strings.TrimSpace(repoRoot) == "" {
 				return CheckResult{
 					ID:        "gitgate.hooks",
@@ -79,13 +91,17 @@ func NewGitGateHooksCheckWithOptions(repoRoot string, hasRepo bool, dataDir stri
 				}
 			}
 			if cfg.Policy != nil && cfg.Policy.GitGate != nil && !*cfg.Policy.GitGate {
-				return CheckResult{
-					ID:        "gitgate.hooks",
-					Name:      "Git-Gate Local Hooks",
-					Status:    StatusPass,
-					Mechanism: MechAbsent,
-					Message:   "git_gate disabled by repository policy",
+				pol, approval := gitgate.ApplyPolicyApproval(dataDir, repoRoot, *cfg.Policy)
+				if pol.GitGate != nil && !*pol.GitGate {
+					return CheckResult{
+						ID:        "gitgate.hooks",
+						Name:      "Git-Gate Local Hooks",
+						Status:    StatusPass,
+						Mechanism: MechAbsent,
+						Message:   "git_gate disabled by repository policy (approved on this machine)",
+					}
 				}
+				gateOffNote = policy.WeakeningNote([]string{policy.WeakenGitGateOff}, approval.Root, approval.Err)
 			}
 
 			out, err := exec.Command("git", "-C", repoRoot, "config", "--get", "core.hooksPath").Output()
