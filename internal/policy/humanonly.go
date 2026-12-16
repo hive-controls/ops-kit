@@ -5,14 +5,9 @@ import (
 	"strings"
 )
 
-// launcherCommands start the program named among their arguments without being shell wrappers the analyser strips:
-// Windows `start`, `winpty`, BSD `script <file> <command...>` and `runas`. A human-only opskit command behind one of
-// them is still found.
-var launcherCommands = map[string]bool{"start": true, "winpty": true, "script": true, "runas": true}
-
 // humanOnlySubcommand returns the opskit command that only a person may run (override, hook trust, git-gate
-// trust, fleet trust) that the simple command cmd args invokes, directly, through a launcher or through
-// `go run <path>/opskit`. A call that only asks for its help (`opskit override --help`) is not one. Text that merely
+// trust, fleet trust) that the simple command cmd args invokes, directly or through `go run <path>/opskit`
+// (wrappers and launchers are stripped before: innerCommand). A call that only asks for its help (`opskit override --help`) is not one. Text that merely
 // mentions such a command (echo, grep, a commit message) is not a call of it.
 func humanOnlySubcommand(cmd string, args []string) (string, bool) {
 	norm := normalizeCommandName(cmd)
@@ -28,12 +23,6 @@ func humanOnlySubcommand(cmd string, args []string) (string, bool) {
 				return humanOnlyArgs(args[i+1:])
 			}
 			return "", false
-		}
-	case launcherCommands[norm]:
-		for i, a := range args {
-			if normalizeCommandName(a) == "opskit" {
-				return humanOnlyArgs(args[i+1:])
-			}
 		}
 	}
 	return "", false

@@ -29,8 +29,8 @@ func TestHumanOnlyCommandsRefuseNullDeviceStdin(t *testing.T) {
 	root := t.TempDir()
 	overDir := filepath.Join(root, "overrides")
 	var stdout, stderr bytes.Buffer
-	code := runOverrideWithDeps([]string{"--rule", "destructive-fs", "--action", "rm:-rf:/", "--reason", "test", "--cwd", root}, isTTY, human, overDir, &stdout, &stderr)
-	if code != 1 || !strings.Contains(stderr.String(), "interactive terminal") {
+	code := runOverrideWithDeps([]string{"--rule", "destructive-fs", "--action", "rm:-rf:/", "--reason", "test", "--cwd", root}, humanGate{isTTY: isTTY, ancestry: human, answers: strings.NewReader("yes\n")}, overDir, &stdout, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "not a terminal") {
 		t.Fatalf("override with null-device stdin must be refused, code=%d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
 	}
 	if tokens, _ := filepath.Glob(filepath.Join(overDir, "override.*.json")); len(tokens) != 0 {
@@ -42,13 +42,13 @@ func TestHumanOnlyCommandsRefuseNullDeviceStdin(t *testing.T) {
 		t.Fatal(err)
 	}
 	stderr.Reset()
-	if code := runGitGateTrustWithDeps(repo, filepath.Join(root, "data"), isTTY, human, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "interactive terminal") {
+	if code := runGitGateTrustWithDeps(repo, filepath.Join(root, "data"), humanGate{isTTY: isTTY, ancestry: human, answers: strings.NewReader("yes\n")}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "not a terminal") {
 		t.Fatalf("git-gate trust with null-device stdin must be refused, code=%d stderr=%s", code, stderr.String())
 	}
 	stderr.Reset()
 	if code := runHookTrustWithDeps([]string{"--repo", repo}, paths.Resolver{GOOS: runtime.GOOS, HomeDir: func() (string, error) { return root, nil }, LookupEnv: func(k string) (string, bool) {
 		return map[string]string{"OPSKIT_CONFIG_DIR": filepath.Join(root, "cfg"), "OPSKIT_DATA_DIR": filepath.Join(root, "data")}[k], k == "OPSKIT_CONFIG_DIR" || k == "OPSKIT_DATA_DIR"
-	}}, filepath.Join(root, "data"), isTTY, human, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "interactive terminal") {
+	}}, filepath.Join(root, "data"), humanGate{isTTY: isTTY, ancestry: human, answers: strings.NewReader("yes\n")}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "not a terminal") {
 		t.Fatalf("hook trust with null-device stdin must be refused, code=%d stderr=%s", code, stderr.String())
 	}
 	stderr.Reset()
@@ -56,7 +56,7 @@ func TestHumanOnlyCommandsRefuseNullDeviceStdin(t *testing.T) {
 		v, ok := map[string]string{"OPSKIT_CONFIG_DIR": filepath.Join(root, "cfg"), "OPSKIT_DATA_DIR": filepath.Join(root, "data")}[k]
 		return v, ok
 	}}
-	if code := runFleetTrust(res, []string{"my-overlay"}, null, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "interactive terminal") {
+	if code := runFleetTrust(res, []string{"my-overlay"}, stdinGate(null), &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "not a terminal") {
 		t.Fatalf("fleet trust with null-device stdin must be refused, code=%d stderr=%s", code, stderr.String())
 	}
 }

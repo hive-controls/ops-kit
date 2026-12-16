@@ -42,11 +42,10 @@ func TestCLIHookAndOverrideCommands(t *testing.T) {
 	stdout.Reset()
 	stderr.Reset()
 	code = runOverrideWithDeps([]string{"--rule", "git-force-push", "--action", "git:push:force", "--reason", "test"},
-		func() bool { return false },
-		nil,
+		humanGate{isTTY: func() bool { return false }, ancestry: nil, answers: strings.NewReader("yes\n")},
 		overDir,
 		&stdout, &stderr)
-	if code == 0 || !strings.Contains(stderr.String(), "TTY") {
+	if code == 0 || !strings.Contains(stderr.String(), "not a terminal") {
 		t.Fatalf("expected non-TTY override denial, got code=%d stderr=%s", code, stderr.String())
 	}
 
@@ -54,13 +53,12 @@ func TestCLIHookAndOverrideCommands(t *testing.T) {
 	stdout.Reset()
 	stderr.Reset()
 	code = runOverrideWithDeps([]string{"--rule", "git-force-push", "--action", "git:push:force", "--reason", "test"},
-		func() bool { return true },
-		func() ([]proctree.Ancestor, error) {
+		humanGate{isTTY: func() bool { return true }, ancestry: func() ([]proctree.Ancestor, error) {
 			return []proctree.Ancestor{
 				{PID: os.Getpid(), PPID: 2, Name: "opskit"},
 				{PID: 2, PPID: 1, Name: "claude"},
 			}, nil
-		},
+		}, answers: strings.NewReader("yes\n")},
 		overDir,
 		&stdout, &stderr)
 	if code == 0 || !strings.Contains(stderr.String(), "claude") {
@@ -71,13 +69,12 @@ func TestCLIHookAndOverrideCommands(t *testing.T) {
 	stdout.Reset()
 	stderr.Reset()
 	code = runOverrideWithDeps([]string{"--rule", "git-force-push", "--action", "git:push:force", "--reason", "human rebase"},
-		func() bool { return true },
-		func() ([]proctree.Ancestor, error) {
+		humanGate{isTTY: func() bool { return true }, ancestry: func() ([]proctree.Ancestor, error) {
 			return []proctree.Ancestor{
 				{PID: os.Getpid(), PPID: 2, Name: "opskit"},
 				{PID: 2, PPID: 1, Name: "zsh"},
 			}, nil
-		},
+		}, answers: strings.NewReader("yes\n")},
 		overDir,
 		&stdout, &stderr)
 	if code != 0 || !strings.Contains(stdout.String(), "granted single-use override") {
@@ -133,7 +130,7 @@ func TestCLIHookTrustCommand(t *testing.T) {
 
 	// 1. CLI dispatch `opskit hook trust` with non-TTY stdin must fail closed.
 	code := runWithStdin([]string{"hook", "trust", "--repo", repoDir}, strings.NewReader(""), &stdout, &stderr)
-	if code == 0 || !strings.Contains(stderr.String(), "TTY") {
+	if code == 0 || !strings.Contains(stderr.String(), "not a terminal") {
 		t.Fatalf("expected non-TTY refusal via runWithStdin, got code=%d stderr=%s", code, stderr.String())
 	}
 
@@ -141,13 +138,12 @@ func TestCLIHookTrustCommand(t *testing.T) {
 	stdout.Reset()
 	stderr.Reset()
 	code = runHookTrustWithDeps([]string{"--repo", repoDir}, res, dataDir,
-		func() bool { return true },
-		func() ([]proctree.Ancestor, error) {
+		humanGate{isTTY: func() bool { return true }, ancestry: func() ([]proctree.Ancestor, error) {
 			return []proctree.Ancestor{
 				{PID: os.Getpid(), PPID: 2, Name: "opskit"},
 				{PID: 2, PPID: 1, Name: "claude"},
 			}, nil
-		},
+		}, answers: strings.NewReader("yes\n")},
 		&stdout, &stderr)
 	if code == 0 || !strings.Contains(stderr.String(), "claude") {
 		t.Fatalf("expected agent ancestor refusal, got code=%d stderr=%s", code, stderr.String())
@@ -163,8 +159,7 @@ func TestCLIHookTrustCommand(t *testing.T) {
 	stdout.Reset()
 	stderr.Reset()
 	code = runHookTrustWithDeps([]string{"--repo", repoDir}, res, dataDir,
-		func() bool { return true },
-		humanAncestry,
+		humanGate{isTTY: func() bool { return true }, ancestry: humanAncestry, answers: strings.NewReader("yes\n")},
 		&stdout, &stderr)
 	if code != 0 {
 		t.Fatalf("expected human TTY hook trust success, got code=%d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
@@ -186,8 +181,7 @@ func TestCLIHookTrustCommand(t *testing.T) {
 	stdout.Reset()
 	stderr.Reset()
 	code = runHookTrustWithDeps([]string{"--repo", repoDir, "--json"}, res, dataDir,
-		func() bool { return true },
-		humanAncestry,
+		humanGate{isTTY: func() bool { return true }, ancestry: humanAncestry, answers: strings.NewReader("yes\n")},
 		&stdout, &stderr)
 	if code != 0 {
 		t.Fatalf("expected --json hook trust success, got code=%d stderr=%s", code, stderr.String())
@@ -216,8 +210,7 @@ func TestCLIHookTrustCommand(t *testing.T) {
 	stdout.Reset()
 	stderr.Reset()
 	code = runHookTrustWithDeps([]string{"--repo", notDir}, res, dataDir,
-		func() bool { return true },
-		humanAncestry,
+		humanGate{isTTY: func() bool { return true }, ancestry: humanAncestry, answers: strings.NewReader("yes\n")},
 		&stdout, &stderr)
 	if code == 0 || !strings.Contains(stderr.String(), "not a directory") {
 		t.Fatalf("expected non-dir --repo rejection, code=%d stderr=%s", code, stderr.String())
@@ -228,8 +221,7 @@ func TestCLIHookTrustCommand(t *testing.T) {
 			stdout.Reset()
 			stderr.Reset()
 			code = runHookTrustWithDeps([]string{"--repo", symRepo}, res, dataDir,
-				func() bool { return true },
-				humanAncestry,
+				humanGate{isTTY: func() bool { return true }, ancestry: humanAncestry, answers: strings.NewReader("yes\n")},
 				&stdout, &stderr)
 			if code == 0 || (!strings.Contains(stderr.String(), "symlink") && !strings.Contains(stderr.String(), "escapes")) {
 				t.Fatalf("expected symlinked --repo rejection, code=%d stderr=%s", code, stderr.String())

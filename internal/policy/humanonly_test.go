@@ -40,6 +40,17 @@ func TestHumanOnlyCommandsDeniedInToolCalls(t *testing.T) {
 		`script -q /dev/null opskit override --rule x --action y --reason z`,
 		`script -qc "opskit hook trust" /dev/null`,
 		`go run ./cmd/opskit override --rule x --action y --reason z`,
+		`pwsh -Command opskit override --rule x --action y --reason z`,
+		`powershell.exe -c opskit hook trust`,
+		`pwsh -NoProfile -Command "opskit git-gate trust"`,
+		`Start-Process opskit -ArgumentList 'override --rule x --action y --reason z'`,
+		`Start-Process -FilePath opskit.exe -ArgumentList override,--rule,x,--action,y,--reason,z -WindowStyle Hidden`,
+		`saps -WindowStyle Hidden -FilePath C:/tools/opskit.exe -Args 'hook trust'`,
+		`wt -w 0 new-tab --title t opskit git-gate trust`,
+		`conhost.exe --headless opskit fleet trust o`,
+		`mintty -t x -e opskit override --rule x --action y --reason z`,
+		`runas /user:me "opskit override --rule x --action y --reason z"`,
+		`start /min /d C:/repo opskit hook trust`,
 		`echo ok && opskit override --rule x --action y --reason z`,
 	}
 	for _, cmd := range denied {
@@ -68,6 +79,41 @@ func TestHumanOnlyCommandsDeniedInToolCalls(t *testing.T) {
 	for _, cmd := range allowed {
 		if res := eval(cmd); res.Decision != policy.DecisionAllow {
 			t.Errorf("%s: must stay allowed, got %+v", cmd, res)
+		}
+	}
+}
+
+// cmd /c and PowerShell -Command run the rest of the line as a command: only its command word has to resolve, so
+// arguments that are variables stay allowed, while a command name that is a variable is not readable in advance.
+func TestCmdAndCommandRunTheRestAsACommand(t *testing.T) {
+	repo := t.TempDir()
+	eval := func(cmd string) policy.Result {
+		return policy.Evaluate(policy.Request{ToolName: "Bash", Command: cmd, Cwd: repo, RepoRoot: repo})
+	}
+	for _, cmd := range []string{
+		`cmd /c npm run build -- --out $OUT`,
+		`cmd /c dir $TEMP`,
+		`cmd /c go test ./... -run $T`,
+		`cmd.exe /d /c echo %PATH% $HOME`,
+		`pwsh -NoProfile -Command Get-ChildItem $env:TEMP`,
+		`cmd /c "dir /b"`,
+		`start "" notepad.exe $FILE`,
+		`Start-Process -FilePath code -ArgumentList $DIR`,
+	} {
+		if res := eval(cmd); res.Decision != policy.DecisionAllow {
+			t.Errorf("%s: must stay allowed, got %+v", cmd, res)
+		}
+	}
+	for _, cmd := range []string{
+		`cmd /c $CMD --flag`,
+		`cmd /c $CMD`,
+		`pwsh -Command $X a b`,
+		`start "" $PROG x`,
+		`cmd /c rm -rf /`,
+		`Start-Process -FilePath rm -ArgumentList '-rf /'`,
+	} {
+		if res := eval(cmd); res.Decision != policy.DecisionDeny {
+			t.Errorf("%s: must be denied, got %+v", cmd, res)
 		}
 	}
 }

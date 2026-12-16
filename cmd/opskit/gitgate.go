@@ -13,7 +13,6 @@ import (
 	"github.com/hive-controls/ops-kit/internal/gitgate"
 	"github.com/hive-controls/ops-kit/internal/harness"
 	"github.com/hive-controls/ops-kit/internal/paths"
-	"github.com/hive-controls/ops-kit/internal/proctree"
 )
 
 func runGitGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -105,7 +104,7 @@ func runGitGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 0
 
 	case "trust":
-		return runGitGateTrustWithDeps(repoRoot, dataDir, func() bool { return isStdinTTY(stdin) }, proctree.InspectAncestry, stdout, stderr)
+		return runGitGateTrustWithDeps(repoRoot, dataDir, stdinGate(stdin), stdout, stderr)
 
 	case "pre-commit":
 		stripKeys, err := loadEquipSecretNames(resolver)
@@ -165,24 +164,11 @@ func runGitGate(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 func runGitGateTrustWithDeps(
 	repoRoot, dataDir string,
-	isTTYFn func() bool,
-	inspectAncestry func() ([]proctree.Ancestor, error),
+	gate humanGate,
 	stdout, stderr io.Writer,
 ) int {
-	if isTTYFn == nil || !isTTYFn() {
-		fmt.Fprintln(stderr, "opskit git-gate trust: interactive terminal (TTY) required; autonomous non-interactive trust approval is denied")
+	if !gate.admit("git-gate trust", stderr) {
 		return 1
-	}
-	if inspectAncestry != nil {
-		chain, err := inspectAncestry()
-		if err != nil {
-			fmt.Fprintf(stderr, "opskit git-gate trust: process ancestry check failed: %v\n", err)
-			return 1
-		}
-		if isAgent, who := proctree.IsAgentAncestor(chain); isAgent {
-			fmt.Fprintf(stderr, "opskit git-gate trust: refused invocation under autonomous harness ancestor %q\n", who)
-			return 1
-		}
 	}
 
 	opskitPath := filepath.Join(repoRoot, ".opskit.yaml")
@@ -204,6 +190,16 @@ func runGitGateTrustWithDeps(
 	if cfg.Policy != nil {
 		preCommitCmds = cfg.Policy.PreCommitCommands
 		prePushCmds = cfg.Policy.PrePushCommands
+	}
+	grant := []string{fmt.Sprintf("trust for %d pre_commit_command(s) and %d pre_push_command(s) of %s; git-gate runs them at commit and push:", len(preCommitCmds), len(prePushCmds), repoRoot)}
+	for _, c := range preCommitCmds {
+		grant = append(grant, fmt.Sprintf("- pre_commit %s: %q", c.Name, c.Argv))
+	}
+	for _, c := range prePushCmds {
+		grant = append(grant, fmt.Sprintf("- pre_push %s: %q", c.Name, c.Argv))
+	}
+	if !gate.confirm("git-gate trust", grant, stderr) {
+		return 1
 	}
 	digest, err := gitgate.RecordTrustedHooksAll(dataDir, repoRoot, preCommitCmds, prePushCmds)
 	if err != nil {

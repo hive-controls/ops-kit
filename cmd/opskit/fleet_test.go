@@ -515,7 +515,7 @@ live:
 	// 9. fleet trust without TTY must fail closed.
 	out.Reset()
 	errBuf.Reset()
-	if code := runFleetWithStdin([]string{"trust", "acme-fleet"}, bytes.NewReader(nil), &out, &errBuf); code == 0 || !strings.Contains(strings.ToLower(errBuf.String()), "tty") {
+	if code := runFleetWithStdin([]string{"trust", "acme-fleet"}, bytes.NewReader(nil), &out, &errBuf); code == 0 || !strings.Contains(errBuf.String(), "not a terminal") {
 		t.Fatalf("expected non-TTY trust grant refusal (code=%d): %s", code, errBuf.String())
 	}
 

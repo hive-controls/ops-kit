@@ -283,14 +283,14 @@ func (s *ProfileService) SetOverlayTrust(name string, trusted bool, interactiveT
 	}
 	if trusted {
 		if !interactiveTTY {
-			return "", fmt.Errorf("set overlay trust %q: interactive terminal (TTY) required; autonomous non-interactive trust approval is denied", trimmed)
+			return "", fmt.Errorf("set overlay trust %q: standard input is not a terminal. %s", trimmed, proctree.HumanTerminalAdvice)
 		}
 		checkAgent := s.isAgentAncestor
 		if checkAgent == nil {
 			checkAgent = defaultIsAgentAncestor
 		}
 		if isAgent, who := checkAgent(); isAgent {
-			return "", fmt.Errorf("set overlay trust %q: refused invocation under autonomous harness ancestor %q", trimmed, who)
+			return "", fmt.Errorf("set overlay trust %q: refused: it runs under the agent program %q. %s", trimmed, who, proctree.HumanTerminalAdvice)
 		}
 	}
 
