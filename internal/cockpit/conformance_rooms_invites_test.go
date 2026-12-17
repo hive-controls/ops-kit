@@ -7,14 +7,18 @@ package cockpit_test
 // types; the routes of earlier versions go through the client as elsewhere.
 //
 // Every case needs rooms, rooms.owner and rooms.invites, and a server without
-// rooms.invites (a 1.6 server) skips them all as "needs rooms.invites".
+// rooms.invites (a 1.6 server) skips them all as "needs rooms.invites". A server
+// that advertises it needs the login secret: without it the daemon-start case
+// fails, because only a signed-in person may approve a start.
 //
 // What the family does not cover, and why: the 24-hour expiry of an open invite
-// and of a pending one with its request, and the 20 minutes after which a start
-// handed out with no result reads as failed (a run cannot move a server's
-// clock); that a code is not stored in clear text and carries 50 bits (not
-// observable); the wording of an error or of PostRoomResponse.Notes beyond what
-// it must name.
+// and of a pending one with its request, the 20 minutes after which a start
+// handed out with no result reads as failed, and a lead that is unreachable,
+// empty or silent when an ask is posted (a run cannot move a server's clock or
+// cheaply break a seat; a muted lead is covered); that a code is not stored in
+// clear text and carries 50 bits (not observable); the daemon's cap on starts
+// (the daemon's rule); the wording of an error or of PostRoomResponse.Notes
+// beyond what it must name.
 
 import (
 	"net/http"
@@ -170,8 +174,10 @@ func (s *suite) mustPost(t testT, room, seat, text string, forward int) cockpita
 
 // caseInviteAccept: the owner's invite, its code shown again unchanged and never
 // to the read tier, and accept: good, repeated, wrong, used, revoked, for another
-// machine, by a session that already holds a seat; and the handles an invite may
-// not name or holds.
+// machine, by a session that already holds a seat (made by accept or by take),
+// repeated after its seat was deleted; the handles an invite may not name or
+// holds; and closing the room revokes its invites, which show_invite and
+// revoke_invite still reach.
 func (s *suite) caseInviteAccept(t testT) {
 	room := s.newRoom(t)
 	inv := s.invite(t, room, s.spec())[0]
@@ -224,6 +230,16 @@ func (s *suite) caseInviteAccept(t testT) {
 	if wantStatus(t, r, http.StatusConflict, "a session that holds a seat accepting another invite"); !strings.Contains(string(r.Body), inv.Seat) {
 		t.Errorf("the refusal does not name the seat %s the session holds: %s", inv.Seat, clip(r.Body))
 	}
+	taken := s.uniq("sess")
+	ts, err := s.machineClient().TakeSeat(s.ctx(t), s.takeRequest(s.uniq("repo"), taken, cockpitapi.WakeKindPoll))
+	if err != nil {
+		t.Fatalf("TakeSeat: %v", err)
+	}
+	s.trackSeat(ts.Seat.Handle)
+	r, _ = s.accept(t, second.Code, taken)
+	if wantStatus(t, r, http.StatusConflict, "a session with a seat from seats/take accepting an invite"); !strings.Contains(string(r.Body), ts.Seat.Handle) {
+		t.Errorf("the refusal does not name the seat %s the session took: %s", ts.Seat.Handle, clip(r.Body))
+	}
 	s.owner(t, cockpitapi.RoomOwnerRevokeInvite, cockpitapi.RoomOwnerRequest{Invite: second.ID})
 	s.owner(t, cockpitapi.RoomOwnerRevokeInvite, cockpitapi.RoomOwnerRequest{Invite: second.ID})
 	r, _ = s.accept(t, second.Code, s.uniq("sess"))
@@ -250,6 +266,21 @@ func (s *suite) caseInviteAccept(t testT) {
 	refused(http.StatusBadRequest, "an owner's invite with no machine", func(sp *cockpitapi.InviteSpec) { sp.MachineID = "" })
 	refused(http.StatusBadRequest, "a provider without auto_start", func(sp *cockpitapi.InviteSpec) { sp.Provider = "conformance" })
 	refused(http.StatusBadRequest, "a repo that is a path", func(sp *cockpitapi.InviteSpec) { sp.Repo = "../elsewhere" })
+	twice := s.spec()
+	wantStatus(t, s.ownerRaw(t, s.admin, cockpitapi.RoomOwnerInvite, cockpitapi.RoomOwnerRequest{Room: room, Invites: []cockpitapi.InviteSpec{twice, twice}}, nil),
+		http.StatusBadRequest, "two invites with one handle")
+
+	s.owner(t, cockpitapi.RoomOwnerDeleteSeat, cockpitapi.RoomOwnerRequest{Seat: inv.Seat})
+	r, _ = s.accept(t, inv.Code, sess)
+	wantStatus(t, r, http.StatusNotFound, "the same session accepting again after its seat was deleted")
+
+	last := s.invite(t, room, s.spec())[0]
+	s.owner(t, cockpitapi.RoomOwnerClose, cockpitapi.RoomOwnerRequest{Room: room})
+	shown = s.owner(t, cockpitapi.RoomOwnerShowInvite, cockpitapi.RoomOwnerRequest{Room: room, Invite: last.ID})
+	if len(shown.Invites) != 1 || shown.Invites[0].Status != cockpitapi.InviteRevoked || shown.Invites[0].Code != "" {
+		t.Errorf("show_invite after the room closed answered %+v, want the invite revoked, with no code", shown.Invites)
+	}
+	s.owner(t, cockpitapi.RoomOwnerRevokeInvite, cockpitapi.RoomOwnerRequest{Room: room, Invite: last.ID})
 }
 
 func memberHandles(d cockpitapi.RoomDetailResponse) []string {
@@ -260,9 +291,12 @@ func memberHandles(d cockpitapi.RoomDetailResponse) []string {
 	return out
 }
 
-// caseInviteRequest: a create request with invites shows them and opens exactly
-// them on approval, the asker becomes the lead, a later invite request is the
-// lead's alone and needs one more approval, and a denied one frees its handle.
+// caseInviteRequest: a create request with invites shows them, never changes
+// (a repeat is a duplicate only with the same invites), holds their handles and
+// opens exactly them on approval; the asker becomes the lead; a later invite
+// request is the lead's alone, holds 1 or more invites and needs one more
+// approval, whose reply carries no code; a denied one frees its handle; a join
+// holds no invites; and deleting the asking seat revokes its invites.
 func (s *suite) caseInviteRequest(t testT) {
 	lead, member := s.newSeat(t, cockpitapi.WakeKindPoll), s.newSeat(t, cockpitapi.WakeKindPoll)
 	a, b := s.spec(), s.spec()
@@ -274,10 +308,31 @@ func (s *suite) caseInviteRequest(t testT) {
 	tooMany.Invites = []cockpitapi.InviteSpec{s.spec(), s.spec(), s.spec(), s.spec(), s.spec()}
 	_, err := c.RequestRoom(s.ctx(t), tooMany)
 	refusedWith(t, err, http.StatusBadRequest)
+	noRepo := create
+	noRepo.Name, noRepo.Invites = s.uniq("proposed"), []cockpitapi.InviteSpec{{Seat: s.uniq("inv"), AutoStart: true}}
+	_, err = c.RequestRoom(s.ctx(t), noRepo)
+	refusedWith(t, err, http.StatusBadRequest)
 	create.Invites = []cockpitapi.InviteSpec{a, b}
 	resp, err := c.RequestRoom(s.ctx(t), create)
 	if err != nil {
 		t.Fatalf("RequestRoom with invites: %v", err)
+	}
+	if dup, err := c.RequestRoom(s.ctx(t), create); err != nil || !dup.Duplicate || dup.Request.ID != resp.Request.ID {
+		t.Errorf("the same request again: %+v, %v; want a duplicate of %s", dup, err, resp.Request.ID)
+	}
+	changed := create
+	changed.Invites = []cockpitapi.InviteSpec{a}
+	_, err = c.RequestRoom(s.ctx(t), changed)
+	if ae := refusedWith(t, err, http.StatusConflict); !strings.Contains(ae.ErrMsg, resp.Request.ID) {
+		t.Errorf("the refusal of a repeat with other invites does not name the pending request %s: %q", resp.Request.ID, ae.ErrMsg)
+	}
+	take := s.takeRequest(s.uniq("repo"), s.uniq("sess"), cockpitapi.WakeKindPoll)
+	take.Handle = a.Seat
+	if got, err := c.TakeSeat(s.ctx(t), take); err == nil {
+		s.trackSeat(got.Seat.Handle)
+		t.Errorf("a seat took the handle %s that a pending invite holds", a.Seat)
+	} else {
+		refusedWith(t, err, http.StatusConflict)
 	}
 	if got := resp.Request.Invites; len(got) != 2 || got[0].Seat != a.Seat || got[0].MachineID != s.machineID {
 		t.Errorf("the request shows invites %+v, want %s and %s on the asking seat's machine", got, a.Seat, b.Seat)
@@ -307,13 +362,22 @@ func (s *suite) caseInviteRequest(t testT) {
 		t.Errorf("accepting an approved invite: %d %+v", r.Status, got.Seat)
 	}
 
-	later := func(seat string) (cockpitapi.RequestRoomResponse, error) {
+	later := func(seat string, n int) (cockpitapi.RequestRoomResponse, error) {
+		var specs []cockpitapi.InviteSpec
+		for range n {
+			specs = append(specs, cockpitapi.InviteSpec{Seat: s.uniq("inv")})
+		}
 		return c.RequestRoom(s.ctx(t), cockpitapi.RequestRoomPayload{RoomTarget: cockpitapi.RoomTarget{Room: room, Seat: seat},
-			Kind: cockpitapi.RequestKindInvite, Invites: []cockpitapi.InviteSpec{{Seat: s.uniq("inv")}}})
+			Kind: cockpitapi.RequestKindInvite, Invites: specs})
 	}
-	_, err = later(member)
+	_, err = later(member, 1)
 	refusedWith(t, err, http.StatusForbidden)
-	more, err := later(lead)
+	_, err = later(lead, 0)
+	refusedWith(t, err, http.StatusBadRequest)
+	_, err = c.RequestRoom(s.ctx(t), cockpitapi.RequestRoomPayload{RoomTarget: cockpitapi.RoomTarget{Room: room, Seat: s.newSeat(t, cockpitapi.WakeKindPoll)},
+		Kind: cockpitapi.RequestKindJoin, Invites: []cockpitapi.InviteSpec{{Seat: s.uniq("inv")}}})
+	refusedWith(t, err, http.StatusBadRequest)
+	more, err := later(lead, 1)
 	if err != nil {
 		t.Fatalf("the lead's invite request: %v", err)
 	}
@@ -321,13 +385,17 @@ func (s *suite) caseInviteRequest(t testT) {
 	if in := s.seatInvites(t, lead)[h]; in.Status != cockpitapi.InvitePending || in.Code != "" {
 		t.Errorf("a later invite before its approval is %+v, want pending with no code", in)
 	}
-	s.owner(t, cockpitapi.RoomOwnerConfirmRequest, cockpitapi.RoomOwnerRequest{Request: more.Request.ID})
-	if in := s.seatInvites(t, lead)[h]; in.Status != cockpitapi.InviteOpen || in.Code == "" {
-		t.Errorf("a later invite after its approval is %+v, want open with a code", in)
+	confirmed := s.ownerRaw(t, s.admin, cockpitapi.RoomOwnerConfirmRequest, cockpitapi.RoomOwnerRequest{Request: more.Request.ID}, nil)
+	wantStatus(t, confirmed, 0, "approving the lead's invite request")
+	opened := s.seatInvites(t, lead)[h]
+	if opened.Status != cockpitapi.InviteOpen || opened.Code == "" {
+		t.Errorf("a later invite after its approval is %+v, want open with a code", opened)
+	} else if strings.Contains(string(confirmed.Body), opened.Code) {
+		t.Errorf("the reply to confirm_request carries an invite's code")
 	}
-	codes = append(codes, s.seatInvites(t, lead)[h].Code)
+	codes = append(codes, opened.Code)
 
-	gone, err := later(lead)
+	gone, err := later(lead, 1)
 	if err != nil {
 		t.Fatalf("the lead's invite request: %v", err)
 	}
@@ -336,7 +404,7 @@ func (s *suite) caseInviteRequest(t testT) {
 	if in, ok := s.seatInvites(t, lead)[freed]; ok {
 		t.Errorf("the invite of a denied request is still the seat's: %+v", in)
 	}
-	take := s.takeRequest(s.uniq("repo"), s.uniq("sess"), cockpitapi.WakeKindPoll)
+	take = s.takeRequest(s.uniq("repo"), s.uniq("sess"), cockpitapi.WakeKindPoll)
 	take.Handle = freed
 	if resp, err := c.TakeSeat(s.ctx(t), take); err != nil {
 		t.Errorf("the handle of a denied invite is not free: %v", err)
@@ -345,11 +413,18 @@ func (s *suite) caseInviteRequest(t testT) {
 	}
 	s.noCode(t, cockpitapi.RouteRoomsRequests+"?"+cockpitapi.QueryStatus+"="+cockpitapi.RequestStatusAll+"&"+cockpitapi.QuerySeat+"="+url.QueryEscape(lead), "the requests list", codes...)
 	s.noCode(t, cockpitapi.RouteRooms+"/"+url.PathEscape(room), "the room's detail", codes...)
+
+	s.owner(t, cockpitapi.RoomOwnerDeleteSeat, cockpitapi.RoomOwnerRequest{Seat: lead})
+	if got := s.owner(t, cockpitapi.RoomOwnerShowInvite, cockpitapi.RoomOwnerRequest{Invite: opened.ID}).Invites; len(got) != 1 || got[0].Status != cockpitapi.InviteRevoked {
+		t.Errorf("after the seat that asked was deleted, its open invite is %+v, want revoked", got)
+	}
 }
 
 // caseLeadRouting: in a room with a lead a member's ask goes to the lead, which
-// answers it or forwards it; the owner's answer to a forward answers both asks
-// and reaches the asker; during a turn the owner caused, an ask reaches the owner.
+// answers it or forwards it, and the lead's own ask goes to the owner; the
+// owner's answer to a forward answers both asks and reaches the asker, and
+// dismissing a forwarded ask ends its forward; during a turn the owner caused,
+// an ask reaches the owner.
 func (s *suite) caseLeadRouting(t testT) {
 	lead, member := s.newSeat(t, cockpitapi.WakeKindPoll), s.newSeat(t, cockpitapi.WakeKindPoll)
 	room := s.newRoom(t, lead, member)
@@ -372,6 +447,10 @@ func (s *suite) caseLeadRouting(t testT) {
 	s.mustPost(t, room, lead, "@"+member+" keep it "+s.uniq("a"), 0)
 	if got := s.record(t, room, q1.Seq).Ask; got != cockpitapi.AskAnswered {
 		t.Errorf("an ask the lead answered by mentioning the asker is %q, want %q", got, cockpitapi.AskAnswered)
+	}
+	own := s.mustPost(t, room, lead, ask+"may I merge? "+s.uniq("q"), 0).Seq
+	if m := s.record(t, room, own); m.AskTo != "" || !s.ownerPrompt(t, room, own) {
+		t.Errorf("the lead's own ask is %+v, want it to reach the owner", m)
 	}
 
 	q2 := s.mustPost(t, room, member, ask+"and the schema? "+s.uniq("q"), 0).Seq
@@ -405,6 +484,12 @@ func (s *suite) caseLeadRouting(t testT) {
 	if _, err := s.machineClient().PassRoom(s.ctx(t), target(room, member)); err != nil {
 		t.Fatalf("PassRoom: %v", err)
 	}
+	q3 := s.mustPost(t, room, member, ask+"and the docs? "+s.uniq("q"), 0).Seq
+	fwd3 := s.mustPost(t, room, lead, "passing it on "+s.uniq("f"), q3).Seq
+	s.owner(t, cockpitapi.RoomOwnerDismiss, cockpitapi.RoomOwnerRequest{Room: room, Seq: q3})
+	if got := s.record(t, room, fwd3).Ask; got != cockpitapi.AskDismissed {
+		t.Errorf("after the owner dismissed a forwarded ask its forward is %q, want %q", got, cockpitapi.AskDismissed)
+	}
 	s.say(t, room, "@"+member+" one question for you "+s.uniq("o"))
 	direct := s.mustPost(t, room, member, ask+"is it urgent? "+s.uniq("q"), 0).Seq
 	if m := s.record(t, room, direct); m.AskTo != "" || !s.ownerPrompt(t, room, direct) {
@@ -413,10 +498,11 @@ func (s *suite) caseLeadRouting(t testT) {
 }
 
 // caseSetLead: set_lead takes a member only, the owner takes the lead with no
-// seat, and a lead that the owner replaces, removes or deletes, or that leaves,
-// is no longer the lead; its open asks come to the owner.
+// seat, and a lead that the owner replaces, mutes, removes or deletes, that
+// leaves, or whose turn ends without a post hands its open asks to the owner;
+// an ask posted while the lead is muted goes to the owner at once, with a note.
 func (s *suite) caseSetLead(t testT) {
-	lead, member, outsider := s.newSeat(t, cockpitapi.WakeKindPoll), s.newSeat(t, cockpitapi.WakeKindPoll), s.newSeat(t, cockpitapi.WakeKindPoll)
+	lead, member, third := s.newSeat(t, cockpitapi.WakeKindPoll), s.newSeat(t, cockpitapi.WakeKindPoll), s.newSeat(t, cockpitapi.WakeKindPoll)
 	room := s.newRoom(t, lead, member)
 	set := func(seat string) {
 		s.owner(t, cockpitapi.RoomOwnerSetLead, cockpitapi.RoomOwnerRequest{Room: room, Seat: seat})
@@ -427,48 +513,86 @@ func (s *suite) caseSetLead(t testT) {
 			t.Errorf("after %s the lead is %q, want %q", after, got, want)
 		}
 	}
-	wantStatus(t, s.ownerRaw(t, s.admin, cockpitapi.RoomOwnerSetLead, cockpitapi.RoomOwnerRequest{Room: room, Seat: outsider}, nil), http.StatusConflict, "set_lead of a seat that is not a member")
+	wantStatus(t, s.ownerRaw(t, s.admin, cockpitapi.RoomOwnerSetLead, cockpitapi.RoomOwnerRequest{Room: room, Seat: third}, nil), http.StatusConflict, "set_lead of a seat that is not a member")
 	wantStatus(t, s.ownerRaw(t, s.admin, cockpitapi.RoomOwnerSetLead, cockpitapi.RoomOwnerRequest{Room: room, Seat: s.uniq("no-such-seat")}, nil), http.StatusNotFound, "set_lead of a seat that does not exist")
 	set(lead)
 	set(lead)
 	leadIs(lead, "set_lead")
+	ask := func(to string) int {
+		t.Helper()
+		seq := s.mustPost(t, room, member, "@"+cockpitapi.OwnerMention+" "+s.uniq("q"), 0).Seq
+		if got := s.record(t, room, seq).AskTo; got != to {
+			t.Fatalf("a member's ask went to %q, want the lead %s", got, to)
+		}
+		return seq
+	}
 	handedBack := func(after string, seq int) {
 		t.Helper()
 		if m := s.record(t, room, seq); m.AskTo != "" || !s.ownerPrompt(t, room, seq) {
 			t.Errorf("after %s the open ask to the old lead is %+v, want an ask to the owner", after, m)
 		}
 	}
-	q := s.mustPost(t, room, member, "@"+cockpitapi.OwnerMention+" first "+s.uniq("q"), 0).Seq
-	if got := s.record(t, room, q).AskTo; got != lead {
-		t.Fatalf("a member's ask went to %q, want the lead %s", got, lead)
-	}
+	q := ask(lead)
 	set("")
 	leadIs("", "the owner took the lead")
 	handedBack("the owner took the lead", q)
 
 	set(lead)
-	q = s.mustPost(t, room, member, "@"+cockpitapi.OwnerMention+" second "+s.uniq("q"), 0).Seq
+	q = ask(lead)
+	s.owner(t, cockpitapi.RoomOwnerAddMember, cockpitapi.RoomOwnerRequest{Room: room, Seat: third})
+	set(third)
+	handedBack("the owner moved the lead", q)
+
+	q = ask(third)
+	mute := func(on bool) {
+		s.owner(t, cockpitapi.RoomOwnerMute, cockpitapi.RoomOwnerRequest{Room: room, Seat: third, On: &on})
+	}
+	mute(true)
+	handedBack("the lead was muted", q)
+	muted := s.mustPost(t, room, member, "@"+cockpitapi.OwnerMention+" "+s.uniq("q"), 0)
+	if m := s.record(t, room, muted.Seq); m.AskTo != "" || !s.ownerPrompt(t, room, muted.Seq) || len(muted.Notes) == 0 {
+		t.Errorf("an ask while the lead is muted is %+v with notes %q, want it at the owner, with a note", m, muted.Notes)
+	}
+	mute(false)
+
+	q = ask(third)
+	if _, err := s.machineClient().PassRoom(s.ctx(t), target(room, third)); err != nil {
+		t.Fatalf("PassRoom: %v", err)
+	}
+	handedBack("the lead's turn ended without a post", q)
+
+	q = ask(third)
+	if _, err := s.machineClient().LeaveRoom(s.ctx(t), target(room, third)); err != nil {
+		t.Fatalf("LeaveRoom: %v", err)
+	}
+	leadIs("", "the lead left")
+	handedBack("the lead left", q)
+
+	set(lead)
+	q = ask(lead)
 	s.owner(t, cockpitapi.RoomOwnerRemoveMember, cockpitapi.RoomOwnerRequest{Room: room, Seat: lead})
 	leadIs("", "the lead was removed")
 	handedBack("the lead was removed", q)
 
-	set(member)
-	if _, err := s.machineClient().LeaveRoom(s.ctx(t), target(room, member)); err != nil {
-		t.Fatalf("LeaveRoom: %v", err)
-	}
-	leadIs("", "the lead left")
 	s.owner(t, cockpitapi.RoomOwnerAddMember, cockpitapi.RoomOwnerRequest{Room: room, Seat: lead})
 	set(lead)
+	q = ask(lead)
 	s.owner(t, cockpitapi.RoomOwnerDeleteSeat, cockpitapi.RoomOwnerRequest{Seat: lead})
 	leadIs("", "the lead was deleted")
+	handedBack("the lead was deleted", q)
 }
 
 // caseDaemonStart: an invite with auto_start is refused for a machine that does
-// not allow starts or does not list the repo, saying which; its approval counts
-// only from a signed-in person; the start is handed out once, only to a claim
-// that allows starts; the result is recorded, and a failed start leaves the
-// code usable.
+// not allow starts or does not list the repo, saying which, as the latest claim
+// says; only a signed-in person approves it, never the admin tier or a seat;
+// the seat sees no code while the daemon may start it; the start is handed out
+// once, only to a claim that allows starts; the result is recorded, a failed
+// start leaves the code usable, a restart fails a start in progress, and a
+// result that arrives after that is still recorded.
 func (s *suite) caseDaemonStart(t testT) {
+	if s.login == "" {
+		t.Fatalf("the server advertises %s, so %s is required: only a signed-in person approves a daemon start", cockpitapi.CapabilityRoomsInvites, confLoginSecret)
+	}
 	lead := s.newSeat(t, cockpitapi.WakeKindPoll)
 	repo, epoch := s.uniq("repo"), time.Now().UTC().Format(time.RFC3339)
 	claim := func(starts bool, repos ...string) cockpitapi.RelayClaimResponse {
@@ -480,9 +604,11 @@ func (s *suite) caseDaemonStart(t testT) {
 		return out
 	}
 	sp := cockpitapi.InviteSpec{Seat: s.uniq("inv"), AutoStart: true, Repo: repo, Provider: "conformance", Model: "conformance-model"}
+	sp2 := sp
+	sp2.Seat = s.uniq("inv")
 	ask := func() (cockpitapi.RequestRoomResponse, error) {
 		return s.machineClient().RequestRoom(s.ctx(t), cockpitapi.RequestRoomPayload{RoomTarget: cockpitapi.RoomTarget{Seat: lead},
-			Kind: cockpitapi.RequestKindCreate, Name: s.uniq("proposed"), Purpose: "conformance", Invites: []cockpitapi.InviteSpec{sp}})
+			Kind: cockpitapi.RequestKindCreate, Name: s.uniq("proposed"), Purpose: "conformance", Invites: []cockpitapi.InviteSpec{sp, sp2}})
 	}
 	claim(false, repo)
 	_, err := ask()
@@ -502,58 +628,76 @@ func (s *suite) caseDaemonStart(t testT) {
 	r := s.ownerRaw(t, s.admin, cockpitapi.RoomOwnerConfirmRequest, cockpitapi.RoomOwnerRequest{Request: resp.Request.ID}, nil)
 	wantStatus(t, r, http.StatusForbidden, "the admin tier approving a daemon start")
 	s.errorBody(t, r, s.admin)
+	wantStatus(t, s.machinePost(t, cockpitapi.RouteRoomsRequestConfirm, cockpitapi.ConfirmRoomRequest{Request: resp.Request.ID, Seat: lead}, nil),
+		http.StatusForbidden, "a seat approving a request")
 	direct := s.spec()
 	direct.AutoStart, direct.Repo = true, repo
 	r = s.ownerRaw(t, s.admin, cockpitapi.RoomOwnerInvite, cockpitapi.RoomOwnerRequest{Room: s.newRoom(t), Invites: []cockpitapi.InviteSpec{direct}}, nil)
 	wantStatus(t, r, http.StatusForbidden, "the admin tier making an invite with auto_start")
 
-	_, withOrigin := s.signedIn(t) // without a login secret the rest is skipped
+	_, withOrigin := s.signedIn(t)
 	r = s.ownerRaw(t, "", cockpitapi.RoomOwnerConfirmRequest, cockpitapi.RoomOwnerRequest{Request: resp.Request.ID}, withOrigin)
 	var confirmed cockpitapi.RoomOwnerResponse
 	if wantStatus(t, r, 0, "a signed-in person approving a daemon start"); ok2xx(r) {
 		mustUnmarshal(t, r.Body, &confirmed)
 		s.trackRoom(confirmed.Room)
 	}
-	inv := s.seatInvites(t, lead)[sp.Seat]
-	if inv.Status != cockpitapi.InviteOpen || inv.Start != cockpitapi.StartWaiting || inv.Code == "" {
-		t.Fatalf("the approved invite is %+v, want open, start waiting, with a code", inv)
+	mine := s.seatInvites(t, lead)
+	inv, inv2 := mine[sp.Seat], mine[sp2.Seat]
+	if inv.Status != cockpitapi.InviteOpen || inv.Start != cockpitapi.StartWaiting || inv.Code != "" {
+		t.Fatalf("the approved invite is %+v, want open, start waiting, and no code for the seat while the daemon may start it", inv)
 	}
+	shown := s.owner(t, cockpitapi.RoomOwnerShowInvite, cockpitapi.RoomOwnerRequest{Invite: inv.ID}).Invites
+	if len(shown) != 1 || shown[0].Code == "" {
+		t.Fatalf("show_invite of a waiting start answered %+v, want its code", shown)
+	}
+	code := shown[0].Code
 	if out := claim(false, repo); len(out.Starts) != 0 {
 		t.Errorf("a claim that does not allow starts was handed %+v", out.Starts)
 	}
-	var st *cockpitapi.RelayStart
+	starts := map[string]cockpitapi.RelayStart{}
 	for _, x := range claim(true, repo).Starts {
-		if x.Invite == inv.ID {
-			st = &x
-		}
+		starts[x.Invite] = x
 	}
-	if st == nil {
-		t.Fatalf("a claim that allows starts in %s was not handed the start of %s", repo, inv.ID)
+	st, ok := starts[inv.ID]
+	if _, ok2 := starts[inv2.ID]; !ok || !ok2 {
+		t.Fatalf("a claim that allows starts in %s was not handed the starts of %s and %s: %+v", repo, inv.ID, inv2.ID, starts)
 	}
-	if st.Code != inv.Code || st.Repo != repo || st.Seat != sp.Seat || st.Room != confirmed.Room || st.Provider != sp.Provider || st.Model != sp.Model {
-		t.Errorf("the start is %+v, want the invite's code, room, seat, repo, provider and model", *st)
+	if st.Code != code || st.Repo != repo || st.Seat != sp.Seat || st.Room != confirmed.Room || st.Provider != sp.Provider || st.Model != sp.Model {
+		t.Errorf("the start is %+v, want the invite's code, room, seat, repo, provider and model", st)
 	}
 	for _, x := range claim(true, repo).Starts {
-		if x.Invite == inv.ID {
-			t.Errorf("start %s was handed out twice", inv.ID)
+		if x.Invite == inv.ID || x.Invite == inv2.ID {
+			t.Errorf("start %s was handed out twice", x.Invite)
 		}
 	}
 	if got := s.seatInvites(t, lead)[sp.Seat].Start; got != cockpitapi.StartStarting {
 		t.Errorf("a start handed out is %q, want %q", got, cockpitapi.StartStarting)
 	}
 	result := func(id, machine string, ok bool) rawResp {
-		return s.machinePost(t, cockpitapi.RouteRoomsRelayStarted, cockpitapi.RelayStartResult{Invite: id, MachineID: machine, OK: ok, Reason: "no working folder for the repo"}, nil)
+		return s.machinePost(t, cockpitapi.RouteRoomsRelayStarted, cockpitapi.RelayStartResult{Invite: id, MachineID: machine, OK: ok,
+			Reason: "no working folder for the repo", ThreadID: "conformance-thread"}, nil)
 	}
 	wantStatus(t, result(inv.ID, s.uniq("other-machine"), false), http.StatusForbidden, "a start result naming another machine")
 	wantStatus(t, result(s.uniq("no-such-invite"), s.machineID, false), http.StatusNotFound, "a start result for an unknown invite")
 	wantStatus(t, result(inv.ID, s.machineID, false), 0, "a failed start result")
 	wantStatus(t, result(inv.ID, s.machineID, true), 0, "a repeated start result")
-	if got := s.seatInvites(t, lead)[sp.Seat]; got.Start != cockpitapi.StartFailed || got.Reason == "" || got.Status != cockpitapi.InviteOpen {
-		t.Errorf("after a failed start the invite is %+v, want start failed with a reason, still open", got)
+	if got := s.seatInvites(t, lead)[sp.Seat]; got.Start != cockpitapi.StartFailed || got.Reason == "" || got.Status != cockpitapi.InviteOpen || got.Code != code {
+		t.Errorf("after a failed start the invite is %+v, want start failed with a reason, still open, its code shown to the seat", got)
 	}
-	r, acc := s.accept(t, inv.Code, s.uniq("sess"))
+	r, acc := s.accept(t, code, s.uniq("sess"))
 	if wantStatus(t, r, 0, "accept after a failed start"); acc.Seat.Handle != sp.Seat {
 		t.Errorf("accept after a failed start answered seat %q, want %q", acc.Seat.Handle, sp.Seat)
+	}
+
+	epoch = time.Now().UTC().Add(2 * time.Second).Format(time.RFC3339) // the daemon restarted
+	claim(true, repo)
+	if got := s.seatInvites(t, lead)[sp2.Seat]; got.Start != cockpitapi.StartFailed || got.Reason == "" {
+		t.Errorf("after its daemon restarted, a start in progress is %+v, want failed with a reason", got)
+	}
+	wantStatus(t, result(inv2.ID, s.machineID, true), 0, "a start result after a restart")
+	if got := s.seatInvites(t, lead)[sp2.Seat]; got.Start != cockpitapi.StartStarted || got.ThreadID != "conformance-thread" {
+		t.Errorf("a result that arrived after the start failed left the invite %+v, want it recorded as started", got)
 	}
 }
 

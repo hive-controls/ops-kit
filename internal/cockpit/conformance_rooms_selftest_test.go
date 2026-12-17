@@ -204,6 +204,27 @@ var brokenRules = []struct{ rule, caseName string }{
 	{"start-handed-twice", "a-daemon-start-is-checked-approved-by-a-person-handed-out-once-and-reported"},
 	{"start-result-ignored", "a-daemon-start-is-checked-approved-by-a-person-handed-out-once-and-reported"},
 	{"budget-cap-10", "the-turn-budget-goes-up-to-the-new-maximum"},
+	{"dup-invite-handle-ok", "an-invite-is-accepted-once-by-one-session-on-its-machine"},
+	{"accept-repeat-after-delete", "an-invite-is-accepted-once-by-one-session-on-its-machine"},
+	{"close-keeps-invites", "an-invite-is-accepted-once-by-one-session-on-its-machine"},
+	{"closed-room-invite-409", "an-invite-is-accepted-once-by-one-session-on-its-machine"},
+	{"join-with-invites-ok", "one-approval-opens-exactly-the-invites-it-lists"},
+	{"invite-request-empty-ok", "one-approval-opens-exactly-the-invites-it-lists"},
+	{"auto-start-no-repo-ok", "one-approval-opens-exactly-the-invites-it-lists"},
+	{"request-dup-new", "one-approval-opens-exactly-the-invites-it-lists"},
+	{"request-dup-changes", "one-approval-opens-exactly-the-invites-it-lists"},
+	{"confirm-reply-has-code", "one-approval-opens-exactly-the-invites-it-lists"},
+	{"delete-seat-keeps-invites", "one-approval-opens-exactly-the-invites-it-lists"},
+	{"lead-own-ask-to-lead", "a-members-ask-goes-to-the-lead-who-answers-or-forwards"},
+	{"forward-outlives-ask", "a-members-ask-goes-to-the-lead-who-answers-or-forwards"},
+	{"ask-waits-on-muted-lead", "the-owner-sets-and-takes-the-lead-and-a-lead-that-goes-hands-back-its-asks"},
+	{"mute-keeps-asks", "the-owner-sets-and-takes-the-lead-and-a-lead-that-goes-hands-back-its-asks"},
+	{"silent-lead-keeps-asks", "the-owner-sets-and-takes-the-lead-and-a-lead-that-goes-hands-back-its-asks"},
+	{"seat-confirms", "a-daemon-start-is-checked-approved-by-a-person-handed-out-once-and-reported"},
+	{"waiting-start-code-to-seat", "a-daemon-start-is-checked-approved-by-a-person-handed-out-once-and-reported"},
+	{"claim-change-not-stored", "a-daemon-start-is-checked-approved-by-a-person-handed-out-once-and-reported"},
+	{"restart-keeps-starts", "a-daemon-start-is-checked-approved-by-a-person-handed-out-once-and-reported"},
+	{"late-start-result-dropped", "a-daemon-start-is-checked-approved-by-a-person-handed-out-once-and-reported"},
 }
 
 func TestConformanceRoomsCasesFailWhenTheirRuleIsBroken(t *testing.T) {
@@ -227,6 +248,22 @@ func TestConformanceRoomsCasesFailWhenTheirRuleIsBroken(t *testing.T) {
 			t.Logf("fails as it should: %s", clipStr(strings.Join(rt.errs, " | ")))
 		})
 	}
+}
+
+// A server that advertises rooms.invites is run with its login secret: without
+// one the daemon-start case fails rather than skips.
+func TestConformanceInvitesFailWithoutALoginSecret(t *testing.T) {
+	s := fakeSuite(t, newRoomsFake(), allRoomsCaps...)
+	s.login = ""
+	for _, c := range allRoomCases(s) {
+		if c.name == "a-daemon-start-is-checked-approved-by-a-person-handed-out-once-and-reported" {
+			if rt := runRecorded(s, c); !rt.failed() || rt.skipped {
+				t.Fatalf("without a login secret the daemon-start case: failed=%v skipped=%v, want a failure", rt.failed(), rt.skipped)
+			}
+			return
+		}
+	}
+	t.Fatal("no daemon-start case")
 }
 
 // The tier probes of the rooms routes are what refuses the read tier and no

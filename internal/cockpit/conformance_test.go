@@ -153,8 +153,9 @@ package cockpit_test
 //	POST   RouteRoomsAccept        (raw: no client method)    rooms-invites/*
 //	POST   RouteRoomsSeatInvites   (raw: no client method)    rooms-invites/*
 //	POST   RouteRoomsRelayStarted  (raw: no client method)    rooms-invites/a-daemon-start-*
+//	POST   RouteRoomsRequestConfirm (raw: always 403 in 1.7)  rooms-invites/a-daemon-start-*
 //	rooms routes not exercised: RouteRoomsListed, RouteRoomsJoin, RouteRoomsLeave, RouteRoomsPass, RouteRoomsPin,
-//	                               RouteRoomsRequestConfirm, RouteRoomsReact
+//	                               RouteRoomsReact
 //	                               (see conformance_rooms_test.go for what the rooms families leave out)
 //	RouteEvents                    the client never calls it; not part of the contract
 //
