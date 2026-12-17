@@ -33,17 +33,17 @@ The floor is **not a sandbox**. It does not stop a determined human, and it does
 
 1. **Other programs and scripts.** A script written to a file in one step and run in the next, and code passed to another language's interpreter, are not analysed beyond a name scan.
 2. **Tools that run repository-defined code**, such as `make`, `npm run`, `go test`, `go generate` and git hooks.
-3. **Calls that never reach the hook.** Tools the harness does not send to the hook (for example Claude Code's PowerShell tool today), harnesses without hook support (the README marks several as diagnostic or experimental), and hooks you or a profile have turned off.
+3. **Calls that never reach the hook.** Tools the harness does not send to the hook (`opskit doctor` lists, per harness, which tools reach it), harnesses without hook support (the README marks several as diagnostic or experimental), and hooks you or a profile have turned off.
 4. **Failure of the hook itself.** What happens when a hook times out or crashes depends on the harness, and in some of them the tool call proceeds. `opskit doctor` reports hook state; do not read a green check as a guarantee.
 5. **Anything outside an agent tool call**, and anything that already runs with your own operating-system rights, including your shell start-up files.
-6. **Shell constructs not analysed yet.** The current analyser allows some shell text it cannot parse or does not recognise, unless a keyword check fires. ADR-0009 replaces this with a walk that asks or denies on anything it does not understand; that work is being delivered in steps and is not complete. Until it is, a plainly written harmful command is the case the floor is built for, and a cleverly written one may pass.
+6. **Shell constructs not analysed yet.** The current analyser allows some shell text it cannot parse or does not recognise, unless a keyword check fires. ADR-0009 replaces this with a walk that asks or denies on anything it does not understand; that work is being delivered in steps and is not complete. Until it is, a plainly written harmful command is the case the floor is built for, and a cleverly written one may pass. PowerShell is read by opskit's own reader: what it does not read is only checked for protected names. [Details](#details-powershell-limit-6).
 7. **A repository can ask to switch most rules off, and an agent can write that request.** The repository's own `.opskit.yaml` can switch off most destructive-command rules, allow direct pushes to a protected branch and turn git-gate off. Each takes effect only after a person approves exactly that setting at a terminal; until then it is ignored. A person who approves without reading the file approves whatever an agent wrote into it. [Details](#details-repository-settings-limit-7).
-8. **Secret reads through the shell are caught for a fixed list of commands.** `cat .env` is denied, but `sort .env` or `cut -d= -f1 .env` is allowed, because those commands are not on the list. A secret kept under an ordinary name is not seen. [Details](#details-secret-reads-limit-8).
+8. **Secret reads through the shell are caught for a fixed list of commands.** `cat .env` and `Get-Content .env` are denied, but `sort .env` or `cut -d= -f1 .env` is allowed, because those commands are not on the list. A secret kept under an ordinary name is not seen. [Details](#details-secret-reads-limit-8).
 9. **The guard's files are protected for a fixed list of writer commands.** A command that is not on the list, and any program that writes files itself, can still change the override tokens, the trust ledgers and the daemon token. [Details](#details-the-guards-files-limit-9).
 
 If you find a command that gets past the floor, please report it privately as above.
 
-## Details of limits 7, 8 and 9 and of the human-approval checks
+## Details of limits 6 to 9 and of the human-approval checks
 
 Each part below says what is protected, how the check decides, and what is not covered.
 ### Details: commands only a person can run
@@ -52,7 +52,7 @@ Each part below says what is protected, how the check decides, and what is not c
 
 **How it decides.** An agent tool call (rule `override-tamper`, permanent):
 
-- may not run these commands directly or through `env`, `sudo`, `sh -c`, `cmd /c`, PowerShell `-Command`, `go run`, or a launcher: `start`, `Start-Process`, `runas`, `wt`, `conhost`, `winpty`, `mintty` or `script`;
+- may not run these commands directly or through `env`, `sudo`, `sh -c`, `cmd /c`, PowerShell `-Command` or `-EncodedCommand`, `Invoke-Expression`, `go run`, or a launcher: `start`, `Start-Process`, `runas`, `wt`, `conhost`, `winpty`, `mintty` or `script`;
 - is allowed to ask for their `--help`, and to contain text that only mentions them (`echo`, `grep`, a commit message).
 
 The commands themselves run only for a person. All three checks must pass:
@@ -94,7 +94,7 @@ Settings that need no approval:
 - `rtk-compaction` in `disabled_rules`. It is a command rewrite, not a block.
 - `denylist_ignore` and `allow_ai_attribution`. They relax git-gate's checks for personal data and AI trailers, never its credential checks.
 
-Rules a repository cannot switch off: `secret-file-access` and `override-tamper` not at all, and `git-gate-pre-commit` and `git-gate-pre-push` only by a human override.
+Rules a repository cannot switch off: `secret-file-access`, `override-tamper` and `analysis-budget` not at all, and `git-gate-pre-commit` and `git-gate-pre-push` only by a human override.
 
 **Keeping an agent from redirecting the ledger.** git-gate finds the approval ledger through `OPSKIT_DATA_DIR`, `LOCALAPPDATA`, `XDG_DATA_HOME`, `HOME` or `USERPROFILE`, and its config through `OPSKIT_CONFIG_DIR`, `APPDATA` or `XDG_CONFIG_HOME`. So the hook treats an agent's `git commit`, `push`, `merge`, `am`, `rebase`, `cherry-pick` or `revert` with one of these set on the same command (`VAR=... git ...` or `env VAR=... git ...`) as skipping git hooks (rule `git-no-verify`). On `opskit` and other commands these variables stay allowed, because sandboxed development depends on them.
 
@@ -114,12 +114,43 @@ Rules a repository cannot switch off: `secret-file-access` and `override-tamper`
 **How it decides.**
 
 - **Shell commands.** The rule checks the arguments of readers such as `cat`, `head`, `tail`, `grep`, `sed`, `awk`, `jq`, `base64`, `xxd`, `cp`, `curl`, `tar` and the common interpreters. For every command, it also checks any `<` redirection from a secret file, and an argument that names a file as `@file`, `name=@file` or `file://...`. `cat .env` is denied.
+- **PowerShell.** The same readers, plus `Get-Content`, `Select-String`, `Copy-Item`, `Move-Item`, `Rename-Item`, `Remove-Item`, the `*-Content` commands, `Out-File`, `Tee-Object`, `Format-Hex`, `Import-Csv`, `Compress-Archive`, `Invoke-WebRequest` and `Invoke-RestMethod`. A file that `Get-ChildItem` or `Get-Item` lists counts when it is piped to `Get-Content`, `Select-String`, `Format-Hex` or `Import-Csv`, and so does their `-Filter` or `-Include` name; piped to any other command it does not count yet ([PowerShell](#details-powershell-limit-6)). In text opskit does not read, a secret file named literally is denied ([PowerShell](#details-powershell-limit-6)).
 - **Harness tools.** A tool that is given a file path (a read or write tool) is checked for every path.
 
 **Not covered.**
 
 - Any command that is not on the list. These are allowed: `sort .env`, `nl .env`, `dd if=.env`, `cut -d= -f1 .env` and `diff .env /dev/null`.
 - A secret kept under an ordinary name.
+
+### Details: PowerShell (limit 6)
+
+**What is read.** Claude Code's PowerShell tool, and Antigravity's `run_command` on Windows, are read as PowerShell. opskit reads the text itself; it never starts PowerShell to do so. It reads:
+
+- statements and pipelines: `;`, `&&`, `||`, `&` (a background job), a pipeline continued on the next line, comments, quoting, backtick escapes, here-strings, the `&` and `.` call operators, aliases, parameter prefixes, `-Name:value`, `--%` and redirections;
+- the conditions and blocks of `if`, `foreach` (and the pipeline it loops over), `while`, `do`, `switch`, `try`, `trap`, `data`, `function`, `class` and the other keyword statements, also after a loop label (`:outer`); the pipeline after `return`, `throw` and `exit`, and the label of `break` and `continue` with what follows it; and every `$(...)`, `(...)`, `@(...)`, script block, index and hashtable value;
+- the right side of every assignment: to a variable, a member (`$x.y = ...`), an index, a typed variable, several variables (`$a, $b = ...`) or a chain (`$x = $y = ...`);
+- variables set earlier in the same text, `$env:` variables set anywhere in it, and `$HOME`, `$PWD` (also `$PWD.Path` and `(Get-Location)`), `$env:USERPROFILE`, `$env:SystemRoot`, `$env:windir` and `$env:SystemDrive`; a `\\?\` path is the path it names;
+- text that a command runs: `Invoke-Expression` (also a string piped to it), `pwsh -Command`, `-CommandWithArgs`, `-EncodedCommand`, `cmd /c` (with `call` and parentheses), `bash -c` and `Start-Process`. A part of that text whose value is not known stays unknown, and the rest of the text is still judged;
+- what `Get-ChildItem` or `Get-Item` lists, when it is piped to `Remove-Item` or to a reader.
+
+Each command it reads meets the same rules as a bash command. A download kept in a variable and then run is a download piped into a shell (`pipe-to-shell`): `$c = irm ...; iex $c`, `iex $r.Content`, `bash -c $c`, `cmd /c $c`, `pwsh -c $c` and a script block made from it. Text nested deeper than 32 levels is refused (`indirect-shell-exec`), as bash text is.
+
+**What is only name-scanned.** Expressions, method calls, a command whose name is a variable, and the words of a keyword statement (a function's name, `switch` options). There only literal names count: a secret file name is denied (`secret-file-access`), and so is a guard file name, an override token path or the data directory (`override-tamper`). A path computed from literal parts, such as `Get-Content (Join-Path $root '.env')`, is checked the same way. `opskit doctor` reports this as `literal-only`.
+
+**Work limit.** Reading one call has a fixed work budget, shared by all the text the call runs: about one second of work, priced by measured cost. Text past it is refused (`analysis-budget`, permanent, no override), never allowed. An ordinary 2,000-line script uses about 7% of it; a 350 KB base64 value, a 150 KB here-string or a 100 KB JSON argument less than 4%. The name scan compares names only and looks nothing up on disk. Braces are not expanded in PowerShell, which has no brace expansion; in bash, a word whose brace alternatives take more than a fixed amount of work is judged by the alternatives found up to that point.
+
+**Not covered.**
+
+- A value that comes from outside the text: a command's output, a file, an environment variable set before the call (`$env:HOMEDRIVE$env:HOMEPATH`).
+- An alias or function defined in the text and then called by its new name (`Set-Alias nuke Remove-Item; nuke ...`).
+- A script block made from a string (`[scriptblock]::Create('...')`): the string is name-scanned, not read (a downloaded value made into one is refused, see above).
+- A listed file piped to a command other than `Get-Content`, `Select-String`, `Format-Hex`, `Import-Csv` and `Remove-Item` (`Get-Item .env | Copy-Item -Destination x`).
+- `if` and `for` statements inside `cmd /c` text: only name-scanned.
+- An array splatted into a program (`git @args`).
+- `Get-ChildItem -File | Remove-Item` without `-Recurse`.
+- A word split across lines by a backtick.
+- Text run through `wsl`, and scripts run with `-File` or `& .\script.ps1` (limit 1).
+- Folders inside system folders (`C:\Windows\System32`), `C:\Program Files` and `.git` folders are not protected from deletion yet, in PowerShell or in bash.
 
 ### Details: the guard's files (limit 9)
 
@@ -139,7 +170,7 @@ Rules a repository cannot switch off: `secret-file-access` and `override-tamper`
 | `tar -C`, `unzip -d` | the directory they extract into |
 | a file tool other than a read, list or search tool | any path it is given |
 
-Globs and braces are expanded against the working directory as the shell would. So `cp build/* dist/` is judged by what `build/` holds.
+Globs and braces are expanded against the working directory as the shell would. So `cp build/* dist/` is judged by what `build/` holds. A glob under a network path (a UNC path, a network drive or mount) is never listed: it is judged as written.
 
 A write is denied when the place is known and:
 

@@ -113,13 +113,16 @@ func TestHookFloorClaudeRowStatesToolsAndFailureOutcome(t *testing.T) {
 	e.sync(t)
 	r := e.check(t, "claude", opskitOnPath)
 
-	// Never live: the outcome is documented here, not measured, and PowerShell is not hooked.
+	// Never live: the outcome is documented here, not measured, and tools outside the matcher are not hooked.
 	if r.Status != doctor.StatusPass || r.Mechanism != doctor.MechArmed {
 		t.Fatalf("wired Claude Code with a failure-blocking hook and a resolvable binary must be pass/armed, got %+v", r)
 	}
 	for _, want := range []string{
-		"hooked: Bash, Read, Edit, Write, MultiEdit",
-		"NOT hooked: PowerShell, every other tool",
+		"hooked: Bash, PowerShell, Read, Edit, Write, MultiEdit",
+		"NOT hooked: every other tool",
+		"PowerShell: read as PowerShell (documented)",
+		"`literal-only` for the rest, where only protected file and secret names are checked",
+		"any other tool's command text is read as bash",
 		"crashes, cannot start or times out blocks the call",
 		"documented, not measured",
 		"`opskit` resolves",
@@ -128,8 +131,12 @@ func TestHookFloorClaudeRowStatesToolsAndFailureOutcome(t *testing.T) {
 			t.Errorf("message lacks %q:\n%s", want, r.Message)
 		}
 	}
-	if got, _ := r.Details["unhooked_tools"].([]string); len(got) != 1 || got[0] != "PowerShell" {
-		t.Fatalf("details must name PowerShell as unhooked, got %v", r.Details["unhooked_tools"])
+	if got, _ := r.Details["unhooked_tools"].([]string); len(got) != 0 {
+		t.Fatalf("no tool is named as unhooked any more, got %v", got)
+	}
+	fe, _ := r.Details["shell_front_ends"].([]map[string]string)
+	if len(fe) != 1 || fe[0]["tool"] != "PowerShell" || fe[0]["dialect"] != "powershell" || fe[0]["coverage"] != "literal-only outside the subset" {
+		t.Fatalf("details must state the PowerShell front-end, got %v", r.Details["shell_front_ends"])
 	}
 	if r.Details["on_crash"] != "blocks" || r.Details["on_timeout"] != "blocks" {
 		t.Fatalf("details outcomes = %v / %v", r.Details["on_crash"], r.Details["on_timeout"])

@@ -12,6 +12,8 @@ import (
 
 	"github.com/hive-controls/ops-kit/internal/formats"
 	"github.com/hive-controls/ops-kit/internal/harness"
+	"github.com/hive-controls/ops-kit/internal/hookrt"
+	"github.com/hive-controls/ops-kit/internal/policy"
 )
 
 // hookFloorStaleHint is the fix for a projection that lacks the harness's fail-closed setting, whether
@@ -81,6 +83,8 @@ func runHookFloorCheck(ctx context.Context, a harness.HarnessAdapter, target har
 	if floor.MeasuredNote != "" {
 		res.Details["measured_note"] = floor.MeasuredNote
 	}
+	shell, frontEnds := describeShellFrontEnds(a.Name(), goos)
+	res.Details["shell_front_ends"] = frontEnds
 
 	hook, state := findProjectedPreToolHook(a, target)
 	if hooksDisabledInProfile(target) {
@@ -98,7 +102,7 @@ func runHookFloorCheck(ctx context.Context, a harness.HarnessAdapter, target har
 	switch state {
 	case floorNoSurface:
 		res.Status, res.Mechanism = StatusPass, MechAbsent
-		res.Message = "hook wiring is repo-scoped and no repository is in scope, so it was not inspected; " + describeHookFloor(floor, goos, floor.FailsClosed())
+		res.Message = "hook wiring is repo-scoped and no repository is in scope, so it was not inspected; " + describeHookFloor(floor, goos, floor.FailsClosed()) + shell
 		return res
 	case floorNotProjected:
 		res.Status, res.Mechanism = StatusWarn, MechAbsent
@@ -117,6 +121,7 @@ func runHookFloorCheck(ctx context.Context, a harness.HarnessAdapter, target har
 	if !floor.FailsClosed() && floor.FailClosedKey == "" {
 		description += fmt.Sprintf("; opskit cannot make a failed hook block in %s", a.Name())
 	}
+	description += shell
 	staleNote := ""
 	if !settingOK {
 		staleNote = fmt.Sprintf("the projected PreToolUse hook lacks %q: %q; ", floor.FailClosedKey, floor.FailClosedValue)
@@ -198,6 +203,28 @@ func describeHookFloor(f harness.HookFloor, goos string, failsClosed bool) strin
 		parts = append(parts, fmt.Sprintf("a hook that crashes or cannot start %s, one that times out %s (%s)", outcomePhrase(onCrash), outcomePhrase(onTimeout), evidence))
 	}
 	return strings.Join(parts, "; ")
+}
+
+// describeShellFrontEnds says how the hook reads each hooked tool's command text on goos, from hookrt's dialect
+// table (the same rows the hook uses): a PowerShell row gets the full rules only on the PowerShell it parses and
+// `literal-only` outside it. It returns the sentence (with a leading "; ") and the rows for the details.
+func describeShellFrontEnds(harnessName, goos string) (string, []map[string]string) {
+	rows := hookrt.ShellDialects(harnessName, goos)
+	if len(rows) == 0 {
+		return "; command text is read as bash", nil
+	}
+	var parts []string
+	var details []map[string]string
+	for _, r := range rows {
+		if r.Dialect != policy.DialectPowerShell {
+			parts = append(parts, fmt.Sprintf("%s: read as bash (%s)", r.Tool, r.Evidence))
+			details = append(details, map[string]string{"tool": r.Tool, "dialect": "bash", "coverage": "every rule", "evidence": r.Evidence})
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("%s: read as PowerShell (%s): every rule on the commands opskit's PowerShell reader parses; `literal-only` for the rest, where only protected file and secret names are checked", r.Tool, r.Evidence))
+		details = append(details, map[string]string{"tool": r.Tool, "dialect": string(r.Dialect), "coverage": "literal-only outside the subset", "evidence": r.Evidence})
+	}
+	return "; command text: " + strings.Join(parts, "; ") + "; any other tool's command text is read as bash", details
 }
 
 func listTools(named []string, other bool, otherLabel string) string {

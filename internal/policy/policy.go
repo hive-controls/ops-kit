@@ -25,6 +25,8 @@ const (
 type Request struct {
 	ToolName string
 	Command  string
+	// Dialect is the shell that runs Command and Commands (DialectBash when not known).
+	Dialect Dialect
 	// Commands are further shell scripts of the same tool call (an MCP call can carry several). Each starts in
 	// Cwd; all of them and Command form one decision.
 	Commands     []string
@@ -138,13 +140,14 @@ func Decide(req Request) Decision {
 	sc.toolPaths(req.ToolName, req.Paths, baseDir)
 	for _, cmd := range append([]string{req.Command}, req.Commands...) {
 		if strings.TrimSpace(cmd) != "" {
-			sc.evalShell(cmd, map[string]string{}, 0, baseDir)
+			sc.evalText(req.Dialect, cmd, baseDir)
 		}
 	}
 
 	if len(sc.findings) == 0 {
 		res := Result{Decision: DecisionAllow}
-		if req.RTKRewrite && !disabled["rtk-compaction"] && strings.TrimSpace(req.Command) != "" && len(req.Commands) == 0 {
+		// rtk rewrites bash text only: PowerShell text is never touched.
+		if req.RTKRewrite && req.Dialect == DialectBash && !disabled["rtk-compaction"] && strings.TrimSpace(req.Command) != "" && len(req.Commands) == 0 {
 			if rewritten, ok := RewriteForRTK(req.Command, lookPath); ok {
 				res.RewrittenCommand = rewritten
 			}

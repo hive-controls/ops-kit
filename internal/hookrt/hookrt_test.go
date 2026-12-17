@@ -93,12 +93,16 @@ func TestHookRTProtocolAdapters(t *testing.T) {
 		t.Fatalf("antigravity deny failed: code=%d stdout=%s", code, out.String())
 	}
 
-	// Antigravity RTK compaction preserves CommandLine key in overwrite object.
+	// Antigravity RTK compaction preserves CommandLine key in overwrite object. rtk rewrites only text read
+	// as bash: run_command on macOS (on Windows it is PowerShell, which rtk never touches).
 	out.Reset()
 	rtkTrue := true
+	macRes := isolatedResolver(t.TempDir(), t.TempDir(), t.TempDir())
+	macRes.GOOS = "darwin"
 	code = hookrt.Run(hookrt.Options{
 		Harness:      "antigravity",
 		Event:        "PreToolUse",
+		Resolver:     macRes,
 		OverridesDir: overDir,
 		LookPath:     lookRTK,
 		RTKOverride:  &rtkTrue,

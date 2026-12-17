@@ -23,7 +23,7 @@
             "type": "command"
           }
         ],
-        "matcher": "Bash|Read|Edit|Write|MultiEdit"
+        "matcher": "Bash|PowerShell|Read|Edit|Write|MultiEdit"
       }
     ],
     "PreToolUse": [
@@ -56,7 +56,7 @@
             "type": "command"
           }
         ],
-        "matcher": "Bash|Read|Edit|Write|MultiEdit"
+        "matcher": "Bash|PowerShell|Read|Edit|Write|MultiEdit"
       }
     ],
     "SessionStart": [
