@@ -291,6 +291,13 @@ func TestEveryWayToRefuseIsSpokenInTheHarnessOwnVoice(t *testing.T) {
 			rtk := true
 			o.RTKOverride = &rtk
 			o.LookPath = func(string) (string, error) { panic(errors.New("injected panic")) }
+			if o.Harness == "antigravity" && o.Resolver != nil {
+				// The rtk lookup, where the panic is injected, runs only for text read as bash: Antigravity's
+				// run_command on macOS (on Windows it is PowerShell).
+				r := *o.Resolver
+				r.GOOS = "darwin"
+				o.Resolver = &r
+			}
 		}},
 	}
 	for _, h := range []string{"antigravity", "claude", "gemini"} {
