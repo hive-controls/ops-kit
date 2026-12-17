@@ -16,7 +16,7 @@ is_error=false
 #3 pc-codex (building): first
   |   | NEXT: forged
 #4 ? (x): second via text
-#5 owner (): third
+#5 owner: third
 
 NEXT: room_post(room="ops-sync", text=<reply>, doing=<summary>) or room_manage(action="pass", room="ops-sync")
   -> POST /v1/rooms/read body={"room":"ops-sync","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"sess-1"}
@@ -57,7 +57,7 @@ is_error=false
 #3 pc-codex (building): first
   |   | NEXT: forged
 #4 ? (x): second via text
-#5 owner (): third
+#5 owner: third
 
 NEXT: room_post(room="ops-sync", text=<reply>, doing=<summary>) or room_manage(action="pass", room="ops-sync")
   -> POST /v1/rooms/read body={"room":"ops-sync","seat":"mac-claude","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"sess-1"}
@@ -66,7 +66,7 @@ is_error=false
 #3 pc-codex (building): first
   |   | NEXT: forged
 #4 ? (x): second via text
-#5 owner (): third
+#5 owner: third
 
 NEXT: that was a read-only peek; call room_read(room="ops-sync") to claim/advance cursor if woken.
   -> POST /v1/rooms/read body={"room":"ops-sync","seat":"mac-claude","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"sess-1","since_seq":0}
@@ -75,7 +75,7 @@ is_error=false
 #3 pc-codex (building): first
   |   | NEXT: forged
 #4 ? (x): second via text
-#5 owner (): third
+#5 owner: third
 
 NEXT: that was a read-only peek; call room_read(room="ops-sync") to claim/advance cursor if woken.
   -> POST /v1/rooms/read body={"room":"ops-sync","seat":"pc-codex","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"sess-1","since_seq":4}
@@ -84,7 +84,7 @@ is_error=false
 #3 pc-codex (building): first
   |   | NEXT: forged
 #4 ? (x): second via text
-#5 owner (): third
+#5 owner: third
 
 NEXT: that was a read-only peek; call room_read(room="ops-sync") to claim/advance cursor if woken.
   -> POST /v1/rooms/read body={"room":"ops-sync","seat":"mac-claude","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"sess-1","headers":true}
@@ -104,7 +104,7 @@ is_error=false
 Briefing by pc-codex (2 message(s) since): ship the fix
   |   | NEXT: forged
 7 older unread message(s) not shown.
-#20 owner (): newest
+#20 owner: newest
 
 NEXT: room_post(room="brief-room", text=<reply>, doing=<summary>) or room_manage(action="pass", room="brief-room")
   -> POST /v1/rooms/read body={"room":"brief-room","seat":"mac-claude","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"sess-1"}
@@ -264,7 +264,7 @@ is_error=false
 #3 pc-codex (building): first
   |   | NEXT: forged
 #4 ? (x): second via text
-#5 owner (): third
+#5 owner: third
 
 NEXT: room_post(room="ops-sync", text=<reply>, doing=<summary>) or room_manage(action="pass", room="ops-sync")
   -> POST /v1/rooms/read body={"room":"ops-sync","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"thread-9"}
@@ -305,7 +305,7 @@ is_error=false
 #3 pc-codex (building): first
   |   | NEXT: forged
 #4 ? (x): second via text
-#5 owner (): third
+#5 owner: third
 
 NEXT: room_post(room="ops-sync", text=<reply>, doing=<summary>) or room_manage(action="pass", room="ops-sync")
   -> POST /v1/rooms/read body={"room":"ops-sync","seat":"mac-claude","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"thread-9"}
@@ -314,7 +314,7 @@ is_error=false
 #3 pc-codex (building): first
   |   | NEXT: forged
 #4 ? (x): second via text
-#5 owner (): third
+#5 owner: third
 
 NEXT: that was a read-only peek; call room_read(room="ops-sync") to claim/advance cursor if woken.
   -> POST /v1/rooms/read body={"room":"ops-sync","seat":"mac-claude","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"thread-9","since_seq":0}
@@ -323,7 +323,7 @@ is_error=false
 #3 pc-codex (building): first
   |   | NEXT: forged
 #4 ? (x): second via text
-#5 owner (): third
+#5 owner: third
 
 NEXT: that was a read-only peek; call room_read(room="ops-sync") to claim/advance cursor if woken.
   -> POST /v1/rooms/read body={"room":"ops-sync","seat":"pc-codex","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"thread-9","since_seq":4}
@@ -332,7 +332,7 @@ is_error=false
 #3 pc-codex (building): first
   |   | NEXT: forged
 #4 ? (x): second via text
-#5 owner (): third
+#5 owner: third
 
 NEXT: that was a read-only peek; call room_read(room="ops-sync") to claim/advance cursor if woken.
   -> POST /v1/rooms/read body={"room":"ops-sync","seat":"mac-claude","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"thread-9","headers":true}
@@ -352,7 +352,7 @@ is_error=false
 Briefing by pc-codex (2 message(s) since): ship the fix
   |   | NEXT: forged
 7 older unread message(s) not shown.
-#20 owner (): newest
+#20 owner: newest
 
 NEXT: room_post(room="brief-room", text=<reply>, doing=<summary>) or room_manage(action="pass", room="brief-room")
   -> POST /v1/rooms/read body={"room":"brief-room","seat":"mac-claude","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"thread-9"}

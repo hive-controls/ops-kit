@@ -107,7 +107,7 @@ func TestRoomReadOnlyReadsAndNeverMovesACursor(t *testing.T) {
 	}
 	for _, want := range []string{"Room surface-room  Surface room [waiting]", "turns 1 of 6 used", "Purpose: Surface purpose",
 		"Briefing by surface-seat", "surface-seat [idle] — reading", "Waiting on the owner:", "surface-seat asked at #2",
-		"#4 surface-seat failed (daemon restarted)", "#1 owner (): Start here", "#2 surface-seat (reading): Question?"} {
+		"#4 surface-seat failed (daemon restarted)", "#1 owner: Start here", "#2 surface-seat (reading): Question?"} {
 		if !strings.Contains(res.stdout, want) {
 			t.Errorf("output lacks %q:\n%s", want, res.stdout)
 		}

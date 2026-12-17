@@ -206,12 +206,14 @@ func SanitizePeerText(raw string) string {
 }
 
 // FormatMessage is one message as one entry of a read: "#seq author (doing): text",
-// with every line after the first indented behind "  | ".
+// without the parentheses for an author that reports no work (the owner), and with every line after the first indented behind "  | ".
 func FormatMessage(m cockpitapi.RoomMessageRecord) string {
 	bodyText := SanitizePeerText(nonEmptyOr(m.Body, m.Text))
 	author := SanitizePeerText(nonEmptyOr(m.Author, "?"))
-	doing := SanitizePeerText(m.Doing)
-	return fmt.Sprintf("#%d %s (%s): %s\n", m.Seq, author, doing, strings.ReplaceAll(bodyText, "\n", "\n  | "))
+	if doing := SanitizePeerText(m.Doing); doing != "" {
+		author += " (" + doing + ")"
+	}
+	return fmt.Sprintf("#%d %s: %s\n", m.Seq, author, strings.ReplaceAll(bodyText, "\n", "\n  | "))
 }
 
 // FormatList is one line per room, each ending in a newline.
