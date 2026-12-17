@@ -223,25 +223,27 @@ Five steps, about 7,000 lines including tests. **Order of work:** step 2 and ste
 
 1. **The full refusing walk** of Decision 2 (not merged): about 3,000 new production lines. It asked on 4.8% of commands with every `cd` target taken to exist, and on 25.9% with real existence checks. A review found further ways for a value to become code that the walk did not yet refuse.
 2. **A smaller walk** with the full command table and roles (not merged): 3,601 new production lines against a limit of 2,400, and asks on 11.2% of commands (17.8% with real directories) against a limit of 4%. Decision 7's estimate of 1–3% does not hold.
-3. **Today's reading with small fixes** (this amendment's pull request): about 145 production lines in existing files. On the same corpus it turns 4 allowed commands into denies (each checked: three set `core.hooksPath`, one reads the real trust ledgers through a wildcard) and 143 false denies into allows (PowerShell text started from bash, long `&&` chains counted as nesting, a wildcard after `cd` taken for a trust ledger).
+3. **Today's reading with small fixes** (this amendment's pull request): about 250 production lines in existing files. On the corpus, rebuilt as 56,286 distinct commands, it turns 4 allowed commands into denies and 141 false denies into allows (PowerShell text started from bash, long `&&` chains counted as nesting, a wildcard after `cd` taken for a trust ledger). Each new deny was checked: two set `core.hooksPath`, one reads the real trust ledgers through a wildcard, and one pipes a download through a later stage into an interpreter, which today's rule already refuses when the download is the first stage.
 
-**Why the full reading was not adopted.** At the measured ask rates an agent would stop for a person every few minutes, and people approve what they are asked to approve too often for that to be a safety gain. The walk is also several thousand lines of security code that must track how bash and zsh read text, which a small project cannot keep honest. The floor stays what SECURITY.md says it is: a check for plainly written mistakes and planted commands, not a sandbox.
+**Why the full reading was not adopted.** At the measured ask rate an agent would stop for a person about 37 times on a median active day, and 288 times on a busy one (90th percentile); people approve what they are asked to approve too often for that to be a safety gain. The walk is also several thousand lines of security code that must track how bash and zsh read text, which a small project cannot keep honest. The floor stays what SECURITY.md says it is: a check for plainly written mistakes and planted commands, not a sandbox.
 
 **Fixes in step 4** (each with a test that fails without it):
 
-- PowerShell text started from bash (`pwsh -Command`, `powershell -Command`) is read by the PowerShell front-end, not parsed as bash.
+- Every `pwsh` or `powershell` command started from bash is read by the PowerShell front-end with PowerShell's own command-line rules (`-Command`, `-EncodedCommand`, `powershell`'s positional text), not parsed as bash; text whose first word cannot be read in advance is `indirect-shell-exec`, as for `bash -c`. Text that bash refused only because it could not parse it is now read as the PowerShell tool reads it, so what that tool only name-scans (limit 6) is only name-scanned here too; this is accepted.
 - The two sides of `&&`, `||` and `|` are the same level: a long chain is not nesting. Real nesting keeps the 32-level limit.
-- A wildcard after `cd` counts as a guard file only where its directory may be the data directory; a wildcard read in the data directory counts as reading the guard files. The guard-file name a wildcard matches no longer depends on map order.
-- Setting git's `core.hooksPath` (`git config`, `git -c`, `GIT_CONFIG_KEY_*`) is skipping git hooks (`git-no-verify`).
-- Settings that make git run a program (`core.pager`, `core.sshCommand`, `core.editor`, `sequence.editor`, `diff.external`, `pager.*`, and a `!` alias or credential helper), and the variables that make git, `less` or the shell run a program (`GIT_SSH_COMMAND`, `GIT_PAGER`, `EDITOR`, `PAGER`, `LESSOPEN`, `PROMPT_COMMAND` and similar), are judged as the command they hold; a value that cannot be read in advance is `indirect-shell-exec`.
+- A wildcard after `cd` counts as a guard file only where its directory may be the data directory, its name compared as it is spelled on disk (case, trailing dots and spaces, a backslash read both as bash and as PowerShell read it); a wildcard read in the data directory counts as reading the guard files. The guard-file name a wildcard matches no longer depends on map order.
+- Setting git's `core.hooksPath` (`git config`, `git -c`, `GIT_CONFIG_KEY_*`) is refused (`git-no-verify`); the message tells a person to run it themselves, or to use `opskit git-gate install`.
+- Settings that make git run a program (`core.pager`, `core.sshCommand`, `core.editor`, `sequence.editor`, `diff.external`, `pager.*`, and a `!` alias or credential helper), and the variables that make git, `less` or the shell run a program (`GIT_SSH_COMMAND`, `GIT_PAGER`, `EDITOR`, `PAGER`, `LESSOPEN`, `PROMPT_COMMAND` and similar), are judged as the command they hold. A value whose program name cannot be read in advance is `indirect-shell-exec`; an unknown argument stays unknown, as in any command, and a variable kept with a literal default (`EDITOR="${EDITOR:-vi}"`) is read as that default.
+- A download in any stage of a pipeline that ends in a shell is `pipe-to-shell`; before, only the first stage counted.
 - zsh's `noglob`, `nocorrect`, `-` and `repeat` are read as wrappers of the command that follows.
 - `${!name}`, where the variable it points through holds an index, has that index judged as the command bash runs.
 
 **What today's reading does not see**, beyond SECURITY.md limits 1 to 9:
 
-- A program variable set in one call and used by a later one, or set through `env`; zsh's array forms of `PATH`.
+- A program variable, or a git setting given through the environment, set in one call and used by a later one, or set through `env`; zsh's array forms of `PATH`.
+- Other git settings that make git run a program, such as a file-system monitor, a signing program, content filters, diff text converters and per-site credential helpers: they are not judged.
 - Other places where bash evaluates a variable's value as arithmetic, and zsh's own subscript and modifier forms.
-- A guard file read by its bare name after `cd` into the data directory in the same command, and an archive that packs the whole data directory.
+- A read whose place depends on an earlier `cd` in the same command, and an archive that packs the whole data directory.
 - Code run by an interpreter, a container's mounted folders, and links (as SECURITY.md already says).
 
 An owner who needs more than this should run the agent in a sandbox or a container with least-privilege credentials, as SECURITY.md advises.

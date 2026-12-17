@@ -124,7 +124,7 @@ Rules a repository cannot switch off: `secret-file-access`, `override-tamper` an
 
 ### Details: PowerShell (limit 6)
 
-**What is read.** Claude Code's PowerShell tool, and Antigravity's `run_command` on Windows, are read as PowerShell. So is PowerShell text that a bash command starts (`pwsh -Command`, `powershell -Command`). opskit reads the text itself; it never starts PowerShell to do so. It reads:
+**What is read.** Claude Code's PowerShell tool, and Antigravity's `run_command` on Windows, are read as PowerShell. So is what `pwsh` or `powershell` runs when a bash command starts it (`-Command`, `-EncodedCommand`, `powershell`'s positional text). opskit reads the text itself; it never starts PowerShell to do so. It reads:
 
 - statements and pipelines: `;`, `&&`, `||`, `&` (a background job), a pipeline continued on the next line, comments, quoting, backtick escapes (a command name with a backtick is judged both as Windows PowerShell 5.1 reads it and as PowerShell 7 does: ``R`emove-Item`` runs on 5.1, where `` `e `` and `` `u `` are plain letters), here-strings, the `&` and `.` call operators, aliases, parameter prefixes, `-Name:value`, `--%` and redirections;
 - the conditions and blocks of `if`, `foreach` (and the pipeline it loops over), `while`, `do`, `switch`, `try`, `trap`, `data`, `function`, `class` and the other keyword statements, also after a loop label (`:outer`); the pipeline after `return`, `throw` and `exit`, and the label of `break` and `continue` with what follows it; and every `$(...)`, `(...)`, `@(...)`, script block, index and hashtable value;

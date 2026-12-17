@@ -123,12 +123,24 @@ func guardNameOf(base string) (string, bool) {
 
 // mayBeDataDir reports whether the directory of a path whose place is not known can be the data directory: one
 // written out under another name cannot (a link to it is limit 9 of SECURITY.md); ".", "..", a variable or a
-// wildcard can.
+// wildcard can. The name is compared as guardBase spells it on disk; a backslash is a separator to PowerShell and
+// an escape to bash, so for bash both readings are tried, and either one that can be the data directory says yes.
 func (s *scan) mayBeDataDir(p string) bool {
-	dir := path.Dir(path.Clean(strings.ReplaceAll(strings.TrimSpace(p), `\`, `/`)))
-	name := strings.ToLower(path.Base(dir))
-	return s.dataDir == "" || dir == "." || name == ".." || strings.ContainsAny(dir, "$%*?[~") ||
-		name == strings.ToLower(filepath.Base(filepath.Clean(s.dataDir)))
+	if s.dataDir == "" {
+		return true
+	}
+	p = strings.NewReplacer(`'`, "", `"`, "").Replace(p)
+	views := []string{strings.ReplaceAll(p, `\`, "/")}
+	if !s.psNames {
+		views = append(views, strings.ReplaceAll(p, `\`, ""))
+	}
+	for _, q := range views {
+		dir := path.Dir(path.Clean(strings.TrimSpace(q)))
+		if dir == "." || path.Base(dir) == ".." || strings.ContainsAny(dir, "$%*?[~") || guardBase(dir) == guardBase(s.dataDir) {
+			return true
+		}
+	}
+	return false
 }
 
 // maxGlobBytes is the longest word expand matches against the file system.

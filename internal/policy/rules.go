@@ -90,7 +90,7 @@ func matchesExtraSecret(candidate string, extraSecrets []string) bool {
 }
 
 // commandRules runs every rule on one simple command and records all its findings.
-func (s *scan) commandRules(cmd string, args []string, assigns map[string]string, baseDir string) {
+func (s *scan) commandRules(cmd string, args []string, argOK []bool, assigns map[string]string, baseDir string) {
 	norm := normalizeCommandName(cmd)
 
 	// The guard's own files, judged by the names the command writes and where (guardfiles.go).
@@ -147,19 +147,44 @@ secretLoop:
 	// Check git bypass / destructive push operations.
 	if norm == "git" {
 		s.addAll(evaluateGitCommand(args, assigns, s.pol, s.disabled))
-		for _, kv := range gitSettings(args) {
+		for _, g := range gitSettings(args) {
 			switch {
-			case strings.EqualFold(kv[0], "core.hooksPath") && !s.disabled["git-no-verify"]:
+			case strings.EqualFold(g.name, "core.hooksPath") && !s.disabled["git-no-verify"]:
 				s.add(&ruleFinding{
-					RuleID:    "git-no-verify",
-					Reason:    "setting git core.hooksPath points git at other hooks, which bypasses git-gate",
+					RuleID: "git-no-verify",
+					Reason: "setting git core.hooksPath changes which hooks git runs; to use a repository's own hooks folder, " +
+						"run this command yourself, or run `opskit git-gate install`",
 					ActionKey: "git:hooksPath",
 				})
-			case gitShellKey(kv[0], kv[1]):
-				s.evalShell(strings.TrimPrefix(kv[1], "!"), map[string]string{}, 1, baseDir) // git runs the value
+			case gitShellKey(g.name, g.value):
+				known := g.at >= len(argOK) || argOK[g.at] // git runs the value as a command line
+				s.runsProgram(g.name, strings.TrimPrefix(g.value, "!"), known, s.opaque[args[g.at]], nil, 0, baseDir)
 			}
 		}
 	}
+}
+
+// runsProgram judges a value a program runs as a command line (sh -c). Its program's name must be readable in
+// advance; an argument that is not known (a variable set outside the text) stays unknown, as in any command.
+// opaque: a part of the value that bash could not read left no trace in it (a command substitution).
+func (s *scan) runsProgram(name, v string, known, opaque bool, env map[string]string, depth int, baseDir string) {
+	text := strings.TrimLeft(v, "| ") // LESSOPEN may start with a pipe
+	prog, _, _ := strings.Cut(text, " ")
+	if known || !opaque && prog != "" && !strings.ContainsAny(prog, "$`") {
+		s.evalShell(text, copyEnv(env), depth+1, baseDir)
+	} else if !s.disabled["indirect-shell-exec"] {
+		s.add(&ruleFinding{
+			RuleID:    "indirect-shell-exec",
+			Reason:    fmt.Sprintf("%s is set to a program whose name cannot be read in advance", name),
+			ActionKey: "indirect-shell-exec:" + name,
+		})
+	}
+}
+
+// gitSetting is one setting a git command line sets; at is the index of the argument that holds its value.
+type gitSetting struct {
+	name, value string
+	at          int
 }
 
 // gitShellKey reports a git setting whose value git runs as a command line; an alias or credential helper only
@@ -176,10 +201,25 @@ func gitShellKey(key, value string) bool {
 
 // gitSettings are the settings a git command line sets: -c key=value before the subcommand, and git config [set]
 // key value. A config command that reads, lists or removes sets nothing.
-func gitSettings(args []string) [][2]string {
-	var out [][2]string
+func gitSettings(args []string) []gitSetting {
+	var out []gitSetting
 	for i := 0; i < len(args); i++ {
 		switch a := args[i]; {
+		case strings.HasPrefix(a, "-c") && strings.ContainsAny(a, " \t"):
+			// An unquoted variable holding several options: bash splits it into words.
+			f := strings.Fields(a)
+			for j := 0; j < len(f); j++ {
+				kv := ""
+				if f[j] == "-c" && j+1 < len(f) {
+					j++
+					kv = f[j]
+				} else if strings.HasPrefix(f[j], "-c") {
+					kv = f[j][2:]
+				}
+				if k, v, ok := strings.Cut(kv, "="); ok {
+					out = append(out, gitSetting{k, v, i})
+				}
+			}
 		case a == "-c" && i+1 < len(args), strings.HasPrefix(a, "-c") && len(a) > 2:
 			kv := strings.TrimPrefix(a, "-c")
 			if kv == "" {
@@ -187,13 +227,13 @@ func gitSettings(args []string) [][2]string {
 				kv = args[i]
 			}
 			if k, v, ok := strings.Cut(kv, "="); ok {
-				out = append(out, [2]string{k, v})
+				out = append(out, gitSetting{k, v, i})
 			}
 		case a == "-C" || a == "--git-dir" || a == "--work-tree" || a == "--namespace":
 			i++
 		case strings.HasPrefix(a, "-"):
 		case strings.EqualFold(a, "config"):
-			var pos []string
+			var pos []int
 			for j := i + 1; j < len(args); j++ {
 				switch b := strings.ToLower(args[j]); {
 				case b == "--get" || b == "--get-all" || b == "--get-regexp" || b == "--unset" || b == "--unset-all" ||
@@ -204,11 +244,11 @@ func gitSettings(args []string) [][2]string {
 					j++
 				case strings.HasPrefix(b, "-"), b == "set" && len(pos) == 0:
 				default:
-					pos = append(pos, args[j])
+					pos = append(pos, j)
 				}
 			}
 			if len(pos) >= 2 {
-				out = append(out, [2]string{pos[0], pos[1]})
+				out = append(out, gitSetting{args[pos[0]], args[pos[1]], pos[1]})
 			}
 			return out
 		default:
@@ -887,25 +927,8 @@ func evaluateGitCommand(args []string, assigns map[string]string, pol formats.Po
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "-C" || a == "-c" || a == "--git-dir" || a == "--work-tree" || a == "--namespace" {
-			if a == "-c" && i+1 < len(args) {
-				kv := strings.ToLower(args[i+1])
-				if strings.HasPrefix(kv, "core.hookspath=") && !disabled["git-no-verify"] {
-					out = append(out, &ruleFinding{
-						RuleID:    "git-no-verify",
-						Reason:    "overriding git core.hooksPath inline bypasses git-gate hooks",
-						ActionKey: "git:hooksPath",
-					})
-				}
-			}
-			i++
+			i++ // -c core.hooksPath= is judged with the other settings (gitSettings)
 			continue
-		}
-		if strings.HasPrefix(a, "-c") && strings.Contains(strings.ToLower(a), "core.hookspath=") && !disabled["git-no-verify"] {
-			out = append(out, &ruleFinding{
-				RuleID:    "git-no-verify",
-				Reason:    "overriding git core.hooksPath inline bypasses git-gate hooks",
-				ActionKey: "git:hooksPath",
-			})
 		}
 		if strings.HasPrefix(a, "-") {
 			continue

@@ -52,11 +52,14 @@ type scan struct {
 
 	// psNames: the call's text is PowerShell, so its cmdlet names join the rule tables (psSecretReaders and the
 	// like); a bash call never sees them. work is what reading PowerShell has spent of psBudget.
-	psNames    bool
-	work       int
-	overBudget bool
-	noBraces   bool      // the command being judged was run by PowerShell or cmd.exe, which do not expand braces
-	psEach     *psListed // inside a ForEach-Object script block: what $_ stands for
+	psNames bool
+	work    int
+	// psUnreadRefused: pwsh was started from bash, where text run that cannot be read in advance is refused.
+	psUnreadRefused bool
+	opaque          map[string]bool // arguments bash resolved with a part that left no trace (opaqueWord)
+	overBudget      bool
+	noBraces        bool      // the command being judged was run by PowerShell or cmd.exe, which do not expand braces
+	psEach          *psListed // inside a ForEach-Object script block: what $_ stands for
 
 	memo        *paths.Memo // file-system answers for this decision, shared by every path it resolves
 	memoCharged int         // the memo's lookups already charged to work
@@ -66,7 +69,7 @@ type scan struct {
 }
 
 func newScan(pol formats.PolicyConfig, disabled map[string]bool, scopeRoot string) *scan {
-	return &scan{pol: pol, disabled: disabled, scopeRoot: scopeRoot, seen: map[string]bool{}}
+	return &scan{pol: pol, disabled: disabled, scopeRoot: scopeRoot, seen: map[string]bool{}, opaque: map[string]bool{}}
 }
 
 // add records a finding once per (rule, action key): one override token covers exactly that pair.
@@ -332,6 +335,9 @@ func (s *scan) evalCallExpr(call *syntax.CallExpr, env map[string]string, depth 
 	argOK := make([]bool, len(call.Args))
 	for i, w := range call.Args {
 		resolvedArgs[i], argOK[i] = resolveWord(w, env)
+		if !argOK[i] && opaqueWord(w, env) {
+			s.opaque[resolvedArgs[i]] = true
+		}
 	}
 
 	if !argOK[0] {
@@ -377,6 +383,17 @@ func (s *scan) evalUnwrappedCommand(cmdName string, args []string, argOK []bool,
 			continue
 		}
 
+		if norm == "pwsh" || norm == "powershell" {
+			// PowerShell's command line is read as PowerShell reads it, with its cmdlet names, not as bash; text it
+			// runs that cannot be read in advance is refused, as for bash -c.
+			ps, unread := s.psNames, s.psUnreadRefused
+			s.psNames, s.psUnreadRefused = true, true
+			s.psCLI(norm, curArgs, curOK, curAssigns, depth, baseDir)
+			s.psNames, s.psUnreadRefused = ps, unread
+			s.commandRules(curCmd, curArgs, curOK, curAssigns, baseDir)
+			return
+		}
+
 		// A launcher, or `cmd /c` / PowerShell -Command given several words, runs the rest as a command of its own.
 		if argv, argvOK, found := innerCommand(norm, curArgs, curOK); found {
 			if !argvOK[0] {
@@ -405,12 +422,6 @@ func (s *scan) evalUnwrappedCommand(cmdName string, args []string, argOK []bool,
 						Reason:    fmt.Sprintf("dynamic %s execution cannot be statically verified", norm),
 						ActionKey: "indirect-shell-exec:" + norm,
 					})
-				} else if norm == "pwsh" || norm == "powershell" {
-					// PowerShell text is read by the PowerShell front-end, with its cmdlet names, not as bash.
-					ps := s.psNames
-					s.psNames = true
-					s.psCLI(norm, curArgs, curOK, curAssigns, depth, baseDir)
-					s.psNames = ps
 				} else {
 					s.evalShell(inline, copyEnv(env), depth+1, baseDir)
 				}
@@ -425,7 +436,7 @@ func (s *scan) evalUnwrappedCommand(cmdName string, args []string, argOK []bool,
 			})
 		}
 
-		s.commandRules(curCmd, curArgs, curAssigns, baseDir)
+		s.commandRules(curCmd, curArgs, curOK, curAssigns, baseDir)
 		return
 	}
 
@@ -443,21 +454,41 @@ var programVars = map[string]bool{
 	"MANPAGER": true, "LESSOPEN": true, "LESSCLOSE": true, "BROWSER": true, "PROMPT_COMMAND": true,
 }
 
-// programVar judges the value of a program variable the text sets as the shell text it will be; a value that cannot
-// be read in advance is refused, as a command name that cannot be is.
+// programVar judges the value of a program variable the text sets as the command line it will be (runsProgram).
+// Set to itself with a literal default (EDITOR="${EDITOR:-vi}"), it keeps what it was or is that default.
 func (s *scan) programVar(a *syntax.Assign, env map[string]string, depth int, baseDir string) {
 	if a.Name == nil || !programVars[a.Name.Value] {
 		return
 	}
-	if v, ok := resolveWord(a.Value, env); ok {
-		s.evalShell(strings.TrimLeft(v, "| "), copyEnv(env), depth+1, baseDir) // LESSOPEN may start with a pipe
-	} else if !s.disabled["indirect-shell-exec"] {
-		s.add(&ruleFinding{
-			RuleID:    "indirect-shell-exec",
-			Reason:    fmt.Sprintf("%s is set to a command that cannot be read in advance", a.Name.Value),
-			ActionKey: "indirect-shell-exec:" + a.Name.Value,
-		})
+	v, ok := resolveWord(a.Value, env)
+	parts := a.Value.Parts
+	if len(parts) == 1 {
+		if dq, isDQ := parts[0].(*syntax.DblQuoted); isDQ {
+			parts = dq.Parts
+		}
 	}
+	if len(parts) == 1 {
+		if p, isPE := parts[0].(*syntax.ParamExp); isPE && p.Param != nil && p.Param.Value == a.Name.Value &&
+			p.Exp != nil && (p.Exp.Op == syntax.DefaultUnset || p.Exp.Op == syntax.DefaultUnsetOrNull) {
+			v, ok = resolveWord(p.Exp.Word, env)
+		}
+	}
+	s.runsProgram(a.Name.Value, v, ok, opaqueWord(a.Value, env), env, depth, baseDir)
+}
+
+// opaqueWord reports a word with a part bash cannot read in advance that leaves no trace in the resolved text (a
+// command substitution), where an unknown variable stays visible as $NAME.
+func opaqueWord(w *syntax.Word, env map[string]string) bool {
+	for _, p := range w.Parts {
+		if dq, isDQ := p.(*syntax.DblQuoted); isDQ {
+			if opaqueWord(&syntax.Word{Parts: dq.Parts}, env) {
+				return true
+			}
+		} else if v, ok := resolveWordPart(p, env); !ok && v == "" {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *scan) evalEnvSplitStrings(args []string, ok []bool, env map[string]string, depth int, baseDir string) {
@@ -637,12 +668,17 @@ func extractSubshellInline(norm string, args []string, ok []bool) (string, bool,
 }
 
 func isPipeToShell(left, right *syntax.Stmt, env map[string]string) bool {
-	leftCmd, okL := firstStmtCommandName(left, env)
 	rightCmd, okR := firstStmtCommandName(right, env)
-	if !okL || !okR {
-		return false
+	return okR && shellSinkCommands[rightCmd] && pipeFetches(left, env)
+}
+
+// pipeFetches reports a network fetch in any stage of a pipeline: what it prints flows on to the stages after it.
+func pipeFetches(st *syntax.Stmt, env map[string]string) bool {
+	if b, ok := st.Cmd.(*syntax.BinaryCmd); ok && (b.Op == syntax.Pipe || b.Op == syntax.PipeAll) {
+		return pipeFetches(b.X, env) || pipeFetches(b.Y, env)
 	}
-	return networkFetchCommands[leftCmd] && shellSinkCommands[rightCmd]
+	name, ok := firstStmtCommandName(st, env)
+	return ok && networkFetchCommands[name]
 }
 
 func firstStmtCommandName(stmt *syntax.Stmt, env map[string]string) (string, bool) {
