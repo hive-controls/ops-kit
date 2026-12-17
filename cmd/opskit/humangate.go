@@ -13,8 +13,8 @@ import (
 // fleet trust) or acts as the owner of a Cockpit's rooms (room owner, every action) makes sure a person runs it:
 // standard input is a terminal, no known agent program is among its parent processes, and the person types "yes"
 // on that terminal after reading what will happen. The first two can pass for a program that opens a console of
-// its own and whose parent has exited (the parent chain then ends early); the typed answer is what such a program
-// cannot give. No flag or environment variable skips any of the three.
+// its own and whose parent has exited (the parent chain then ends early); the typed answer stops it, unless it
+// also types into that console (SECURITY.md lists that limit). No flag or environment variable skips any of the three.
 type humanGate struct {
 	isTTY    func() bool
 	ancestry func() ([]proctree.Ancestor, error)
