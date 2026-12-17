@@ -89,11 +89,16 @@ func fakeSuite(t *testing.T, f *roomsFake, caps ...string) *suite {
 	return s
 }
 
-func allRoomCases(s *suite) []roomCase { return append(s.roomCases(), s.roomsOwnerCases()...) }
+func allRoomCases(s *suite) []roomCase {
+	return append(append(s.roomCases(), s.roomsOwnerCases()...), s.roomsInvitesCases()...)
+}
+
+// allRoomsCaps is what the fake serves in full: the capabilities of contract 1.7.
+var allRoomsCaps = []string{cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner, cockpitapi.CapabilityRoomsInvites}
 
 func TestConformanceRoomsCasesPassAgainstACorrectServer(t *testing.T) {
 	f := newRoomsFake()
-	s := fakeSuite(t, f, cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner)
+	s := fakeSuite(t, f, allRoomsCaps...)
 	for _, c := range allRoomCases(s) {
 		rt := runRecorded(s, c)
 		if rt.failed() || rt.skipped {
@@ -168,13 +173,44 @@ var brokenRules = []struct{ rule, caseName string }{
 	{"approve-create-queues-nothing", "approving-a-request-wakes-the-seat-that-asked"},
 	{"approve-queues-mention", "approving-a-request-wakes-the-seat-that-asked"},
 	{"deny-queues-turn", "approving-a-request-wakes-the-seat-that-asked"},
+
+	// contract 1.7
+	{"show-invite-new-code", "an-invite-is-accepted-once-by-one-session-on-its-machine"},
+	{"invite-code-in-detail", "an-invite-is-accepted-once-by-one-session-on-its-machine"},
+	{"take-invite-handle", "an-invite-is-accepted-once-by-one-session-on-its-machine"},
+	{"accept-repeat-404", "an-invite-is-accepted-once-by-one-session-on-its-machine"},
+	{"accept-reuses-code", "an-invite-is-accepted-once-by-one-session-on-its-machine"},
+	{"accept-second-seat", "an-invite-is-accepted-once-by-one-session-on-its-machine"},
+	{"accept-revoked", "an-invite-is-accepted-once-by-one-session-on-its-machine"},
+	{"revoke-noop", "an-invite-is-accepted-once-by-one-session-on-its-machine"},
+	{"accept-any-machine", "an-invite-is-accepted-once-by-one-session-on-its-machine"},
+	{"invite-reserved-ok", "an-invite-is-accepted-once-by-one-session-on-its-machine"},
+	{"approve-opens-no-invites", "one-approval-opens-exactly-the-invites-it-lists"},
+	{"approve-no-lead", "one-approval-opens-exactly-the-invites-it-lists"},
+	{"pending-invite-has-code", "one-approval-opens-exactly-the-invites-it-lists"},
+	{"invite-request-any-member", "one-approval-opens-exactly-the-invites-it-lists"},
+	{"deny-keeps-invites", "one-approval-opens-exactly-the-invites-it-lists"},
+	{"ask-to-owner-in-lead-room", "a-members-ask-goes-to-the-lead-who-answers-or-forwards"},
+	{"lead-gets-no-turn", "a-members-ask-goes-to-the-lead-who-answers-or-forwards"},
+	{"forward-any-seat", "a-members-ask-goes-to-the-lead-who-answers-or-forwards"},
+	{"forward-no-asker-turn", "a-members-ask-goes-to-the-lead-who-answers-or-forwards"},
+	{"owner-turn-ask-to-lead", "a-members-ask-goes-to-the-lead-who-answers-or-forwards"},
+	{"set-lead-nonmember-ok", "the-owner-sets-and-takes-the-lead-and-a-lead-that-goes-hands-back-its-asks"},
+	{"lead-outlives-its-seat", "the-owner-sets-and-takes-the-lead-and-a-lead-that-goes-hands-back-its-asks"},
+	{"lead-asks-stay", "the-owner-sets-and-takes-the-lead-and-a-lead-that-goes-hands-back-its-asks"},
+	{"auto-start-unchecked", "a-daemon-start-is-checked-approved-by-a-person-handed-out-once-and-reported"},
+	{"admin-approves-start", "a-daemon-start-is-checked-approved-by-a-person-handed-out-once-and-reported"},
+	{"start-to-any-claim", "a-daemon-start-is-checked-approved-by-a-person-handed-out-once-and-reported"},
+	{"start-handed-twice", "a-daemon-start-is-checked-approved-by-a-person-handed-out-once-and-reported"},
+	{"start-result-ignored", "a-daemon-start-is-checked-approved-by-a-person-handed-out-once-and-reported"},
+	{"budget-cap-10", "the-turn-budget-goes-up-to-the-new-maximum"},
 }
 
 func TestConformanceRoomsCasesFailWhenTheirRuleIsBroken(t *testing.T) {
 	for _, b := range brokenRules {
 		t.Run(b.rule, func(t *testing.T) {
 			f := newRoomsFake(b.rule)
-			s := fakeSuite(t, f, cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner)
+			s := fakeSuite(t, f, allRoomsCaps...)
 			var target *roomCase
 			for _, c := range allRoomCases(s) {
 				if c.name == b.caseName {
@@ -199,8 +235,8 @@ func TestConformanceRoomsCasesFailWhenTheirRuleIsBroken(t *testing.T) {
 func TestConformanceRoomTierProbesFailWhenATierIsNotChecked(t *testing.T) {
 	run := func(rule string) (failed bool) {
 		f := newRoomsFake(rule)
-		s := fakeSuite(t, f, cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner)
-		for _, p := range roomTierProbes() {
+		s := fakeSuite(t, f, allRoomsCaps...)
+		for _, p := range append(roomTierProbes(), invitesTierProbes()...) {
 			rt := &recT{name: p.route}
 			s.checkTierProbe(rt, p)
 			failed = failed || rt.failed()
@@ -247,10 +283,41 @@ func TestConformanceARoomsOnlyServerRunsGreenAndNamesWhatItSkipped(t *testing.T)
 
 func TestConformanceAFullRoomsServerRunsGreenAndCleansUp(t *testing.T) {
 	f := newRoomsFake()
-	s := fakeSuite(t, f, cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner)
-	s.runFamilies(t, familiesNamed("tiers", "rooms", "rooms-owner"))
+	s := fakeSuite(t, f, allRoomsCaps...)
+	s.runFamilies(t, familiesNamed("tiers", "rooms", "rooms-owner", "rooms-invites"))
 	s.cleanupRooms()
 	assertNothingLeft(t, f)
+}
+
+// A contract 1.6 server (rooms and rooms.owner, no rooms.invites) passes the whole
+// run: the rooms-invites family and each of its cases are skipped as "needs
+// rooms.invites", the route-coverage check expects none of the 1.7 routes, and no
+// 1.7 route is called.
+func TestConformanceA16ServerSkipsTheInvitesFamilyCleanly(t *testing.T) {
+	f := newRoomsFake()
+	s := fakeSuite(t, f, cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner)
+	s.runFamilies(t, familiesNamed("tiers", "rooms", "rooms-owner", "rooms-invites"))
+	skipped := map[string]string{}
+	for _, k := range s.skips {
+		skipped[k.name[strings.LastIndex(k.name, "/")+1:]] = k.reason
+	}
+	if reason := skipped["rooms-invites"]; reason != needs(cockpitapi.CapabilityRoomsInvites) {
+		t.Errorf("the rooms-invites family: skipped for %q, want %q", reason, needs(cockpitapi.CapabilityRoomsInvites))
+	}
+	for _, c := range s.roomsInvitesCases() {
+		if m := s.missing(c.caps); len(m) != 1 || m[0] != cockpitapi.CapabilityRoomsInvites {
+			t.Errorf("%s needs %v of a 1.6 server, want only %s", c.name, m, cockpitapi.CapabilityRoomsInvites)
+		}
+	}
+	for _, q := range s.rec.seen {
+		switch q.route {
+		case cockpitapi.RouteRoomsAccept, cockpitapi.RouteRoomsSeatInvites, cockpitapi.RouteRoomsRelayStarted:
+			t.Errorf("a run against a 1.6 server called %s %s", q.method, q.route)
+		}
+	}
+	if line, rejected := skipSummary(s.skips); len(rejected) != 0 {
+		t.Errorf("skip summary %q, rejected %v", line, rejected)
+	}
 }
 
 // The cleanup does not depend on the cases having finished: a case that stopped

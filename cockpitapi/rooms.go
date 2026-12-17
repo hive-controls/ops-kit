@@ -34,7 +34,8 @@ type WatcherInfo struct {
 // the reply's Renamed carries that default. A handle the caller names is given
 // when it is free, or when its holder is on the same machine and silent (no
 // contact for 24 hours and no queued or running turn); a handle whose holder is
-// live is 409. Lane and Alias are plain attributes of the seat; Repo and
+// live is 409, and so is a handle an invite holds (contract 1.7, see
+// rooms_invites.go). Lane and Alias are plain attributes of the seat; Repo and
 // Runtime are kept for display. A Handle or Alias that is a reserved handle
 // (ReservedHandle) is 400, and a default handle the server makes is never one. A MachineID that is not the one the machine
 // token is bound to is 403, as on every machine-tier write.
@@ -100,6 +101,9 @@ type TakeSeatResponse struct {
 // lifecycle, one of RoomStatusOpen, RoomStatusPaused and RoomStatusClosed. A
 // contract 1.5 server always sends both. A client reads State, and falls back
 // to Status only for a server older than 1.5, which may have sent one of them.
+//
+// Lead (contract 1.7) is the handle of the room's lead, empty when the owner
+// leads (see the lead rules on the Ask* states, rooms_state.go).
 type RoomSummary struct {
 	ID            string     `json:"id"`
 	Name          string     `json:"name"`
@@ -109,6 +113,7 @@ type RoomSummary struct {
 	WaitingReason string     `json:"waiting_reason,omitempty"`
 	MemberCount   int        `json:"member_count,omitempty"`
 	Members       []SeatInfo `json:"members,omitempty"`
+	Lead          string     `json:"lead,omitempty"`
 }
 
 // RoomListResponse is the reply to GET RouteRooms and RouteRoomsListed.
@@ -154,6 +159,10 @@ type RoomPinLine struct {
 // them for a seat's ask to the owner. Ask is the state of such an ask, one of
 // the Ask* values (see there), empty for a message that is not one. TurnID joins a message
 // to the turn that started or answered it. Up and Down count its reactions.
+//
+// AskTo and Forward (contract 1.7): AskTo is the lead's handle when the ask
+// went to the room's lead, empty when it went to the owner; Forward is the seq
+// of the ask that a lead's ask passes on (PostRoomRequest.Forward).
 type RoomMessageRecord struct {
 	Seq      int      `json:"seq"`
 	Author   string   `json:"author,omitempty"`
@@ -168,6 +177,8 @@ type RoomMessageRecord struct {
 	TurnID   int64    `json:"turn_id,omitempty"`
 	Up       int      `json:"up,omitempty"`
 	Down     int      `json:"down,omitempty"`
+	AskTo    string   `json:"ask_to,omitempty"`
+	Forward  int      `json:"forward,omitempty"`
 }
 
 // RoomBrief is a room's stored briefing object. Author is the seat that wrote
@@ -191,6 +202,9 @@ type RoomBrief struct {
 // Prompts (what waits on the owner). The pointers are absent only on a server
 // that does not know the field; 0 is a value. This GET never moves a read
 // cursor or writes anything.
+//
+// Invites (contract 1.7) are the room's invites that are pending or open,
+// never with their Code.
 type RoomDetailResponse struct {
 	Room       RoomSummary  `json:"room"`
 	Brief      *RoomBrief   `json:"brief,omitempty"`
@@ -200,6 +214,7 @@ type RoomDetailResponse struct {
 	LastSeq    int          `json:"last_seq,omitempty"`
 	Turns      []RoomTurn   `json:"turns,omitempty"`
 	Prompts    []RoomPrompt `json:"prompts,omitempty"`
+	Invites    []RoomInvite `json:"invites,omitempty"`
 }
 
 // ReadRoomResponse is the reply to POST RouteRoomsRead. A contract 1.5 server
@@ -234,11 +249,22 @@ type ReadRoomResponse struct {
 // Text is at most RoomMaxTextBytes and Doing RoomMaxDoingBytes (413 beyond, and
 // nothing stored); a seat that is muted, removed or not a member is 403, and a
 // closed room is 409.
+//
+// Forward (contract 1.7, optional) is the seq of an open ask to the lead that
+// the lead passes on to the owner. Only the room's lead may send it: 403 for
+// another seat, 409 for a seq that is not an open ask to the poster. The post
+// is then an ask to the owner whatever its text says (Ask open, AskTo empty,
+// Forward set) and the forwarded ask stays open. An owner's message that
+// answers the lead's ask (it mentions the lead) also answers the forwarded ask
+// and starts a turn for the seat that asked it, as if the message mentioned
+// that seat too. A server without CapabilityRoomsInvites ignores the field, so
+// a client sends it only to one that advertises it.
 type PostRoomRequest struct {
 	RoomTarget
-	ID    string `json:"id"`
-	Text  string `json:"text"`
-	Doing string `json:"doing"`
+	ID      string `json:"id"`
+	Text    string `json:"text"`
+	Doing   string `json:"doing"`
+	Forward int    `json:"forward,omitempty"`
 }
 
 // PostRoomResponse is the reply to POST RouteRoomsPost.
@@ -284,13 +310,23 @@ type RoomActionResponse struct {
 }
 
 // RequestRoomPayload requests joining a listed room or proposing a new room.
+//
+// Invites (contract 1.7) are the invites the request asks for (see
+// rooms_invites.go). A create request may hold them next to Members, at most
+// RoomMaxProposedMembers of the two together (400 beyond); approving it makes
+// the asking seat the room's lead. A request of RequestKindInvite names Room and
+// holds 1 to RoomMaxProposedMembers invites (400 otherwise), and only the
+// room's lead may send one (403 for another seat). A join request holds none
+// (400). A server without CapabilityRoomsInvites ignores the field, so a client
+// sends it only to one that advertises it.
 type RequestRoomPayload struct {
 	RoomTarget
-	Kind    string   `json:"kind"`
-	Name    string   `json:"name,omitempty"`
-	Purpose string   `json:"purpose,omitempty"`
-	Members []string `json:"members,omitempty"`
-	Note    string   `json:"note,omitempty"`
+	Kind    string       `json:"kind"`
+	Name    string       `json:"name,omitempty"`
+	Purpose string       `json:"purpose,omitempty"`
+	Members []string     `json:"members,omitempty"`
+	Note    string       `json:"note,omitempty"`
+	Invites []InviteSpec `json:"invites,omitempty"`
 }
 
 // RequestRoomResponse is the reply to POST RouteRoomsRequest.
@@ -312,21 +348,27 @@ type RequestRoomResponse struct {
 // that asked, as the request sent them (RequestRoomPayload). A server sends
 // them for a create request wherever the request is shown, so that the owner
 // sees what they approve; a join request has neither.
+//
+// Invites (contract 1.7) are the invites a create or invite request asks for,
+// as it sent them, with MachineID filled; a server sends them wherever the
+// request is shown, never with a code. Approving the request approves exactly
+// these, and denying it revokes them.
 type RoomRequestSummary struct {
-	ID          string   `json:"id"`
-	Status      string   `json:"status"`
-	Kind        string   `json:"kind"`
-	Room        string   `json:"room,omitempty"`
-	RoomName    string   `json:"room_name,omitempty"`
-	Name        string   `json:"name,omitempty"`
-	ApprovedVia string   `json:"approved_via,omitempty"`
-	ResultRoom  string   `json:"result_room,omitempty"`
-	Reason      string   `json:"reason,omitempty"`
-	Seat        string   `json:"seat,omitempty"`
-	Note        string   `json:"note,omitempty"`
-	CreatedAt   string   `json:"created_at,omitempty"`
-	Purpose     string   `json:"purpose,omitempty"`
-	Members     []string `json:"members,omitempty"`
+	ID          string       `json:"id"`
+	Status      string       `json:"status"`
+	Kind        string       `json:"kind"`
+	Room        string       `json:"room,omitempty"`
+	RoomName    string       `json:"room_name,omitempty"`
+	Name        string       `json:"name,omitempty"`
+	ApprovedVia string       `json:"approved_via,omitempty"`
+	ResultRoom  string       `json:"result_room,omitempty"`
+	Reason      string       `json:"reason,omitempty"`
+	Seat        string       `json:"seat,omitempty"`
+	Note        string       `json:"note,omitempty"`
+	CreatedAt   string       `json:"created_at,omitempty"`
+	Purpose     string       `json:"purpose,omitempty"`
+	Members     []string     `json:"members,omitempty"`
+	Invites     []InviteSpec `json:"invites,omitempty"`
 }
 
 // RoomRequestListResponse is the reply to GET RouteRoomsRequests.

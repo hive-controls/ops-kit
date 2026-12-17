@@ -174,6 +174,33 @@ func TestMarshalGolden(t *testing.T) {
 		{"RoomRequestSummaryCreate", RoomRequestSummary{ID: "q1", Status: RequestStatusPending, Kind: RequestKindCreate, Name: "n", Seat: "a", Note: "n", CreatedAt: "2026-01-02T03:04:05Z", Purpose: "p", Members: []string{"a", "b"}}, func() any { return new(RoomRequestSummary) }},
 		{"RelayTurnForced", RelayTurn{TurnID: int64(7), Room: "r", Handle: "h", WakeKind: WakeKindT3, Prompt: "p", Trigger: TurnTriggerOwner}, func() any { return new(RelayTurn) }},
 		{"ReadRoomResponseForced", ReadRoomResponse{TurnTrigger: TurnTriggerOwner}, func() any { return new(ReadRoomResponse) }},
+
+		// Contract 1.7 additions. Every entry above must stay byte-identical.
+		{"InviteSpecFull", InviteSpec{AutoStart: true, Brief: "b", MachineID: "m", Model: "mo", Provider: "pr", Repo: "r", Seat: "s"}, func() any { return new(InviteSpec) }},
+		{"InviteSpecMinimal", InviteSpec{Seat: "s"}, func() any { return new(InviteSpec) }},
+		{"RoomInviteFull", RoomInvite{ID: "inv-1", Room: "r", Status: InviteOpen, AskedBy: "lead", ExpiresAt: "2026-01-03T03:04:05Z", Code: "c0de", Start: StartFailed, Reason: "no such repo", ThreadID: "th", InviteSpec: InviteSpec{AutoStart: true, MachineID: "m", Repo: "r", Seat: "s"}}, func() any { return new(RoomInvite) }},
+		{"RoomInviteMinimal", RoomInvite{ID: "inv-1", Status: InvitePending, InviteSpec: InviteSpec{Seat: "s"}}, func() any { return new(RoomInvite) }},
+		{"InviteListResponseEmpty", InviteListResponse{Invites: []RoomInvite{}}, func() any { return new(InviteListResponse) }},
+		{"AcceptInviteRequestFull", AcceptInviteRequest{Code: "c0de", MachineID: "m", Repo: "r", Runtime: "rt", SessionID: "s", WakeAddress: "wa", WakeKind: WakeKindT3}, func() any { return new(AcceptInviteRequest) }},
+		{"AcceptInviteRequestMinimal", AcceptInviteRequest{Code: "c0de", MachineID: "m"}, func() any { return new(AcceptInviteRequest) }},
+		{"AcceptInviteResponseFull", AcceptInviteResponse{Seat: SeatInfo{Handle: "s"}, Room: RoomSummary{ID: "i", Name: "n", Purpose: "p", Lead: "lead"}, Invite: RoomInvite{ID: "inv-1", Status: InviteAccepted, InviteSpec: InviteSpec{Brief: "b", Seat: "s"}}}, func() any { return new(AcceptInviteResponse) }},
+		{"RelayStartFull", RelayStart{Invite: "inv-1", Room: "r", Seat: "s", Code: "c0de", Repo: "re", Provider: "pr", Model: "mo"}, func() any { return new(RelayStart) }},
+		{"RelayStartResultFailed", RelayStartResult{Invite: "inv-1", MachineID: "m", Reason: "no such repo"}, func() any { return new(RelayStartResult) }},
+		{"RelayStartResultStarted", RelayStartResult{Invite: "inv-1", MachineID: "m", OK: true, ThreadID: "th"}, func() any { return new(RelayStartResult) }},
+		{"RelayClaimRequestStarts", RelayClaimRequest{Label: "m1", MachineID: "m1", RelayStartedAt: "2026-01-02T03:04:05Z", Repos: []string{"r"}, Runtimes: []string{}, StartSessions: true}, func() any { return new(RelayClaimRequest) }},
+		{"RelayClaimResponseStarts", RelayClaimResponse{Turns: []RelayTurn{}, Starts: []RelayStart{{Invite: "inv-1", Room: "r", Seat: "s", Code: "c0de", Repo: "re"}}}, func() any { return new(RelayClaimResponse) }},
+		{"RelayClaimResponseNoStarts", RelayClaimResponse{Turns: []RelayTurn{}}, func() any { return new(RelayClaimResponse) }},
+		{"RoomSummaryLead", RoomSummary{ID: "i", Name: "n", Lead: "lead"}, func() any { return new(RoomSummary) }},
+		{"RoomMessageRecordForward", RoomMessageRecord{Seq: 9, Author: "lead", Kind: MessageKindSeat, Mentions: []string{OwnerMention}, Ask: AskOpen, Forward: 7}, func() any { return new(RoomMessageRecord) }},
+		{"RoomMessageRecordAskToLead", RoomMessageRecord{Seq: 7, Author: "a", Kind: MessageKindSeat, Mentions: []string{OwnerMention}, Ask: AskOpen, AskTo: "lead"}, func() any { return new(RoomMessageRecord) }},
+		{"PostRoomRequestForward", PostRoomRequest{RoomTarget: RoomTarget{Room: "rm", Seat: "lead"}, ID: "id", Text: "t", Doing: "d", Forward: 7}, func() any { return new(PostRoomRequest) }},
+		{"RequestRoomPayloadInvite", RequestRoomPayload{RoomTarget: RoomTarget{Room: "rm", Seat: "lead"}, Kind: RequestKindInvite, Invites: []InviteSpec{{Brief: "b", Seat: "s"}}}, func() any { return new(RequestRoomPayload) }},
+		{"RoomRequestSummaryInvites", RoomRequestSummary{ID: "q1", Status: RequestStatusPending, Kind: RequestKindCreate, Name: "n", Seat: "lead", Members: []string{"a"}, Invites: []InviteSpec{{MachineID: "m", Seat: "s"}}}, func() any { return new(RoomRequestSummary) }},
+		{"RoomDetailResponseInvites", RoomDetailResponse{Room: RoomSummary{ID: "i", Name: "n", Lead: "lead"}, Invites: []RoomInvite{{ID: "inv-1", Status: InviteOpen, ExpiresAt: "2026-01-03T03:04:05Z", InviteSpec: InviteSpec{MachineID: "m", Seat: "s"}}}}, func() any { return new(RoomDetailResponse) }},
+		{"RoomOwnerRequestInvite", RoomOwnerRequest{Invites: []InviteSpec{{MachineID: "m", Seat: "s"}}, Room: "r"}, func() any { return new(RoomOwnerRequest) }},
+		{"RoomOwnerRequestRevokeInvite", RoomOwnerRequest{Invite: "inv-1"}, func() any { return new(RoomOwnerRequest) }},
+		{"RoomOwnerRequestSetLead", RoomOwnerRequest{Room: "r", Seat: "lead"}, func() any { return new(RoomOwnerRequest) }},
+		{"RoomOwnerResponseInvites", RoomOwnerResponse{Room: "r", Invites: []RoomInvite{{ID: "inv-1", Status: InviteOpen, Code: "c0de", InviteSpec: InviteSpec{MachineID: "m", Seat: "s"}}}}, func() any { return new(RoomOwnerResponse) }},
 	}
 	goldens := loadTypeGoldens(t)
 	if len(goldens) != len(cases) {
@@ -318,7 +345,7 @@ func TestErrorBodyAndMeta(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = `{"contract_version":"1.6","server_version":"1.2.3","mode":"standalone","capabilities":["bus","rooms"]}`
+	const want = `{"contract_version":"1.7","server_version":"1.2.3","mode":"standalone","capabilities":["bus","rooms"]}`
 	if string(got) != want {
 		t.Fatalf("meta JSON\n got: %s\nwant: %s", got, want)
 	}
@@ -340,6 +367,9 @@ func TestRoutes(t *testing.T) {
 		"/v1/rooms":                 RouteRooms,
 		"/v1/rooms/listed":          RouteRoomsListed,
 		"/v1/rooms/seats/take":      RouteRoomsSeatsTake,
+		"/v1/rooms/seats/accept":    RouteRoomsAccept,
+		"/v1/rooms/seats/invites":   RouteRoomsSeatInvites,
+		"/v1/rooms/relay/started":   RouteRoomsRelayStarted,
 		"/v1/rooms/read":            RouteRoomsRead,
 		"/v1/rooms/post":            RouteRoomsPost,
 		"/v1/rooms/brief":           RouteRoomsBrief,
@@ -366,8 +396,8 @@ func TestRoutes(t *testing.T) {
 			t.Errorf("route = %q, want %q", got, want)
 		}
 	}
-	if ContractVersion != "1.6" {
-		t.Errorf("ContractVersion = %q, want 1.6", ContractVersion)
+	if ContractVersion != "1.7" {
+		t.Errorf("ContractVersion = %q, want 1.7", ContractVersion)
 	}
 }
 
@@ -528,6 +558,10 @@ func TestV2Constants(t *testing.T) {
 		{"force_turn", RoomOwnerForceTurn}, {"pause", RoomOwnerPause}, {"close", RoomOwnerClose}, {"mute", RoomOwnerMute},
 		{"delete_seat", RoomOwnerDeleteSeat}, {"set_budget", RoomOwnerSetBudget}, {"dismiss", RoomOwnerDismiss},
 		{"confirm_request", RoomOwnerConfirmRequest}, {"deny_request", RoomOwnerDenyRequest},
+		{"rooms.invites", CapabilityRoomsInvites}, {"invite", RequestKindInvite},
+		{"invite", RoomOwnerInvite}, {"show_invite", RoomOwnerShowInvite}, {"revoke_invite", RoomOwnerRevokeInvite}, {"set_lead", RoomOwnerSetLead},
+		{"pending", InvitePending}, {"open", InviteOpen}, {"accepted", InviteAccepted}, {"expired", InviteExpired}, {"revoked", InviteRevoked},
+		{"waiting", StartWaiting}, {"starting", StartStarting}, {"started", StartStarted}, {"failed", StartFailed},
 	} {
 		if c.got != c.want {
 			t.Errorf("constant = %q, want %q", c.got, c.want)
@@ -558,11 +592,13 @@ func TestRoomOwnerRequestKeysAreSorted(t *testing.T) {
 	}
 }
 
-// TestRoomOwnerActionsAreDistinct: thirteen actions, each its own path segment.
+// TestRoomOwnerActionsAreDistinct: seventeen actions (four of contract 1.7),
+// each its own path segment.
 func TestRoomOwnerActionsAreDistinct(t *testing.T) {
 	actions := []string{RoomOwnerCreate, RoomOwnerAddMember, RoomOwnerRemoveMember, RoomOwnerSend, RoomOwnerForceTurn,
 		RoomOwnerPause, RoomOwnerClose, RoomOwnerMute, RoomOwnerDeleteSeat, RoomOwnerSetBudget, RoomOwnerDismiss,
-		RoomOwnerConfirmRequest, RoomOwnerDenyRequest}
+		RoomOwnerConfirmRequest, RoomOwnerDenyRequest,
+		RoomOwnerInvite, RoomOwnerShowInvite, RoomOwnerRevokeInvite, RoomOwnerSetLead}
 	seen := map[string]bool{}
 	for _, a := range actions {
 		if a == "" || strings.ContainsAny(a, "/? ") || seen[a] {
@@ -570,8 +606,8 @@ func TestRoomOwnerActionsAreDistinct(t *testing.T) {
 		}
 		seen[a] = true
 	}
-	if len(actions) != 13 {
-		t.Errorf("%d owner actions, want 13", len(actions))
+	if len(actions) != 17 {
+		t.Errorf("%d owner actions, want 17", len(actions))
 	}
 }
 

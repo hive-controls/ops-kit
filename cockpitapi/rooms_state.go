@@ -106,6 +106,24 @@ func ReservedHandle(h string) bool {
 // is open until it is answered, by a later message from the owner that mentions
 // the asking seat ("@handle"), or dismissed (RoomOwnerDismiss). An owner message
 // that does not mention the asker answers nothing.
+//
+// A room with a lead (contract 1.7, RoomSummary.Lead): a seat's message that
+// mentions OwnerMention is an ask to the lead (AskTo the lead's handle), except
+// the lead's own and one the seat posts while it has a turn in the room that is
+// not ended and that the owner caused (a turn with TurnTriggerOwner, or one
+// whose TriggerSeq is a message of MessageKindOwner; judged before the post ends
+// that turn): those go to the owner, as in a room with no lead. An ask to the lead is not a prompt of the room; it starts a turn for the
+// lead as a mention of the lead would (the same rules, the same budget), and
+// PostRoomResponse.Notes says that the ask went to the lead. It is answered by a
+// later message of the lead or of the owner that mentions the asking seat, or
+// dismissed by the owner. The lead may pass it on (PostRoomRequest.Forward).
+// Failed turns and a spent budget still wait on the owner.
+//
+// The lead changes only by the owner: approving a create request makes the
+// seat that asked the lead, and RoomOwnerSetLead sets or clears it. A lead that
+// leaves the room, is removed from it or is deleted is no longer the lead. When
+// a seat stops being the lead, for any of these reasons, every open ask to it
+// becomes an ask to the owner (AskTo empty, a prompt).
 const (
 	AskOpen      = "open"
 	AskAnswered  = "answered"
@@ -114,7 +132,8 @@ const (
 
 // Prompt kinds, RoomPrompt.Kind: what waits on the owner.
 const (
-	// PromptAsk: an open ask. Seq is the message, Seat who asked.
+	// PromptAsk: an open ask to the owner (not one to the lead, contract 1.7).
+	// Seq is the message, Seat who asked.
 	PromptAsk = "ask"
 	// PromptFailed: a turn failed and was not dismissed. TurnID is the turn.
 	PromptFailed = "failed"
@@ -123,9 +142,12 @@ const (
 )
 
 // Request kinds and statuses, RoomRequestSummary.Kind and .Status.
+// RequestKindInvite (contract 1.7): the lead asks for invites to its room
+// (RequestRoomPayload.Invites).
 const (
 	RequestKindJoin   = "join"
 	RequestKindCreate = "create"
+	RequestKindInvite = "invite"
 
 	RequestStatusPending  = "pending"
 	RequestStatusApproved = "approved"

@@ -109,3 +109,28 @@ RoomOwnerResponseEmpty	{}
 RoomRequestSummaryCreate	{"id":"q1","status":"pending","kind":"create","name":"n","seat":"a","note":"n","created_at":"2026-01-02T03:04:05Z","purpose":"p","members":["a","b"]}
 RelayTurnForced	{"turn_id":7,"room":"r","handle":"h","wake_kind":"t3","text":"p","trigger":"owner"}
 ReadRoomResponseForced	{"turn_trigger":"owner"}
+InviteSpecFull	{"auto_start":true,"brief":"b","machine_id":"m","model":"mo","provider":"pr","repo":"r","seat":"s"}
+InviteSpecMinimal	{"seat":"s"}
+RoomInviteFull	{"id":"inv-1","room":"r","status":"open","asked_by":"lead","expires_at":"2026-01-03T03:04:05Z","code":"c0de","start":"failed","reason":"no such repo","thread_id":"th","auto_start":true,"machine_id":"m","repo":"r","seat":"s"}
+RoomInviteMinimal	{"id":"inv-1","status":"pending","seat":"s"}
+InviteListResponseEmpty	{"invites":[]}
+AcceptInviteRequestFull	{"code":"c0de","machine_id":"m","repo":"r","runtime":"rt","session_id":"s","wake_address":"wa","wake_kind":"t3"}
+AcceptInviteRequestMinimal	{"code":"c0de","machine_id":"m"}
+AcceptInviteResponseFull	{"seat":{"handle":"s"},"room":{"id":"i","name":"n","purpose":"p","lead":"lead"},"invite":{"id":"inv-1","status":"accepted","brief":"b","seat":"s"}}
+RelayStartFull	{"invite":"inv-1","room":"r","seat":"s","code":"c0de","repo":"re","provider":"pr","model":"mo"}
+RelayStartResultFailed	{"invite":"inv-1","machine_id":"m","ok":false,"reason":"no such repo"}
+RelayStartResultStarted	{"invite":"inv-1","machine_id":"m","ok":true,"thread_id":"th"}
+RelayClaimRequestStarts	{"label":"m1","machine_id":"m1","relay_started_at":"2026-01-02T03:04:05Z","repos":["r"],"runtimes":[],"start_sessions":true}
+RelayClaimResponseStarts	{"turns":[],"starts":[{"invite":"inv-1","room":"r","seat":"s","code":"c0de","repo":"re"}]}
+RelayClaimResponseNoStarts	{"turns":[]}
+RoomSummaryLead	{"id":"i","name":"n","lead":"lead"}
+RoomMessageRecordForward	{"seq":9,"author":"lead","kind":"seat","mentions":["owner"],"ask":"open","forward":7}
+RoomMessageRecordAskToLead	{"seq":7,"author":"a","kind":"seat","mentions":["owner"],"ask":"open","ask_to":"lead"}
+PostRoomRequestForward	{"room":"rm","seat":"lead","id":"id","text":"t","doing":"d","forward":7}
+RequestRoomPayloadInvite	{"room":"rm","seat":"lead","kind":"invite","invites":[{"brief":"b","seat":"s"}]}
+RoomRequestSummaryInvites	{"id":"q1","status":"pending","kind":"create","name":"n","seat":"lead","members":["a"],"invites":[{"machine_id":"m","seat":"s"}]}
+RoomDetailResponseInvites	{"room":{"id":"i","name":"n","lead":"lead"},"invites":[{"id":"inv-1","status":"open","expires_at":"2026-01-03T03:04:05Z","machine_id":"m","seat":"s"}]}
+RoomOwnerRequestInvite	{"invites":[{"machine_id":"m","seat":"s"}],"room":"r"}
+RoomOwnerRequestRevokeInvite	{"invite":"inv-1"}
+RoomOwnerRequestSetLead	{"room":"r","seat":"lead"}
+RoomOwnerResponseInvites	{"room":"r","invites":[{"id":"inv-1","status":"open","code":"c0de","machine_id":"m","seat":"s"}]}

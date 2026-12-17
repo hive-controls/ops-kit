@@ -78,6 +78,10 @@ package cockpit_test
 //	                                   actions, so against a server that advertises
 //	                                   rooms alone they are skipped as "needs
 //	                                   rooms.owner" and only the seat cases run.
+//	                                   "rooms.invites" (contract 1.7) has the
+//	                                   rooms-invites family
+//	                                   (conformance_rooms_invites_test.go); a 1.6
+//	                                   server skips it as "needs rooms.invites".
 //
 // Run it locally against a server built from the sibling repository:
 //
@@ -146,6 +150,9 @@ package cockpit_test
 //	POST   RouteRoomsRequest       RequestRoom                rooms/a-create-request-shows-what-it-proposes
 //	GET    RouteRoomsRequests      ListRoomRequests           rooms/a-create-request-shows-what-it-proposes
 //	POST   RouteRoomsOwner/{action} (raw: no client method)  rooms-owner/*, and the arrangement of every room case
+//	POST   RouteRoomsAccept        (raw: no client method)    rooms-invites/*
+//	POST   RouteRoomsSeatInvites   (raw: no client method)    rooms-invites/*
+//	POST   RouteRoomsRelayStarted  (raw: no client method)    rooms-invites/a-daemon-start-*
 //	rooms routes not exercised: RouteRoomsListed, RouteRoomsJoin, RouteRoomsLeave, RouteRoomsPass, RouteRoomsPin,
 //	                               RouteRoomsRequestConfirm, RouteRoomsReact
 //	                               (see conformance_rooms_test.go for what the rooms families leave out)
@@ -241,6 +248,7 @@ var knownCapabilities = map[string]bool{
 	cockpitapi.CapabilityFleetIndex:      true,
 	cockpitapi.CapabilityRooms:           true,
 	cockpitapi.CapabilityRoomsOwner:      true,
+	cockpitapi.CapabilityRoomsInvites:    true,
 }
 
 // testedCapabilities is the capabilities this suite has cases for. A capability
@@ -254,6 +262,7 @@ var testedCapabilities = map[string]bool{
 	cockpitapi.CapabilityFleetIndex:      true,
 	cockpitapi.CapabilityRooms:           true,
 	cockpitapi.CapabilityRoomsOwner:      true,
+	cockpitapi.CapabilityRoomsInvites:    true,
 }
 
 // parseRequire reads OPSKIT_CONFORMANCE_REQUIRE. set says whether the variable
@@ -628,6 +637,14 @@ func suiteFamilies() []family {
 		{name: "rooms-owner", caps: []string{cockpitapi.CapabilityRoomsOwner},
 			routes: []string{http.MethodPost + " " + cockpitapi.RouteRoomsOwner + "/{action}"},
 			run:    (*suite).roomsOwnerFamily},
+		{name: "rooms-invites", caps: []string{cockpitapi.CapabilityRoomsInvites},
+			routes: []string{
+				http.MethodPost + " " + cockpitapi.RouteRoomsAccept,
+				http.MethodPost + " " + cockpitapi.RouteRoomsSeatInvites,
+				http.MethodPost + " " + cockpitapi.RouteRoomsRelayStarted,
+			},
+			tierProbes: invitesTierProbes(),
+			run:        (*suite).roomsInvitesFamily},
 		{name: "session-end", run: (*suite).sessionEndFamily},
 	}
 }

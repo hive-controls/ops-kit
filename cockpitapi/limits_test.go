@@ -43,7 +43,7 @@ func TestSharedLimits(t *testing.T) {
 		{"RoomReadMaxUnread", RoomReadMaxUnread, 30},
 		{"RoomRecentTurns", RoomRecentTurns, 20},
 		{"RoomMaxMentions", RoomMaxMentions, 8},
-		{"RoomMaxTurnBudget", RoomMaxTurnBudget, 10},
+		{"RoomMaxTurnBudget", RoomMaxTurnBudget, 30},
 		{"RoomDefaultTurnBudget", RoomDefaultTurnBudget, 6},
 	} {
 		if c.got != c.want {

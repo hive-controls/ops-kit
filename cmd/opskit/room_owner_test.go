@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -273,7 +274,7 @@ func TestRoomOwnerUsageErrorsReachNothing(t *testing.T) {
 		{"close", "--room", "r1", "--seat", "alpha"},
 		{"add-member", "--room", "r1"},
 		{"dismiss", "--room", "r1", "--seq", "2", "--turn", "3"},
-		{"set-budget", "--room", "r1", "--budget", "11"},
+		{"set-budget", "--room", "r1", "--budget", fmt.Sprint(cockpitapi.RoomMaxTurnBudget + 1)},
 		{"send", "--room", "r1", "--text", "a", "--text-file", "x"},
 		{"send", "--room", "--text", "a"},
 		{"pause", "r1"},
