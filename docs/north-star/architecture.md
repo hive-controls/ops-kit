@@ -1,6 +1,6 @@
 # `ops-kit` Architecture & Invariants
 
-**`ops-kit` (`opskit`)** is a single static Go binary (`go1.26.3`, zero Bash in runtime hot paths) that acts as the vendor-neutral agent-operations kernel across AI coding harnesses and operating systems (**macOS, Linux, Windows**).
+**`ops-kit` (`opskit`)** is a single static Go binary (`go1.26.12`, zero Bash in runtime hot paths) that acts as the vendor-neutral agent-operations kernel across AI coding harnesses and operating systems (**macOS, Linux, Windows**).
 
 ---
 

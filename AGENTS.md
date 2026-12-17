@@ -8,7 +8,7 @@
   4. **Mechanical Enforcement & Honest State:** Enforce security and hygiene at deterministic boundaries (Go AST, staged-blob `git-gate`, zero-shell MCP proxy, secret refs), never prompt prose; report honest mechanism state (`absent | present-inert | armed | live`).
   5. **Local-First & Token-Disciplined:** Stay instant and 100% functional offline (optional Cockpit pairing), keeping always-on context aggressively bounded in every session.
 - **Architecture, Vision & Review Charter:** See [Review Charter](docs/north-star/review-charter.md), [Architecture & Invariants](docs/north-star/architecture.md), and [ADRs](docs/adr/) ([ADR-0001](docs/adr/0001-v1-foundation-decisions.md)–[ADR-0006](docs/adr/0006-agents-as-pack-content.md); [ADR-0007](docs/adr/0007-cockpit-v2-control-plane.md), Accepted; [ADR-0008](docs/adr/0008-remote-approval-queue.md), Proposed). Every PR and code-review agent MUST evaluate changes against [docs/north-star/review-charter.md](docs/north-star/review-charter.md).
-- **Stack:** Go `1.26.3`, single static binary (`./cmd/opskit`), stdlib `os.Args` + `flag.FlagSet` dispatch, embedded JSON Schemas (`schema/`).
+- **Stack:** Go `1.26.12`, single static binary (`./cmd/opskit`), stdlib `os.Args` + `flag.FlagSet` dispatch, embedded JSON Schemas (`schema/`).
 - **Non-Negotiable Invariants:**
   1. Zero Bash in runtime hot paths; zero committed git symlinks across repos.
   2. Never write plaintext secret values into harness config files on disk (`equip.yaml` stores references only).
