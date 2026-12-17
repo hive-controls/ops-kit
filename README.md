@@ -2,7 +2,7 @@
 
 **`ops-kit`** is a vendor-neutral, single-binary Go kernel (`opskit`) that delivers consistent rules, skills, MCP tooling, AST-enforced safety guardrails, cross-session memory, and push-wake coordination across coding harnesses and operating systems (**macOS, Linux, Windows**).
 
-- **Zero Bash in runtime hot paths** (pure Go `1.26.3`, single static binary, pure-Go `modernc.org/sqlite`, `mvdan.cc/sh/v3/syntax` shell AST)
+- **Zero Bash in runtime hot paths** (pure Go `1.26.12`, single static binary, pure-Go `modernc.org/sqlite`, `mvdan.cc/sh/v3/syntax` shell AST)
 - **Zero committed git symlinks** and **zero plaintext secrets on disk** (`equip.yaml` stores secret references only)
 - **Surgical, comment-preserving config patching** (JSON, JSONC via `hujson`, YAML `Node`, content-owned TOML) backed by SHA-256 compare-and-swap (CAS) + `0600` backups
 - **Standalone offline-first**, with optional pairing to an always-on **Cockpit** HTTP/SSE server for cross-machine coordination
@@ -11,7 +11,7 @@
 
 ## Quickstart
 
-**1. Get the binary.** No release has been published yet, so install from source. You need Go `1.26.3` or newer.
+**1. Get the binary.** No release has been published yet, so install from source. You need Go `1.26.12` or newer.
 
 ```bash
 go install github.com/hive-controls/ops-kit/cmd/opskit@latest

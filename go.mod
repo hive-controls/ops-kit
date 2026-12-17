@@ -1,6 +1,6 @@
 module github.com/hive-controls/ops-kit
 
-go 1.26.3
+go 1.26.12
 
 require (
 	github.com/mattn/go-isatty v0.0.24
