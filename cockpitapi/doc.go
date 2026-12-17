@@ -163,8 +163,9 @@ import "time"
 // and .Forward, PostRoomRequest.Forward); daemon starts
 // (RelayClaimRequest.StartSessions, RelayClaimResponse.Starts, RelayStart,
 // RouteRoomsRelayStarted, RelayStartResult); the owner actions invite,
-// show_invite, revoke_invite and set_lead, and the rule that a daemon start is
-// approved only by a person signed in, never by the admin tier. A handle an
+// show_invite, revoke_invite and set_lead; only the owner approves (the seat
+// route RouteRoomsRequestConfirm is 403), and a daemon start only from a human
+// session, never the admin tier. A handle an
 // invite holds is 409 to TakeSeatRequest. RoomMaxTurnBudget rises from 10 to
 // 30; a server without the capability may still refuse more than 10. No 1.6
 // request or type changed its JSON.

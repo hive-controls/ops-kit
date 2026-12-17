@@ -109,21 +109,28 @@ func ReservedHandle(h string) bool {
 //
 // A room with a lead (contract 1.7, RoomSummary.Lead): a seat's message that
 // mentions OwnerMention is an ask to the lead (AskTo the lead's handle), except
-// the lead's own and one the seat posts while it has a turn in the room that is
-// not ended and that the owner caused (a turn with TurnTriggerOwner, or one
-// whose TriggerSeq is a message of MessageKindOwner; judged before the post ends
-// that turn): those go to the owner, as in a room with no lead. An ask to the lead is not a prompt of the room; it starts a turn for the
-// lead as a mention of the lead would (the same rules, the same budget), and
-// PostRoomResponse.Notes says that the ask went to the lead. It is answered by a
-// later message of the lead or of the owner that mentions the asking seat, or
-// dismissed by the owner. The lead may pass it on (PostRoomRequest.Forward).
+// these, which go to the owner as in a room with no lead: the lead's own; one
+// the seat posts while it has a turn in the room that is not ended and that the
+// owner caused (TurnTriggerOwner, or a TriggerSeq that is a message of
+// MessageKindOwner; judged before the post ends that turn); and one posted
+// while the lead cannot answer: its SeatInfo.State is muted, unreachable or
+// empty, or it is silent as TakeSeatRequest says. PostRoomResponse.Notes says
+// when an ask went to the lead, and when it went to the owner because the lead
+// cannot answer.
+//
+// An ask to the lead is not a prompt; it starts a turn for the lead as a
+// mention of the lead would (the same rules, the same budget). It is answered
+// by a later message of the lead or of the owner that mentions the asking seat,
+// or dismissed by the owner. The lead may pass it on (PostRoomRequest.Forward).
 // Failed turns and a spent budget still wait on the owner.
 //
 // The lead changes only by the owner: approving a create request makes the
-// seat that asked the lead, and RoomOwnerSetLead sets or clears it. A lead that
-// leaves the room, is removed from it or is deleted is no longer the lead. When
-// a seat stops being the lead, for any of these reasons, every open ask to it
-// becomes an ask to the owner (AskTo empty, a prompt).
+// seat that asked the lead, and RoomOwnerSetLead sets or clears it; a lead that
+// leaves the room, is removed or is deleted is no longer the lead. Every open
+// ask to a seat becomes an ask to the owner (AskTo empty, a prompt) when the
+// seat stops being the lead, for any reason; when it is muted; and when the
+// turn the ask started for it, or folded into, ends with the lead having posted
+// nothing in the room during that turn.
 const (
 	AskOpen      = "open"
 	AskAnswered  = "answered"

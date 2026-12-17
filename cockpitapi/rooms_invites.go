@@ -15,7 +15,8 @@ package cockpitapi
 //
 // The code. A server returns an open invite's Code, the same each time until
 // the invite is accepted, expires or is revoked, and only: to the seat that
-// asked for it (RouteRoomsSeatInvites), to the owner (RoomOwnerInvite,
+// asked for it (RouteRoomsSeatInvites; for an invite with AutoStart, only once
+// its start failed), to the owner (RoomOwnerInvite,
 // RoomOwnerShowInvite), and to the daemon of the invite's machine in the start
 // it hands out (RelayStart). Nowhere else: not in RoomDetailResponse, a request
 // summary, a transcript, a log line or an error body. It does not keep the code
@@ -51,18 +52,19 @@ package cockpitapi
 // Lifetime (InviteStatus*): an invite in a request is pending; the approval of
 // the request makes it open; the first accept makes it accepted. An open invite
 // expires 24 hours after its approval (ExpiresAt). A pending invite ends with
-// its request: revoked when the request is denied (deleting the asking seat
-// denies it, contract 1.6), expired when it expires. The owner revokes an
-// invite with RoomOwnerRevokeInvite, and closing the room revokes its pending
-// and open invites. An invite that ended never opens again, and its handle is
-// free again.
+// its request: revoked when the request is denied, expired when it expires.
+// The owner revokes an invite with RoomOwnerRevokeInvite; closing the room
+// revokes its pending and open invites, and deleting a seat those it asked for
+// (a session that takes over a silent seat keeps them: it continues that
+// seat). An invite that ended never opens again, and its handle is free again.
 //
-// Who approves a daemon start: a confirm_request of a request that holds an
-// invite with AutoStart, and an invite action with one, count only from a
-// person signed in to the Cockpit (a human session cookie with the server's
-// Origin). From the admin tier they are 403, with an error that says so,
-// because every bearer token on the owner's machine can be reached by its
-// agents (ADR-0008, F12). Every other owner action keeps its tiers.
+// Who approves: only the owner (RoomOwnerConfirmRequest); a seat never does
+// (RouteRoomsRequestConfirm is 403). A confirm_request of a request that holds
+// an invite with AutoStart, and an invite action with one, count only from a
+// human session (a session cookie with the server's Origin); from the admin
+// tier they are 403, with an error that says so, because every bearer token on
+// the owner's machine can be reached by its agents (ADR-0008, F12). Every other
+// owner action keeps its tiers.
 
 // Invite statuses, RoomInvite.Status.
 const (
@@ -77,9 +79,11 @@ const (
 // for one without, and while the invite is pending. An open invite's start is
 // waiting until a claim hands it out, then starting until the daemon reports
 // (RouteRoomsRelayStarted): started, or failed with Reason. A start handed out
-// 20 minutes ago with no result reads as failed, with a reason saying so. A
-// failed start leaves the invite open: its code still works, from any session
-// on its machine.
+// 20 minutes ago with no result reads as failed, and one in starting fails at
+// once when its daemon restarts (a claim with a new RelayStartedAt), each with
+// a reason saying so; a result that arrives later is still recorded while the
+// invite is open. A failed start leaves the invite open: its code still works,
+// from any session on its machine.
 const (
 	StartWaiting  = "waiting"
 	StartStarting = "starting"
@@ -122,7 +126,8 @@ type RoomInvite struct {
 }
 
 // InviteListResponse is the reply to POST RouteRoomsSeatInvites: every invite
-// the seat asked for that is pending or open, with Code on the open ones. The
+// the seat asked for that is pending or open, with Code on the open ones but,
+// for one with AutoStart, only once its start failed. The
 // body is a RoomTarget naming the seat (Room, when set, keeps the invites of
 // that room); a seat not bound to the caller's machine is 403.
 type InviteListResponse struct {
@@ -139,9 +144,10 @@ type InviteListResponse struct {
 //  1. MachineID is the machine the token is bound to, else 403 (as on every
 //     machine-tier write).
 //  2. The session that accepted this invite sends it again: 2xx with the same
-//     reply, and nothing changes (a client retries a lost answer safely).
+//     reply, and nothing changes (a client retries a lost answer safely); 404
+//     once that seat no longer exists.
 //  3. Code is the code of an open invite, else 404, whether the code is
-//     unknown, used, expired or revoked: the answer tells a guess nothing.
+//     unknown, used, expired or revoked.
 //  4. The invite's MachineID is MachineID, else 403, naming the invite's
 //     machine.
 //  5. The session key holds no seat on this machine, else 409 with an error
@@ -181,8 +187,9 @@ type AcceptInviteResponse struct {
 // names Repo among its Repos; to any other claim it hands out nothing and the
 // start keeps waiting. The daemon starts one session in the working folder its
 // own configuration gives Repo, with Provider and Model when set, and gives it
-// Code to accept; it refuses a repo it does not know and reports the failure.
-// It reports the result to RouteRoomsRelayStarted.
+// Code to accept; it refuses a repo it does not know, and starts at most 10
+// sessions an hour on its machine, reporting any other start as failed with a
+// reason saying so. It reports the result to RouteRoomsRelayStarted.
 type RelayStart struct {
 	Invite   string `json:"invite"`
 	Room     string `json:"room"`
@@ -197,9 +204,9 @@ type RelayStart struct {
 // RelayStart. OK true makes the start started; OK false makes it failed with
 // Reason (at most 160 bytes kept) and leaves the invite open. ThreadID is the
 // session the daemon started, when it has one. MachineID and OK are always
-// sent. A server answers 2xx when it recorded the result and also when the
-// start had already ended (a repeat changes nothing, so the client stops
-// retrying); 403 for an invite of another machine; 404 for an invite it does
+// sent. A server answers 2xx when it recorded the result and also when there
+// is nothing to record (a repeat, or an invite that ended), so the client stops
+// retrying; 403 for an invite of another machine; 404 for an invite it does
 // not know or whose start it never handed out. Fields are in sorted JSON-key
 // order.
 type RelayStartResult struct {

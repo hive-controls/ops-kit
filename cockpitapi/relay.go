@@ -71,7 +71,9 @@ type RelayDonePayload struct {
 // allows daemon starts (off by default, per machine). With it the claim's Repos
 // are the repos it may start in; a server keeps the latest claim's two values
 // per machine for the AutoStart check (rooms_invites.go) and hands out starts
-// only to such a claim (RelayStart).
+// only to such a claim (RelayStart). A claim whose two values differ from the
+// stored ones is always stored, also one a server would otherwise answer
+// without storing.
 //
 // What a server does with a claim (contract 1.5):
 //   - MachineID must be the one the machine token is bound to (403 otherwise);

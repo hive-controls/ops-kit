@@ -37,7 +37,8 @@ type WatcherInfo struct {
 // live is 409, and so is a handle an invite holds (contract 1.7, see
 // rooms_invites.go). Lane and Alias are plain attributes of the seat; Repo and
 // Runtime are kept for display. A Handle or Alias that is a reserved handle
-// (ReservedHandle) is 400, and a default handle the server makes is never one. A MachineID that is not the one the machine
+// (ReservedHandle) is 400, and a default handle the server makes is never one,
+// nor one an invite holds. A MachineID that is not the one the machine
 // token is bound to is 403, as on every machine-tier write.
 type TakeSeatRequest struct {
 	Repo        string `json:"repo"`
@@ -254,10 +255,11 @@ type ReadRoomResponse struct {
 // the lead passes on to the owner. Only the room's lead may send it: 403 for
 // another seat, 409 for a seq that is not an open ask to the poster. The post
 // is then an ask to the owner whatever its text says (Ask open, AskTo empty,
-// Forward set) and the forwarded ask stays open. An owner's message that
-// answers the lead's ask (it mentions the lead) also answers the forwarded ask
-// and starts a turn for the seat that asked it, as if the message mentioned
-// that seat too. A server without CapabilityRoomsInvites ignores the field, so
+// Forward set). The forwarded ask stays open, and the two end together:
+// answering or dismissing either, by any route, ends the other. An owner's
+// message that mentions the lead answers every open ask of the lead, and so the
+// asks they forward, and starts a turn for each seat that asked one, as if the
+// message mentioned it. A server without CapabilityRoomsInvites ignores the field, so
 // a client sends it only to one that advertises it.
 type PostRoomRequest struct {
 	RoomTarget
@@ -319,6 +321,12 @@ type RoomActionResponse struct {
 // room's lead may send one (403 for another seat). A join request holds none
 // (400). A server without CapabilityRoomsInvites ignores the field, so a client
 // sends it only to one that advertises it.
+//
+// A request never changes after it is made (contract 1.7). One that repeats a
+// pending request of the same seat (the same kind, and the same room, or for a
+// create the same name) is a duplicate (RequestRoomResponse.Duplicate, the
+// pending request unchanged) only when its invites are equal; otherwise 409,
+// naming the pending request.
 type RequestRoomPayload struct {
 	RoomTarget
 	Kind    string       `json:"kind"`

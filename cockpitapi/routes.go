@@ -128,6 +128,7 @@ const (
 	// It is a seat route of capability CapabilityRooms (the kit's client sends it with the machine
 	// token, as room_manage confirm), not an owner action: the owner decides a request with
 	// RoomOwnerConfirmRequest and RoomOwnerDenyRequest (capability CapabilityRoomsOwner).
+	// With CapabilityRoomsInvites it is always 403 (contract 1.7): a seat never approves a request.
 	RouteRoomsRequestConfirm = "/v1/rooms/request/confirm"
 	// RouteRoomsReact: POST, machine tier. Body ReactRoomRequest, reply RoomActionResponse.
 	RouteRoomsReact = "/v1/rooms/react"

@@ -6,8 +6,10 @@ package cockpit_test
 import (
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/hive-controls/ops-kit/cockpitapi"
@@ -15,8 +17,9 @@ import (
 
 type fkInvite struct {
 	cockpitapi.RoomInvite
-	request string // the request it belongs to, "" for an owner's invite
-	key     string // the session key that accepted it
+	request  string // the request it belongs to, "" for an owner's invite
+	key      string // the session key that accepted it
+	reported bool   // the daemon reported its start
 }
 
 type fkClaim struct {
@@ -66,13 +69,13 @@ func (f *roomsFake) checkSpecs(w http.ResponseWriter, specs []cockpitapi.InviteS
 		}
 		claim := f.claims[sp.MachineID]
 		switch {
-		case !fkHandleRE.MatchString(sp.Seat) || seen[sp.Seat] || sp.MachineID == "" || !names:
+		case !fkHandleRE.MatchString(sp.Seat) || seen[sp.Seat] && !f.brk["dup-invite-handle-ok"] || sp.MachineID == "" || !names:
 			f.fail(w, http.StatusBadRequest, "a bad invite")
 		case cockpitapi.ReservedHandle(sp.Seat) && !f.brk["invite-reserved-ok"]:
 			f.fail(w, http.StatusBadRequest, "that handle is reserved")
 		case f.seats[sp.Seat] != nil || f.inviteHolds(sp.Seat):
 			f.fail(w, http.StatusConflict, "that handle is taken")
-		case !sp.AutoStart && (sp.Provider != "" || sp.Model != ""), sp.AutoStart && sp.Repo == "":
+		case !sp.AutoStart && (sp.Provider != "" || sp.Model != ""), sp.AutoStart && sp.Repo == "" && !f.brk["auto-start-no-repo-ok"]:
 			f.fail(w, http.StatusBadRequest, "provider and model go with auto_start, which needs a repo")
 		case sp.AutoStart && !claim.starts && !f.brk["auto-start-unchecked"]:
 			f.fail(w, http.StatusConflict, "machine "+sp.MachineID+" does not allow daemon starts")
@@ -145,11 +148,91 @@ func (f *roomsFake) dropLead(room *fkRoom, seat string, gone bool) {
 		return
 	}
 	room.lead = ""
+	if !f.brk["lead-asks-stay"] {
+		f.handBack(room, seat)
+	}
+}
+
+// handBack makes every open ask to seat an ask to the owner.
+func (f *roomsFake) handBack(room *fkRoom, seat string) {
 	for i := range room.msgs {
-		if room.msgs[i].askTo == seat && !f.brk["lead-asks-stay"] {
-			room.msgs[i].askTo = ""
+		if m := &room.msgs[i]; m.askTo == seat && m.ask == cockpitapi.AskOpen {
+			m.askTo = ""
 		}
 	}
+}
+
+// settleLeadAsks hands an ask back when the lead's turn it started or folded
+// into ended with no post of the lead (anything but replied).
+func (f *roomsFake) settleLeadAsks() {
+	for _, room := range f.rooms {
+		for _, m := range room.msgs {
+			if m.ask != cockpitapi.AskOpen || m.askTo == "" || m.leadTurn == 0 || f.brk["silent-lead-keeps-asks"] {
+				continue
+			}
+			if st := f.turns[m.leadTurn-1].status; st != cockpitapi.TurnQueued && st != cockpitapi.TurnRunning && st != cockpitapi.TurnReplied {
+				f.handBack(room, m.askTo)
+			}
+		}
+	}
+}
+
+// canAnswer: the lead is not muted, unreachable or empty (the fake keeps no
+// contact times, so it never reads a seat as silent).
+func (f *roomsFake) canAnswer(room *fkRoom, lead string) bool {
+	s := f.seats[lead]
+	if room.muted[lead] || s == nil || s.key == "" {
+		return false
+	}
+	var last *fkTurn
+	for _, t := range f.turns {
+		if t.room == room.id && t.seat == lead {
+			last = t
+		}
+	}
+	return last == nil || last.status != cockpitapi.TurnFailed || last.dismissed
+}
+
+// endAsk ends an ask together with the forward of it, or the ask it forwards.
+func (f *roomsFake) endAsk(room *fkRoom, q *fkMsg, state string) {
+	q.ask = state
+	for i := range room.msgs {
+		if p := &room.msgs[i]; p.ask == cockpitapi.AskOpen && (q.forward == p.seq || p.forward == q.seq) && !f.brk["forward-outlives-ask"] {
+			p.ask = state
+		}
+	}
+}
+
+// repeated answers a request that repeats a pending one of the seat: a
+// duplicate when its invites are equal, else 409. It says whether it answered.
+func (f *roomsFake) repeated(w http.ResponseWriter, seat *fkSeat, in cockpitapi.RequestRoomPayload) bool {
+	if f.brk["request-dup-new"] {
+		return false
+	}
+	specs := append([]cockpitapi.InviteSpec(nil), in.Invites...)
+	for i := range specs {
+		if specs[i].MachineID == "" {
+			specs[i].MachineID = seat.machine
+		}
+	}
+	for i := range f.requests {
+		p := &f.requests[i]
+		if p.Seat != seat.handle || p.Status != cockpitapi.RequestStatusPending || p.Kind != in.Kind ||
+			in.Kind == cockpitapi.RequestKindCreate && !strings.EqualFold(p.Name, in.Name) || in.Kind != cockpitapi.RequestKindCreate && p.Room != in.Room {
+			continue
+		}
+		switch {
+		case len(specs) == len(p.Invites) && (len(specs) == 0 || reflect.DeepEqual(specs, p.Invites)):
+			f.reply(w, http.StatusOK, cockpitapi.RequestRoomResponse{Request: *p, Duplicate: true})
+		case f.brk["request-dup-changes"]:
+			p.Invites = specs
+			f.reply(w, http.StatusOK, cockpitapi.RequestRoomResponse{Request: *p})
+		default:
+			f.fail(w, http.StatusConflict, "pending request "+p.ID+" asks for other invites")
+		}
+		return true
+	}
+	return false
 }
 
 // ownerCaused says whether the seat has a live turn in the room that the owner caused.
@@ -180,7 +263,8 @@ func (f *roomsFake) invitesRoute(w http.ResponseWriter, r *http.Request, machine
 		out := cockpitapi.InviteListResponse{Invites: []cockpitapi.RoomInvite{}}
 		for _, inv := range f.invites {
 			if inv.AskedBy == seat.handle && live(inv) && (in.Room == "" || in.Room == inv.Room) {
-				out.Invites = append(out.Invites, f.view(inv, true))
+				code := !inv.AutoStart || inv.Start == cockpitapi.StartFailed || f.brk["waiting-start-code-to-seat"]
+				out.Invites = append(out.Invites, f.view(inv, code))
 			}
 		}
 		f.reply(w, http.StatusOK, out)
@@ -196,8 +280,9 @@ func (f *roomsFake) invitesRoute(w http.ResponseWriter, r *http.Request, machine
 		case inv.MachineID != in.MachineID:
 			f.fail(w, http.StatusForbidden, "the invite belongs to another machine")
 		default:
-			if inv.Start == cockpitapi.StartStarting && !f.brk["start-result-ignored"] {
-				inv.Start, inv.ThreadID = cockpitapi.StartStarted, in.ThreadID
+			late := inv.Start == cockpitapi.StartFailed && !inv.reported && inv.Status == cockpitapi.InviteOpen && !f.brk["late-start-result-dropped"]
+			if (inv.Start == cockpitapi.StartStarting || late) && !f.brk["start-result-ignored"] {
+				inv.Start, inv.Reason, inv.ThreadID, inv.reported = cockpitapi.StartStarted, "", in.ThreadID, true
 				if !in.OK {
 					inv.Start, inv.Reason = cockpitapi.StartFailed, nonEmpty(in.Reason, "failed")
 				}
@@ -232,7 +317,8 @@ func (f *roomsFake) accept(w http.ResponseWriter, machine string, in cockpitapi.
 	usable := inv != nil && (inv.Status == cockpitapi.InviteOpen || inv.Status == cockpitapi.InviteAccepted && f.brk["accept-reuses-code"] ||
 		inv.Status == cockpitapi.InviteRevoked && f.brk["accept-revoked"])
 	switch {
-	case inv != nil && inv.Status == cockpitapi.InviteAccepted && inv.key == key && !f.brk["accept-repeat-404"]:
+	case inv != nil && inv.Status == cockpitapi.InviteAccepted && inv.key == key && !f.brk["accept-repeat-404"] &&
+		(f.seats[inv.Seat] != nil || f.brk["accept-repeat-after-delete"]):
 		answer()
 		return
 	case !usable:
