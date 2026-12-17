@@ -230,7 +230,8 @@ type RoomDetailResponse struct {
 // it to act now, even when nothing is new. Absent when the read started no turn.
 //
 // Asks (contract 1.7, optional) are the open asks to the reading seat as the
-// room's lead, oldest first, at most 20, in every read while they are open,
+// room's lead that have no open forward (the lead cannot act on those),
+// oldest first, at most 20, in every read while they are open,
 // whether or not their message is in Messages: ID and Seq are the message's
 // seq, Author the asker, At its time, Text at most its first 200 bytes, cut on
 // a rune boundary. Absent for any other seat and when there are none. Lead

@@ -756,8 +756,9 @@ func (s *suite) caseDaemonStart(t testT) {
 
 // caseLeadAsks: every read of the lead carries its open asks, oldest first,
 // their text cut at 200 bytes on a rune boundary, also when nothing is new; an
-// answered ask is gone; a member that is not the lead never gets them. The lead
-// asks a helper first, whose turn keeps the asks with the lead.
+// ask the lead forwarded is gone, and so is an answered one; a member that is
+// not the lead never gets them. The lead asks a helper first, whose turn keeps
+// the asks with the lead.
 func (s *suite) caseLeadAsks(t testT) {
 	lead, member, helper := s.newSeat(t, cockpitapi.WakeKindPoll), s.newSeat(t, cockpitapi.WakeKindPoll), s.newSeat(t, cockpitapi.WakeKindPoll)
 	room := s.newRoom(t, lead, member, helper)
@@ -795,7 +796,9 @@ func (s *suite) caseLeadAsks(t testT) {
 	again := read(lead)
 	want("a later read of the lead with nothing new", again.Asks, q1, q2)
 	want("a member's read", read(member).Asks)
-	s.mustPost(t, room, lead, "@"+member+" yes to both "+s.uniq("a"), 0)
+	s.mustPost(t, room, lead, "@"+cockpitapi.OwnerMention+" your call on the first "+s.uniq("f"), q1)
+	want("the lead's read after it forwarded the first ask", read(lead).Asks, q2)
+	s.mustPost(t, room, lead, "@"+member+" yes to the docs "+s.uniq("a"), 0)
 	want("the lead's read after it answered", read(lead).Asks)
 }
 

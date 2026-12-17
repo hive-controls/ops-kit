@@ -206,6 +206,9 @@ func (f *roomsFake) leadAsks(room *fkRoom, seat string, delivered []fkMsg) []coc
 		if f.brk["asks-only-in-first-read"] && !containsSeq(delivered, m.seq) {
 			continue
 		}
+		if room.forwarded(m.seq) && !f.brk["asks-keep-forwarded"] {
+			continue
+		}
 		text := m.text
 		if len(text) > 200 && !f.brk["asks-uncut"] {
 			text = text[:200]
