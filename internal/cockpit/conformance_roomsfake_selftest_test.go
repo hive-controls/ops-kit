@@ -446,8 +446,10 @@ func (f *roomsFake) append(room *fkRoom, m fkMsg) int {
 			if q.forward != 0 && !f.brk["forward-no-asker-turn"] {
 				reached = append(reached, room.msgs[q.forward-1].author)
 			}
-		case m.kind == cockpitapi.MessageKindSeat && contains(m.mentions, q.author) &&
-			(q.askTo == m.author || q.wentTo == m.author && room.lead == m.author && !f.brk["handed-ask-not-answerable-by-lead"]):
+		case m.kind == cockpitapi.MessageKindSeat && contains(m.mentions, q.author) && q.forward == 0 &&
+			(!room.forwarded(q.seq) || f.brk["lead-answers-forwarded"]) &&
+			(q.askTo == m.author || q.wentTo == m.author && room.lead == m.author && !f.brk["handed-ask-not-answerable-by-lead"] ||
+				room.lead == m.author && f.brk["lead-answers-owner-asks"]):
 			f.endAsk(room, q, cockpitapi.AskAnswered)
 		}
 	}

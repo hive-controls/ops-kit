@@ -50,6 +50,7 @@ func (s *suite) roomsInvitesCases() []roomCase {
 		{"every-read-of-the-lead-carries-its-open-asks", c, (*suite).caseLeadAsks},
 		{"an-ask-to-the-lead-becomes-the-owners-when-no-turn-is-left", c, (*suite).caseNobodyLeft},
 		{"a-forwarded-ask-is-one-prompt-and-a-forward-answers-nothing", c, (*suite).caseForwardOnce},
+		{"the-lead-answers-only-the-asks-that-went-to-it", c, (*suite).caseLeadAnswers},
 	}
 }
 
@@ -882,6 +883,53 @@ func (s *suite) caseForwardOnce(t testT) {
 	}
 	if m := s.record(t, room, q4); m.Ask != cockpitapi.AskOpen || m.AskTo != "" || !s.ownerPrompt(t, room, q4) {
 		t.Errorf("an ask whose forward's author was deleted is %+v, want an open ask to the owner", m)
+	}
+}
+
+// caseLeadAnswers: the lead's post that mentions a seat answers neither that
+// seat's ask that went straight to the owner (posted during a turn the owner
+// caused) nor its forwarded ask, while it answers an ask that went to the lead
+// and was handed back to the owner since.
+func (s *suite) caseLeadAnswers(t testT) {
+	lead, m1, m2 := s.newSeat(t, cockpitapi.WakeKindPoll), s.newSeat(t, cockpitapi.WakeKindPoll), s.newSeat(t, cockpitapi.WakeKindPoll)
+	room := s.newRoom(t, lead, m1, m2)
+	s.owner(t, cockpitapi.RoomOwnerSetLead, cockpitapi.RoomOwnerRequest{Room: room, Seat: lead})
+	ask := "@" + cockpitapi.OwnerMention + " "
+	s.say(t, room, "@"+m1+" one question for you "+s.uniq("o"))
+	direct := s.mustPost(t, room, m1, ask+"is it urgent? "+s.uniq("q"), 0).Seq
+	if m := s.record(t, room, direct); m.AskTo != "" {
+		t.Fatalf("an ask during a turn the owner caused went to %q, want the owner", m.AskTo)
+	}
+	s.mustPost(t, room, lead, "@"+m1+" noted "+s.uniq("a"), 0)
+	if m := s.record(t, room, direct); m.Ask != cockpitapi.AskOpen || !s.ownerPrompt(t, room, direct) {
+		t.Errorf("an ask that went straight to the owner, after the lead mentioned its asker, is %+v, want it open and a prompt of the owner", m)
+	}
+
+	q2 := s.mustPost(t, room, m2, ask+"and the schema? "+s.uniq("q"), 0).Seq
+	f2 := s.mustPost(t, room, lead, "passing it on "+s.uniq("f"), q2).Seq
+	s.mustPost(t, room, lead, "@"+m2+" the owner will say "+s.uniq("a"), 0)
+	if a, f := s.record(t, room, q2).Ask, s.record(t, room, f2).Ask; a != cockpitapi.AskOpen || f != cockpitapi.AskOpen {
+		t.Errorf("after the lead mentioned the asker of a forwarded ask: ask %q, forward %q; want both open", a, f)
+	}
+
+	q3 := s.mustPost(t, room, m1, ask+"and the docs? "+s.uniq("q"), 0).Seq
+	if got := s.record(t, room, q3).AskTo; got != lead {
+		t.Fatalf("a member's ask went to %q, want the lead %s", got, lead)
+	}
+	mute := func(on bool) {
+		s.owner(t, cockpitapi.RoomOwnerMute, cockpitapi.RoomOwnerRequest{Room: room, Seat: lead, On: &on})
+	}
+	mute(true)
+	mute(false)
+	if got := s.record(t, room, q3).AskTo; got != "" {
+		t.Fatalf("after the lead was muted its ask is with %q, want the owner", got)
+	}
+	s.mustPost(t, room, lead, "@"+m1+" yes to the docs "+s.uniq("a"), 0)
+	if got := s.record(t, room, q3).Ask; got != cockpitapi.AskAnswered {
+		t.Errorf("an ask that went to the lead and was handed back, answered by the lead, is %q, want %q", got, cockpitapi.AskAnswered)
+	}
+	if got := s.record(t, room, direct).Ask; got != cockpitapi.AskOpen {
+		t.Errorf("an ask that went straight to the owner is %q after the lead's second mention of its asker, want open", got)
 	}
 }
 
