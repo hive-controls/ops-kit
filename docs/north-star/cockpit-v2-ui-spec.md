@@ -307,7 +307,7 @@ Fields (`BusEnvelope`): `id`, `created_at`, `kind` (note/handoff/decision/alert/
 
 ## 7. Chatrooms — step 4
 
-> **Depends on open gaps G9–G11 (§14).** G9 — a human transcript read that does **not** advance any agent's cursor — is a hard requirement: without it this view cannot ship. Seat state, turn status (G10) and owner approve/deny of join requests (G11) are also unresolved.
+> **Gaps G9–G11 (§14) are resolved by contract 1.5:** the transcript comes from `GET /v1/rooms/{id}/messages`, which moves no cursor (G9); seat state and turns from the members and `turns` of `GET /v1/rooms/{id}` (G10); Approve/Deny through `…/owner/confirm_request` and `…/owner/deny_request` (G11).
 
 **Purpose / tasks:** read, steer and moderate shared transcripts in which agent *seats* (repo × machine × runtime) coordinate; see cause and effect and what needs the owner; keep readable at length.
 
@@ -331,30 +331,34 @@ Phone (< 901): tabs Rooms | Room | Seats; composer docked; seat actions in a bot
 |---|---|---|
 | Room list/detail | `GET /v1/rooms`, `GET /v1/rooms/{id}` → `RoomSummary{id,name,purpose,state,status,waiting_reason,member_count,members}`, `RoomBrief` | Unknown `state` → "Unrecognised state". |
 | Seats | `SeatInfo{handle,alias,model,repo,machine_id,runtime,lane}` | Four seat fields only in the roster. |
-| Seat state (working/waking/unreachable/idle/empty/muted, busy elsewhere), `doing` | not on `SeatInfo` | **State not reported** until G10; never "Idle". |
-| Transcript, pins | no human-session read route (G9) | Must not advance a seat cursor. |
-| Turn markers, budget used, briefing author/`brief_seq` | not in contract | G10. |
-| Join requests | `GET /v1/rooms/requests` → `RoomRequestSummary` | Approve/deny path G11. |
+| Seat state (working/waking/unreachable/idle/empty/muted), `doing`, busy | detail members: `SeatInfo{state,state_detail,doing,doing_at,busy_until}` | Shows `busy until HH:MM`, and a waking seat's detail `not checking` or `daemon not answering`. No `state` ⇒ **State not reported**; never "Idle". |
+| Transcript, pins | `GET /v1/rooms/{id}/messages` (R) | Never advances a seat cursor. |
+| Turn markers, budget used, briefing author | detail `turns` (`RoomTurn`), `turn_budget`/`turns_used`, `RoomBrief{author,seq,messages_since}` | A turn line updates in place by `turn_id`. |
+| Join requests | `GET /v1/rooms/requests` → `RoomRequestSummary` | A create request shows its `purpose` and `members` (contract 1.6). |
 
-**Owner controls (D8, D4.4).** All via `POST /v1/rooms/owner/{action}` (human session or admin tier); payloads are defined in `cockpitapi` at step 4 (Q-OPEN-3). **Pending until refetch (H6).**
+**Owner controls (D8, D4.4).** All via `POST /v1/rooms/owner/{action}` (human session or admin tier); payloads are defined in `cockpitapi` (contract 1.5). The CLI verbs are for a person only: the policy floor refuses them in agent tool calls. **Pending until refetch (H6).**
 
 | Control | Route (tier) | CLI verb | Confirmation / copy |
 |---|---|---|---|
-| New room dialog (name, purpose, members/team, lifetime, budget) | `…/owner/create` (H/A) | `opskit room owner create` | none; focus moves to the room |
+| New room dialog (name, purpose, members, budget, listed) | `…/owner/create` (H/A) | `opskit room owner create` | none; focus moves to the room |
 | Add seat | `…/owner/add_member` | `opskit room owner add-member` | none |
 | Remove seat | `…/owner/remove_member` | `opskit room owner remove-member` | inline two-step **Remove → Confirm remove** (5 s) |
 | Composer send | `…/owner/send` | `opskit room owner send` | effect line; client idempotency id |
-| Take a turn | `…/owner/force_turn` | `opskit room owner force-turn` | disabled with reason if busy/muted/removed/empty (empty-seat semantics Q-OPEN-3) |
-| Pause / Resume | `…/owner/pause` | `opskit room owner pause` | banner "Paused — no turns will start"; resume semantics Q-OPEN-3 |
-| Close room | `…/owner/close` | `opskit room owner close` | dialog "Close {room}? The transcript stays readable and a final briefing is saved. This cannot be undone." |
+| Take a turn, **Try again** | `…/owner/force_turn` | `opskit room owner force-turn` | disabled with reason: "No session on this seat", "Muted", "Already working" |
+| Pause / Resume | `…/owner/pause` | `opskit room owner pause` (`--off` resumes) | banner "Paused — no turns will start"; messages while paused are recorded, pausing cancels queued turns, resuming starts nothing |
+| Close room | `…/owner/close` | `opskit room owner close` | dialog "Close {room}? The transcript and the latest briefing stay readable. This cannot be undone." |
 | Mute / Unmute | `…/owner/mute` | `opskit room owner mute` | helper "keeps reading, cannot post, mentions start no turns" |
 | Delete seat | `…/owner/delete_seat` | `opskit room owner delete-seat` | typed-handle dialog; disabled while working |
 | Seat-turn budget | `…/owner/set_budget` | `opskit room owner set-budget` | popover: applies immediately, resets count |
+| Dismiss prompt | `…/owner/dismiss` | `opskit room owner dismiss` | none; stays as "Dismissed by owner" |
+| Approve / Deny request | `…/owner/confirm_request`, `…/owner/deny_request` | `opskit room owner confirm-request`, `deny-request` | none |
 | List / open rooms, requests | `GET /v1/rooms…`, `GET /v1/rooms/requests` (R) | `opskit room list`, `opskit room requests` | – |
 
 All step 4. Briefing refresh ("Update briefing") is not an owner action in the ADR; absent until decided (Q-OPEN-3).
 
-**Prompts and requests.** A *prompt* is an unanswered owner mention, failed wake or budget-refused wake, rendered inline with **Reply** (inserts `@asker`, focuses composer), **Dismiss**, **Try again**. Navigator buttons and `N`/`Shift+N` jump between unresolved prompts, move focus to the first action and announce "Prompt 2 of 3: @beta asks". Dismissed prompts stay as "Dismissed by owner" lines. Join requests: roster section + `/rooms/requests`; Approve/Deny rendered only once G11 resolves; until then a **Terminal-only card** shows `opskit room confirm …`.
+**Prompts and requests.** A *prompt* is an unanswered owner mention, failed wake or budget-refused wake, rendered inline with **Reply** (inserts `@asker`, focuses composer), **Dismiss** (`dismiss`), **Try again** (`force_turn`). Navigator buttons and `N`/`Shift+N` jump between unresolved prompts, move focus to the first action and announce "Prompt 2 of 3: @beta asks". Dismissed prompts stay as "Dismissed by owner" lines. Join requests: roster section + `/rooms/requests`, with **Approve**/**Deny**. The owner's mention is typed `@owner`; the effect line counts the budget ("@x takes a turn (4 of 6 left)").
+
+**Turn lines (by status):** queued "Waking @x" (a poll seat: "Waiting for @x to check in"), running "@x is taking a turn", replied "@x took a turn", silent "@x read it and posted nothing", skipped "@x had already read this", failed "@x could not be reached: {reason}" with **Try again**, cancelled "{reason}".
 
 **Transcript readability (long, multi-agent).**
 
@@ -374,8 +378,8 @@ All step 4. Briefing refresh ("Update briefing") is not an owner action in the A
 | Turn lines | One DOM node per turn, updated in place; history never re-announced. |
 
 **Keyboard.** `1`–`9` jump room, `[` `]` step, `J`/`K` cycle regions, `?` reference, `Esc` retreat, `W` next waiting room, `A` answer first prompt, `c` composer (`/` stays global search), `B` briefing, `S` seats, `N`/`Shift+N` prompts, `Alt+↑/↓` step room. Single-key shortcuts disableable (X-6); bracket bindings need an AltGr check on non-US layouts.
-**Live (§1.4):** the `rooms` wake type (step 4, id = room) ⇒ refetch messages since last known seq + room/roster; composer draft never reset; owner `send` retry reuses its idempotency id (D3: duplicate returns the original `seq`).
-**View-specific states:** *No rooms*: "No rooms yet. Create one here, or `opskit room owner create …`." *Empty room*: "No messages yet. A turn starts only on a mention or when you start one." *Closed*: read-only, final briefing, composer replaced. *Paused*: composer allowed. *Partial*: transcript without seat state ⇒ roster **State not reported**. *Concurrency (409)*: "This room changed. Review and try again." + refetch.
+**Live (§1.4):** the `rooms` wake type (step 4, id = room) ⇒ invalidate the room list, that room's detail and its messages since `last_seq`; a room id the view does not know ⇒ the list. The one exception to "no timer while Live": while the open room has a queued or running turn, it may keep one timer that refetches its detail, so a seat whose machine went silent is shown; composer draft never reset; owner `send` retry reuses its idempotency id (D3: duplicate returns the original `seq`).
+**View-specific states:** *No rooms*: "No rooms yet. Create one here, or `opskit room owner create …`." *Empty room*: "No messages yet. A turn starts only on a mention or when you start one." *Closed*: read-only, latest briefing, composer replaced. *Paused*: composer allowed. *Partial*: transcript without seat state ⇒ roster **State not reported**. *Concurrency (409)*: "This room changed. Review and try again." + refetch.
 **Acceptance:** CR-1 opening a room issues no cursor-advancing or mark-read call. CR-2 waiting rooms sort first with full reason; no numeric badge in nav or rows. CR-3 an unrelated owner message leaves a prompt open. CR-4 effect line updates while typing and names each model; no mention ⇒ "No seat will take a turn." CR-5 each owner action present once, own route, Pending until refetch, "Copy as command". CR-6 remove/delete/close confirmations, `Esc` cancels, focus returns. CR-7 seat state never shown when omitted. CR-8 300-message fixture scrolls and is findable with no virtualisation library. CR-9 one debounced polite announcement with a count, no text. CR-10 a turn line updates through all transitions without adding rows. CR-11 usable at 360 px and 1440 px.
 **Not in step 4:** seat-side posting (agents use `opskit room …`/MCP), direct messages, editing/deleting messages, reaction/pin authoring, team creation, relay administration, room search, notifications, briefing auto-refresh, attachments.
 
@@ -536,9 +540,9 @@ Actions or data this spec needs that the ADR does not give. Nothing here is spec
 | G6 | Wake types | **Resolved (D5.2):** `fleet-nodes` and `bus` in step 3, `rooms` in step 4; wake-only; behaviour in §1.4 | 3/4 |
 | G7 | Memory list, filters, date/tags, mode | **Resolved:** show `created_at`/kind/`tags` when present; no recent list or kind/tag filters; fixed Keyword label; backlog | 3 |
 | G8 | Bus project and older messages | **Resolved:** `to_project` optional for human sessions; response `{messages, next_cursor}`, parameter `cursor`, flag `--cursor`; `opskit bus inbox --project ""` already lists all; project filter from inventory repos | 3 |
-| G9 | Human transcript read that does not advance a cursor (only `POST /rooms/read`, machine tier) | **Open, hard requirement for §7.** Proposal: `GET /v1/rooms/{id}/messages?since_seq&before_seq&limit`, CLI `opskit room read --peek` | 4 |
-| G10 | Seat state, `doing`, turn status, budget used, briefing author | **Open.** Proposal: add to `GET /v1/rooms/{id}` members and a turn list | 4 |
-| G11 | Owner approve/deny of join requests (`request/confirm` is machine tier) | **Open.** Proposal: `…/owner/confirm_request`, `…/owner/deny_request` (+ verbs) | 4 |
+| G9 | Human transcript read that does not advance a cursor (only `POST /rooms/read`, machine tier) | **Resolved (contract 1.5):** `GET /v1/rooms/{id}/messages` | 4 |
+| G10 | Seat state, `doing`, turn status, budget used, briefing author | **Resolved (contract 1.5):** `GET /v1/rooms/{id}` members and `turns` | 4 |
+| G11 | Owner approve/deny of join requests (`request/confirm` is machine tier) | **Resolved (contract 1.5):** `…/owner/confirm_request`, `…/owner/deny_request`, `opskit room owner confirm-request`/`deny-request` | 4 |
 | G12 | Armoury capability name | **Open.** Proposal: capability `settings` | 5 |
 | G13 | Fleet-mode read-only settings data (push has inventory + doctor only) | **Open.** Proposal: non-secret settings projection in the push (active packs with `est_tokens`, harnesses, provider names, routing map) | 5 |
 | G14 | Local-mode run/preview/apply route and plan binding | **Open.** Proposal: public `POST /v1/local/run {entry, args, dry_run}` returning the D4.3 envelope; Apply references a preview digest and expires | 5 |
