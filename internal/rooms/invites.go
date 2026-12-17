@@ -1,0 +1,306 @@
+package rooms
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/hive-controls/ops-kit/cockpitapi"
+	"github.com/hive-controls/ops-kit/internal/cockpit"
+	"github.com/hive-controls/ops-kit/internal/formats"
+	"github.com/hive-controls/ops-kit/internal/redact"
+)
+
+// Invites and the room lead (contract 1.7, capability rooms.invites; ADR-0010).
+// Every verb and field of it is used only with a Cockpit whose handshake
+// advertises the capability: a 1.6 server ignores the new fields without an
+// error, so its answer proves nothing.
+
+// maxCodeBytes is the longest invite code a client takes (cockpitapi
+// rooms_invites.go: opaque text of at most 64 bytes).
+const maxCodeBytes = 64
+
+// StartLine is the one line an invited session needs: the lead passes it to the
+// session it starts, the daemon to the thread it starts, or the owner pastes it.
+// It is made here and nowhere else in the kit (the web UI has its own copy, in
+// the same words). ok is false when a part could not be put in a line safely:
+// room and seat must be safe ids, and the code printable ASCII without spaces,
+// quotes or backslashes, at most 64 bytes.
+func StartLine(room, seat, code string) (line string, ok bool) {
+	if formats.SafeID(room) != nil || formats.SafeID(seat) != nil || !validCode(code) {
+		return "", false
+	}
+	return fmt.Sprintf("Join room %s as @%s: call room_manage(action=\"accept\", code=\"%s\") and follow its NEXT line.", room, seat, code), true
+}
+
+func validCode(code string) bool {
+	if code == "" || len(code) > maxCodeBytes {
+		return false
+	}
+	for i := 0; i < len(code); i++ {
+		c := code[i]
+		if c <= ' ' || c > '~' || c == '"' || c == '\\' {
+			return false
+		}
+	}
+	return true
+}
+
+// startHow is what the seat that asked is told to do with its start lines.
+const startHow = "Give each line to a new session: start it with your own tools if you have them (a T3 thread, a terminal session), or ask the owner to paste it. A line works once, on its machine, until it expires."
+
+// ErrOwnerApproves is the answer to a seat's confirm on a Cockpit with
+// rooms.invites: only the owner approves a request (contract 1.7, a seat's
+// confirm is always 403 there).
+var ErrOwnerApproves = errors.New("only the owner approves a request: in the Cockpit's browser page, or with `opskit room owner confirm-request` at their terminal")
+
+// ErrNoInvites wraps the refusal of an invite verb or field on a Cockpit that
+// does not advertise rooms.invites.
+var ErrNoInvites = errors.New("this Cockpit does not offer invites or a room lead (capability rooms.invites)")
+
+// invitesServed refuses an invite verb unless the handshake advertises
+// rooms.invites (cockpit.Advertises: a stale or missing cache is fetched once).
+func (s *Session) invitesServed(ctx context.Context) error {
+	if strings.TrimSpace(s.DataDir) == "" {
+		return fmt.Errorf("%w: the kit has no data directory to read the handshake from", ErrNoInvites)
+	}
+	if err := cockpit.Advertises(ctx, s.Client, s.DataDir, cockpitapi.CapabilityRoomsInvites); err != nil {
+		var ns *cockpit.NotServedError
+		if errors.As(err, &ns) {
+			return fmt.Errorf("%w; update the Cockpit, or ask the owner to add the seat", ErrNoInvites)
+		}
+		return err
+	}
+	return nil
+}
+
+// invitesKnown is the cheap reading for what a read adds: the cached handshake
+// advertises rooms.invites. It never touches the network.
+func (s *Session) invitesKnown() bool {
+	if strings.TrimSpace(s.DataDir) == "" || s.Client == nil {
+		return false
+	}
+	return cockpit.ReadMetaCache(s.DataDir, s.Client.Config().APIURL).Capable(cockpitapi.CapabilityRoomsInvites)
+}
+
+// accept is room_manage accept: the session redeems an invite's code and takes
+// its seat, with the same identity and wake kind as register.
+func (s *Session) accept(ctx context.Context, in ManageInput) (string, error) {
+	fail := func(err error) (string, error) { return "", fmt.Errorf("room_manage accept: %w", err) }
+	code := strings.TrimSpace(in.Code)
+	if !validCode(code) {
+		return fail(errors.New("code is required: copy it exactly from the start line"))
+	}
+	if err := s.invitesServed(ctx); err != nil {
+		return fail(err)
+	}
+	wakeKind, wakeAddr := s.wake()
+	repo, err := s.Project(ctx)
+	if err != nil {
+		return fail(err)
+	}
+	resp, err := s.Client.AcceptInvite(ctx, cockpitapi.AcceptInviteRequest{
+		Code:        code,
+		MachineID:   s.MachineID,
+		Repo:        repo,
+		Runtime:     s.Runtime(),
+		SessionID:   s.SessionID(),
+		WakeAddress: wakeAddr,
+		WakeKind:    wakeKind,
+	})
+	if err != nil {
+		return fail(err)
+	}
+	seat := resp.Seat.Handle
+	if seat == "" {
+		seat = resp.Invite.Seat
+	}
+	if seat != "" {
+		s.setSeat(seat)
+	}
+	room := nonEmptyOr(resp.Room.ID, resp.Invite.Room)
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "You are @%s in room %s", redact.OneLine(seat), redact.OneLine(room))
+	if name := redact.OneLine(resp.Room.Name); name != "" && name != room {
+		fmt.Fprintf(&sb, " (%s)", name)
+	}
+	fmt.Fprintf(&sb, " (wake=%s).\n", wakeKind)
+	if resp.Room.Purpose != "" {
+		fmt.Fprintf(&sb, "Purpose: %s\n", redact.OneLine(resp.Room.Purpose))
+	}
+	if resp.Room.Lead != "" {
+		fmt.Fprintf(&sb, "Lead: @%s. Your @owner questions go to the lead.\n", redact.OneLine(resp.Room.Lead))
+	}
+	if resp.Invite.Brief != "" {
+		fmt.Fprintf(&sb, "Your task: %s\n", strings.ReplaceAll(SanitizePeerText(resp.Invite.Brief), "\n", "\n  | "))
+	}
+	fmt.Fprintf(&sb, "NEXT: call room_read(room=%q), then do your task and post to the room.", room)
+	if s.hasT3() {
+		sb.WriteString(" T3 Code delivers your next room mention directly.")
+	} else {
+		fmt.Fprintf(&sb, " When you have nothing left to do, run `opskit wait --seat %s --timeout 100`.", redact.OneLine(nonEmptyOr(seat, "<handle>")))
+	}
+	return sb.String(), nil
+}
+
+// invites is room_manage invites: the invites this seat asked for, with a start
+// line for each open one.
+func (s *Session) invites(ctx context.Context, in ManageInput) (string, error) {
+	fail := func(err error) (string, error) { return "", fmt.Errorf("room_manage invites: %w", err) }
+	if in.Room != "" {
+		if err := formats.SafeID(in.Room); err != nil {
+			return fail(err)
+		}
+	}
+	if err := s.invitesServed(ctx); err != nil {
+		return fail(err)
+	}
+	target, err := s.target(ctx, in.Room, in.Seat)
+	if err != nil {
+		return fail(err)
+	}
+	invs, err := s.Client.SeatInvites(ctx, target)
+	if err != nil {
+		return fail(err)
+	}
+	if len(invs) == 0 {
+		return "No open or pending invites.\n" + s.nextLine(s.seatOrPlaceholder(in.Seat), nil, true), nil
+	}
+	return FormatSeatInvites(invs) + s.nextLine(s.seatOrPlaceholder(in.Seat), nil, true), nil
+}
+
+// FormatSeatInvites is the invites of the seat that asked for them, one line
+// each, and the start line of each open invite the seat may start itself; each
+// line ends in a newline. A daemon start's line is shown only when the start
+// failed (then it still works), so no one starts a second session for it.
+func FormatSeatInvites(invs []cockpitapi.RoomInvite) string {
+	var sb strings.Builder
+	lines := 0
+	sb.WriteString("Invites:\n")
+	for _, inv := range invs {
+		fmt.Fprintf(&sb, "  - @%s in %s: %s", redact.OneLine(inv.Seat), redact.OneLine(inv.Room), inviteState(inv))
+		sb.WriteByte('\n')
+		if inv.Status != cockpitapi.InviteOpen || (inv.AutoStart && inv.Start != cockpitapi.StartFailed) {
+			continue
+		}
+		if line, ok := StartLine(inv.Room, inv.Seat, inv.Code); ok {
+			fmt.Fprintf(&sb, "    start line: %s\n", line)
+			lines++
+		}
+	}
+	if lines > 0 {
+		sb.WriteString(startHow + "\n")
+	}
+	return sb.String()
+}
+
+// inviteState is an invite's status in words: pending, open with its machine
+// and expiry, and a daemon start's state.
+func inviteState(inv cockpitapi.RoomInvite) string {
+	one := redact.OneLine
+	switch inv.Status {
+	case cockpitapi.InvitePending:
+		return "pending, waits for the owner's approval"
+	case cockpitapi.InviteOpen:
+	default:
+		return one(inv.Status)
+	}
+	st := "open"
+	if inv.MachineID != "" {
+		st += " on machine " + one(inv.MachineID)
+	}
+	if inv.Repo != "" {
+		st += ", repo " + one(inv.Repo)
+	}
+	if inv.ExpiresAt != "" {
+		st += ", until " + one(inv.ExpiresAt)
+	}
+	if inv.AutoStart {
+		switch inv.Start {
+		case cockpitapi.StartFailed:
+			st += "; opskit on " + one(nonEmptyOr(inv.MachineID, "its machine")) + " could not start it"
+			if inv.Reason != "" {
+				st += " (" + one(inv.Reason) + ")"
+			}
+			st += ", so start it by hand"
+		case cockpitapi.StartStarted:
+			st += "; opskit on " + one(nonEmptyOr(inv.MachineID, "its machine")) + " started it"
+		default:
+			st += "; opskit on " + one(nonEmptyOr(inv.MachineID, "its machine")) + " starts it (" + one(nonEmptyOr(inv.Start, cockpitapi.StartWaiting)) + ")"
+		}
+	}
+	return st
+}
+
+// formatInviteSpecs is what a request proposes to invite, one indented line each.
+func formatInviteSpecs(specs []cockpitapi.InviteSpec) string {
+	one := redact.OneLine
+	var sb strings.Builder
+	for _, in := range specs {
+		fmt.Fprintf(&sb, "    invite: @%s", one(in.Seat))
+		if in.MachineID != "" {
+			fmt.Fprintf(&sb, " on %s", one(in.MachineID))
+		}
+		if in.Repo != "" {
+			fmt.Fprintf(&sb, " in %s", one(in.Repo))
+		}
+		if in.AutoStart {
+			sb.WriteString(", the daemon starts it")
+			if in.Provider != "" || in.Model != "" {
+				fmt.Fprintf(&sb, " (%s)", one(strings.Trim(in.Provider+" "+in.Model, " ")))
+			}
+		}
+		if in.Brief != "" {
+			fmt.Fprintf(&sb, ": %s", one(in.Brief))
+		}
+		sb.WriteByte('\n')
+	}
+	return sb.String()
+}
+
+// asksToLead is what a lead's read adds: the open asks to it among the messages
+// read, with the seq to forward. "" when there are none.
+func asksToLead(msgs []cockpitapi.RoomMessageRecord, lead, room string) string {
+	if strings.TrimSpace(lead) == "" {
+		return ""
+	}
+	var asks []string
+	for _, m := range msgs {
+		if m.Ask == cockpitapi.AskOpen && strings.EqualFold(m.AskTo, lead) {
+			asks = append(asks, fmt.Sprintf("#%d from @%s", m.Seq, redact.OneLine(nonEmptyOr(m.Author, "?"))))
+		}
+	}
+	if len(asks) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("Asks to you as the lead: %s. Answer one by mentioning the asker, or pass it to the owner with room_post(room=%q, forward=<seq>, text=..., doing=...).\n", strings.Join(asks, ", "), room)
+}
+
+// leadInvites is what a read adds for the seat that asked for invites in this
+// room: its invites and their start lines. It is asked for on the first read of
+// a room in a session and on a turn the owner caused (an approval is one), and
+// is "" when there are none or the list cannot be read.
+func (s *Session) leadInvites(ctx context.Context, target cockpitapi.RoomTarget) string {
+	invs, err := s.Client.SeatInvites(ctx, target)
+	if err != nil || len(invs) == 0 {
+		return ""
+	}
+	return FormatSeatInvites(invs)
+}
+
+// usesInvites reports whether a request uses the 1.7 fields.
+func usesInvites(in ManageInput) bool {
+	return len(in.Invites) > 0 || strings.EqualFold(strings.TrimSpace(in.Kind), cockpitapi.RequestKindInvite)
+}
+
+// postNotes is the reply's notes, one line each (where an ask went).
+func postNotes(notes []string) string {
+	var sb strings.Builder
+	for _, n := range notes {
+		if n = redact.OneLine(n); n != "" {
+			fmt.Fprintf(&sb, "Note: %s\n", n)
+		}
+	}
+	return sb.String()
+}

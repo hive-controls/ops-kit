@@ -85,7 +85,11 @@ func (fx *readFx) owner(env func(string) (string, bool), gate humanGate, args ..
 var ownerSample = map[string][]string{
 	rooms.InRoom: {"--room", "r1"}, rooms.InSeat: {"--seat", "alpha"}, rooms.InName: {"--name", "Review"},
 	rooms.InText: {"--text", "hello @alpha"}, rooms.InBudget: {"--budget", "3"}, rooms.InRequest: {"--request", "q1"},
+	rooms.InInvite: {"--invite", "inv-1"},
 }
+
+// allOwnerCaps is a Cockpit of contract 1.7 that offers every owner action.
+var allOwnerCaps = []string{cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner, cockpitapi.CapabilityRoomsInvites}
 
 func ownerArgs(a rooms.OwnerAction) []string {
 	args := []string{a.Verb}
@@ -95,6 +99,9 @@ func ownerArgs(a rooms.OwnerAction) []string {
 	if a.Verb == "dismiss" {
 		args = append(args, "--seq", "2")
 	}
+	if a.Verb == "invite" {
+		args = append(args, "--machine", "m-1")
+	}
 	return args
 }
 
@@ -102,7 +109,7 @@ func TestRoomOwnerEveryActionFromTheTable(t *testing.T) {
 	for _, a := range rooms.OwnerActions {
 		t.Run(a.Verb, func(t *testing.T) {
 			fx := newReadFx(t)
-			stub := &ownerStub{caps: []string{cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner}}
+			stub := &ownerStub{caps: allOwnerCaps}
 			env := withAdmin(fx.withCockpit(stub.handler))
 			res := fx.owner(env, personGate("yes\n"), ownerArgs(a)...)
 			if res.code != 0 {
@@ -150,7 +157,7 @@ func TestRoomOwnerRefusesWithoutAPerson(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			fx := newReadFx(t)
-			stub := &ownerStub{caps: []string{cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner}}
+			stub := &ownerStub{caps: allOwnerCaps}
 			env := withAdmin(fx.withCockpit(stub.handler))
 			res := fx.owner(env, tc.gate, "send", "--room", "r1", "--text", "hi")
 			if res.code != 1 || !strings.Contains(res.err, tc.want) {
@@ -164,7 +171,7 @@ func TestRoomOwnerRefusesWithoutAPerson(t *testing.T) {
 	// The command reached through `opskit room` checks the real standard input.
 	if !isStdinTTY(os.Stdin) {
 		fx := newReadFx(t)
-		stub := &ownerStub{caps: []string{cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner}}
+		stub := &ownerStub{caps: allOwnerCaps}
 		res := fx.room(withAdmin(fx.withCockpit(stub.handler)), "owner", "pause", "--room", "r1")
 		if res.code != 1 || !strings.Contains(res.err, "not a terminal") || fx.requests.Load() != 0 {
 			t.Fatalf("opskit room owner with no terminal: exit %d, stderr %q, %d request(s)", res.code, res.err, fx.requests.Load())
@@ -178,7 +185,7 @@ func TestRoomOwnerEveryActionNeedsATypedYes(t *testing.T) {
 	for _, a := range rooms.OwnerActions {
 		for _, answer := range []string{"", "no\n", "y\n", "YES please\n"} {
 			fx := newReadFx(t)
-			stub := &ownerStub{caps: []string{cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner}}
+			stub := &ownerStub{caps: allOwnerCaps}
 			res := fx.owner(withAdmin(fx.withCockpit(stub.handler)), personGate(answer), ownerArgs(a)...)
 			if res.code != 1 || len(stub.sent()) != 0 || !strings.Contains(res.err, "not confirmed; nothing was sent") {
 				t.Errorf("%s answered %q: exit %d, sent %v, stderr %q; want nothing sent", a.Verb, answer, res.code, stub.sent(), res.err)
@@ -198,7 +205,7 @@ func TestRoomOwnerStopsAtTheQuestionWhenTheParentIsGone(t *testing.T) {
 	}
 	for _, a := range rooms.OwnerActions {
 		fx := newReadFx(t)
-		stub := &ownerStub{caps: []string{cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner}}
+		stub := &ownerStub{caps: allOwnerCaps}
 		orphan.answers = strings.NewReader("")
 		res := fx.owner(withAdmin(fx.withCockpit(stub.handler)), orphan, ownerArgs(a)...)
 		if res.code != 1 || len(stub.sent()) != 0 || !strings.Contains(res.err, "Type yes to do it") {
@@ -209,7 +216,7 @@ func TestRoomOwnerStopsAtTheQuestionWhenTheParentIsGone(t *testing.T) {
 
 func TestRoomOwnerSendPrintsItsIDAndReusesAGivenOne(t *testing.T) {
 	fx := newReadFx(t)
-	stub := &ownerStub{caps: []string{cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner}}
+	stub := &ownerStub{caps: allOwnerCaps}
 	env := withAdmin(fx.withCockpit(stub.handler))
 	made := rooms.NewOwnerMessageID(ownerNow())
 	res := fx.owner(env, personGate("yes\n"), "send", "--room", "r1", "--text", "hello")
@@ -282,7 +289,7 @@ func TestRoomOwnerUsageErrorsReachNothing(t *testing.T) {
 	}
 	for _, args := range cases {
 		fx := newReadFx(t)
-		stub := &ownerStub{caps: []string{cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner}}
+		stub := &ownerStub{caps: allOwnerCaps}
 		res := fx.owner(withAdmin(fx.withCockpit(stub.handler)), personGate("yes\n"), append(args, "--json")...)
 		res.failure(t, errCodeUsage)
 		if res.code != 2 || fx.requests.Load() != 0 {

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hive-controls/ops-kit/cockpitapi"
 	"github.com/hive-controls/ops-kit/internal/bus"
 	"github.com/hive-controls/ops-kit/internal/cockpit"
 	"github.com/hive-controls/ops-kit/internal/rooms"
@@ -459,7 +460,9 @@ func requireCockpit(d *ServerDeps, tool string) (CallResult, bool) {
 // send and the handle registered. The handlers live in internal/rooms, shared
 // with the `opskit room` verbs.
 func (d *ServerDeps) roomSession() *rooms.Session {
+	dataDir, _ := d.effectiveResolver().DataDir()
 	return rooms.NewSession(rooms.SessionDeps{
+		DataDir:   dataDir,
 		Client:    d.Cockpit,
 		Project:   func(ctx context.Context) (string, error) { return d.projectSlug(ctx, "") },
 		MachineID: d.MachineID,
@@ -470,8 +473,62 @@ func (d *ServerDeps) roomSession() *rooms.Session {
 	})
 }
 
+// withProps is base with extra's entries added.
+func withProps(extra, base map[string]any) map[string]any {
+	for k, v := range extra {
+		base[k] = v
+	}
+	return base
+}
+
+// roomInvitesServed reports whether the cached handshake advertises
+// rooms.invites (contract 1.7). It never touches the network: a server that
+// starts advertising it shows the new verbs from the next MCP server start.
+func roomInvitesServed(d *ServerDeps) bool {
+	dataDir, err := d.effectiveResolver().DataDir()
+	if err != nil || strings.TrimSpace(dataDir) == "" {
+		return false
+	}
+	return cockpit.ReadMetaCache(dataDir, d.Cockpit.Config().APIURL).Capable(cockpitapi.CapabilityRoomsInvites)
+}
+
 func registerRoomTools(srv *Server, d *ServerDeps) {
 	sess := d.roomSession()
+	// The invite verbs and fields (contract 1.7) are in the schemas only when the
+	// cached handshake advertises rooms.invites; the handlers refuse them anyway
+	// on a Cockpit that does not.
+	inv := roomInvitesServed(d)
+	postProps := map[string]any{
+		"room":  map[string]any{"type": "string"},
+		"text":  map[string]any{"type": "string"},
+		"doing": map[string]any{"type": "string"},
+		"seat":  map[string]any{"type": "string"},
+	}
+	manageActions := []string{"register", "list", "join", "leave", "brief", "busy", "pass", "pin", "react", "request", "list_requests", "confirm"}
+	manageKinds := []string{"join", "create"}
+	manageDesc := "Manage Cockpit room seat & membership: action in [register, list, join, leave, brief, busy, pass, pin, react, request, list_requests, confirm]."
+	manageProps := map[string]any{}
+	if inv {
+		postProps["forward"] = map[string]any{"type": "integer", "minimum": 1, "description": "Lead only: seq of an ask to pass to the owner."}
+		// A seat never approves on such a Cockpit (its confirm is 403): the owner does.
+		manageActions = append(manageActions[:len(manageActions)-1], "accept", "invites")
+		manageKinds = append(manageKinds, "invite")
+		manageDesc = "Manage Cockpit room seat & membership: action in [register, list, join, leave, brief, busy, pass, pin, react, request, list_requests, accept, invites]. The owner approves requests. accept takes a start line's code; request kind create or invite may list invites (new seats, each with a task)."
+		manageProps["code"] = map[string]any{"type": "string"}
+		manageProps["invites"] = map[string]any{"type": "array", "maxItems": 5, "items": map[string]any{
+			"type":     "object",
+			"required": []string{"seat"},
+			"properties": map[string]any{
+				"seat":       map[string]any{"type": "string"},
+				"brief":      map[string]any{"type": "string", "description": "The seat's task."},
+				"machine_id": map[string]any{"type": "string"},
+				"repo":       map[string]any{"type": "string"},
+				"auto_start": map[string]any{"type": "boolean", "description": "The machine's daemon starts it (needs repo)."},
+				"provider":   map[string]any{"type": "string"},
+				"model":      map[string]any{"type": "string"},
+			},
+		}}
+	}
 
 	srv.RegisterTool(ToolDef{
 		Name:        "room_read",
@@ -514,24 +571,20 @@ func registerRoomTools(srv *Server, d *ServerDeps) {
 		Name:        "room_post",
 		Description: "Post a message with a status summary (doing) to a Cockpit chat room. @name wakes that seat and @owner asks the owner; write a name you only refer to without the @.",
 		InputSchema: map[string]any{
-			"type":     "object",
-			"required": []string{"room", "text", "doing"},
-			"properties": map[string]any{
-				"room":  map[string]any{"type": "string"},
-				"text":  map[string]any{"type": "string"},
-				"doing": map[string]any{"type": "string"},
-				"seat":  map[string]any{"type": "string"},
-			},
+			"type":       "object",
+			"required":   []string{"room", "text", "doing"},
+			"properties": postProps,
 		},
 		Handler: func(ctx context.Context, raw json.RawMessage) CallResult {
 			if errRes, ok := requireCockpit(d, "room_post"); !ok {
 				return errRes
 			}
 			args, err := decodeArgs[struct {
-				Room  string `json:"room"`
-				Text  string `json:"text"`
-				Doing string `json:"doing"`
-				Seat  string `json:"seat"`
+				Room    string `json:"room"`
+				Text    string `json:"text"`
+				Doing   string `json:"doing"`
+				Seat    string `json:"seat"`
+				Forward int    `json:"forward"`
 			}](raw)
 			if err != nil {
 				return ErrorResult(err.Error())
@@ -546,12 +599,12 @@ func registerRoomTools(srv *Server, d *ServerDeps) {
 
 	srv.RegisterTool(ToolDef{
 		Name:        "room_manage",
-		Description: "Manage Cockpit room seat & membership: action in [register, list, join, leave, brief, busy, pass, pin, react, request, list_requests, confirm].",
+		Description: manageDesc,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
-			"properties": map[string]any{
-				"action":     map[string]any{"type": "string", "enum": []string{"register", "list", "join", "leave", "brief", "busy", "pass", "pin", "react", "request", "list_requests", "confirm"}},
+			"properties": withProps(manageProps, map[string]any{
+				"action":     map[string]any{"type": "string", "enum": manageActions},
 				"room":       map[string]any{"type": "string"},
 				"seat":       map[string]any{"type": "string", "description": "Your seat's name; register takes it."},
 				"alias":      map[string]any{"type": "string"},
@@ -563,40 +616,42 @@ func registerRoomTools(srv *Server, d *ServerDeps) {
 				"minutes":    map[string]any{"type": "integer", "minimum": 1, "maximum": 120},
 				"clear":      map[string]any{"type": "boolean"},
 				"reaction":   map[string]any{"type": "string", "enum": []string{"+1", "-1", "none"}},
-				"kind":       map[string]any{"type": "string", "enum": []string{"join", "create"}},
+				"kind":       map[string]any{"type": "string", "enum": manageKinds},
 				"name":       map[string]any{"type": "string"},
 				"purpose":    map[string]any{"type": "string"},
 				"members":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 				"note":       map[string]any{"type": "string"},
 				"request":    map[string]any{"type": "string"},
 				"request_id": map[string]any{"type": "string"},
-			},
+			}),
 		},
 		Handler: func(ctx context.Context, raw json.RawMessage) CallResult {
 			if errRes, ok := requireCockpit(d, "room_manage"); !ok {
 				return errRes
 			}
 			args, err := decodeArgs[struct {
-				Action    string   `json:"action"`
-				Room      string   `json:"room"`
-				Seat      string   `json:"seat"`
-				Handle    string   `json:"handle"`
-				Alias     string   `json:"alias"`
-				Lane      string   `json:"lane"`
-				Listed    bool     `json:"listed"`
-				Text      string   `json:"text"`
-				Seq       int      `json:"seq"`
-				Strike    int      `json:"strike"`
-				Minutes   int      `json:"minutes"`
-				Clear     bool     `json:"clear"`
-				Reaction  string   `json:"reaction"`
-				Kind      string   `json:"kind"`
-				Name      string   `json:"name"`
-				Purpose   string   `json:"purpose"`
-				Members   []string `json:"members"`
-				Note      string   `json:"note"`
-				Request   string   `json:"request"`
-				RequestID string   `json:"request_id"`
+				Action    string                  `json:"action"`
+				Room      string                  `json:"room"`
+				Seat      string                  `json:"seat"`
+				Handle    string                  `json:"handle"`
+				Alias     string                  `json:"alias"`
+				Lane      string                  `json:"lane"`
+				Listed    bool                    `json:"listed"`
+				Text      string                  `json:"text"`
+				Seq       int                     `json:"seq"`
+				Strike    int                     `json:"strike"`
+				Minutes   int                     `json:"minutes"`
+				Clear     bool                    `json:"clear"`
+				Reaction  string                  `json:"reaction"`
+				Kind      string                  `json:"kind"`
+				Name      string                  `json:"name"`
+				Purpose   string                  `json:"purpose"`
+				Members   []string                `json:"members"`
+				Note      string                  `json:"note"`
+				Request   string                  `json:"request"`
+				RequestID string                  `json:"request_id"`
+				Code      string                  `json:"code"`
+				Invites   []cockpitapi.InviteSpec `json:"invites"`
 			}](raw)
 			if err != nil {
 				return ErrorResult(err.Error())

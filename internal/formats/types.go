@@ -263,6 +263,7 @@ type DaemonConfig struct {
 	MaxParallelTurns     int   `json:"max_parallel_turns,omitempty" yaml:"max_parallel_turns,omitempty"`
 	TurnTimeoutSeconds   int   `json:"turn_timeout_seconds,omitempty" yaml:"turn_timeout_seconds,omitempty"`
 	LaunchIfDown         *bool `json:"launch_if_down,omitempty" yaml:"launch_if_down,omitempty"`
+	StartSessions        *bool `json:"start_sessions,omitempty" yaml:"start_sessions,omitempty"`
 	BriefingSweepMinutes int   `json:"briefing_sweep_minutes,omitempty" yaml:"briefing_sweep_minutes,omitempty"`
 	UpdateCheck          *bool `json:"update_check,omitempty" yaml:"update_check,omitempty"`
 }

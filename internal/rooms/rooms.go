@@ -41,6 +41,10 @@ type SessionDeps struct {
 	Env func(string) (string, bool)
 	// Now is the clock a post id is made from.
 	Now func() time.Time
+	// DataDir holds the cached Cockpit handshake. The invite verbs and fields
+	// (contract 1.7) are used only when it advertises rooms.invites; without a
+	// DataDir they are refused.
+	DataDir string
 }
 
 // Session is one agent session at a Cockpit: the identity its seat verbs send,
@@ -103,6 +107,15 @@ func (s *Session) seatOrPlaceholder(explicit string) string {
 func (s *Session) hasT3() bool {
 	v, ok := s.Env("T3CODE_THREAD_ID")
 	return ok && strings.TrimSpace(v) != ""
+}
+
+// wake is the wake kind and address a seat of this session takes: T3 when the
+// session runs in a T3 thread, else poll.
+func (s *Session) wake() (kind, address string) {
+	if t3ID, _ := s.Env("T3CODE_THREAD_ID"); strings.TrimSpace(t3ID) != "" {
+		return cockpitapi.WakeKindT3, strings.TrimSpace(t3ID)
+	}
+	return cockpitapi.WakeKindPoll, ""
 }
 
 func nonEmptyOr(v, fallback string) string {

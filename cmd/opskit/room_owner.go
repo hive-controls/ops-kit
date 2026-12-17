@@ -42,6 +42,10 @@ var ownerFlags = []ownerFlag{
 	{rooms.InTurn, "<n>", "the id of the failed turn"},
 	{rooms.InRequest, "<id>", "the request id (opskit room requests)"},
 	{rooms.InReason, "<text>", "why, shown to the seat"},
+	{rooms.InBrief, "<text>", "the invited seat's task"},
+	{rooms.InMachine, "<id>", "the machine the invited session runs on (default: this one)"},
+	{rooms.InRepo, "<key>", "the repo the invited session works in"},
+	{rooms.InInvite, "<id>", "the invite id (opskit room read <room>)"},
 }
 
 func ownerFlagOf(name string) ownerFlag {
@@ -88,7 +92,9 @@ func roomOwnerUsage() string {
 	sb.WriteString("(cockpit.admin_token_ref in profile.yaml). Only a person may run it, at\n")
 	sb.WriteString("their own terminal: agent tool calls are refused. The Cockpit must offer\n")
 	sb.WriteString("the owner actions (capability rooms.owner). Every action shows what it\n")
-	sb.WriteString("will do and asks you to type yes; close and delete-seat cannot be undone.\n\nActions:\n")
+	sb.WriteString("will do and asks you to type yes; close and delete-seat cannot be undone.\n")
+	sb.WriteString("invite, show-invite, revoke-invite and set-lead need rooms.invites. A request\n")
+	sb.WriteString("that asks a daemon to start a session is approved in the browser only.\n\nActions:\n")
 	for _, a := range rooms.OwnerActions {
 		fmt.Fprintf(&sb, "  %-16s %s\n  %-16s   %s\n", a.Verb, a.Summary, "", ownerSynopsis(a))
 	}
@@ -195,7 +201,7 @@ func runRoomOwnerWithDeps(
 	if misplaced != "" {
 		return usage(fmt.Sprintf("--%s is not an input of %s", misplaced, action.Verb))
 	}
-	if name, v, bad := flagLikeValue(fs, "room", "seat", "name", "purpose", "text", "text-file", "id", "request", "reason"); bad {
+	if name, v, bad := flagLikeValue(fs, "room", "seat", "name", "purpose", "text", "text-file", "id", "request", "reason", "brief", "machine", "repo", "invite"); bad {
 		return usage(fmt.Sprintf("--%s needs a value, got %q (another flag?)", name, v))
 	}
 	nums := map[string]int64{}
@@ -214,6 +220,10 @@ func runRoomOwnerWithDeps(
 		Room: str(rooms.InRoom), Seat: str(rooms.InSeat), Name: str(rooms.InName), Purpose: *val[rooms.InPurpose],
 		Members: members, Listed: *listed, ID: str(rooms.InID), Seq: int(nums[rooms.InSeq]), TurnID: nums[rooms.InTurn],
 		Request: str(rooms.InRequest), Reason: *val[rooms.InReason], Text: *val[rooms.InText],
+		Invite: str(rooms.InInvite),
+	}
+	if action.Action == cockpitapi.RoomOwnerInvite {
+		req.Invites = []cockpitapi.InviteSpec{{Seat: req.Seat, Brief: *val[rooms.InBrief], MachineID: str(rooms.InMachine), Repo: str(rooms.InRepo)}}
 	}
 	if flagGiven(fs, rooms.InBudget) {
 		b := int(nums[rooms.InBudget])
@@ -249,6 +259,11 @@ func runRoomOwnerWithDeps(
 	client, dataDir, exit, ok := roomClient(res, verb, stderr, envLookup, httpClient)
 	if !ok {
 		return exit
+	}
+	if len(req.Invites) == 1 && req.Invites[0].MachineID == "" {
+		if req.Invites[0].MachineID = client.MachineID(); req.Invites[0].MachineID == "" {
+			return usage("--machine is required: this machine has no cockpit.machine_id in profile.yaml")
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), roomCallTimeout)
 	defer cancel()

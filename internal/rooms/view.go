@@ -213,6 +213,12 @@ func FormatMessage(m cockpitapi.RoomMessageRecord) string {
 	if doing := SanitizePeerText(m.Doing); doing != "" {
 		author += " (" + doing + ")"
 	}
+	if m.AskTo != "" {
+		author += " [ask to @" + redact.OneLine(m.AskTo) + "]"
+	}
+	if m.Forward > 0 {
+		author += fmt.Sprintf(" [passes #%d to the owner]", m.Forward)
+	}
 	return fmt.Sprintf("#%d %s: %s\n", m.Seq, author, strings.ReplaceAll(bodyText, "\n", "\n  | "))
 }
 
@@ -258,6 +264,7 @@ func FormatRequests(reqs []cockpitapi.RoomRequestSummary) string {
 		if len(r.Members) > 0 {
 			fmt.Fprintf(&sb, "    members: %s\n", one(strings.Join(r.Members, ", ")))
 		}
+		sb.WriteString(formatInviteSpecs(r.Invites))
 		if r.Note != "" {
 			fmt.Fprintf(&sb, "    note: %s\n", one(r.Note))
 		}
@@ -276,6 +283,7 @@ func FormatTranscript(t Transcript) string {
 	sb.WriteString(roomTitle(d))
 	sb.WriteString(briefLine(d.Brief))
 	sb.WriteString(memberLines(d, ""))
+	sb.WriteString(roomInvites(d))
 	if len(d.Prompts) > 0 {
 		sb.WriteString("Waiting on the owner:\n")
 		for _, p := range d.Prompts {
@@ -325,7 +333,25 @@ func FormatTranscript(t Transcript) string {
 // session: the room, its purpose and its members with who each is, the reader's
 // own seat marked. The briefing is not in it: the seat's read carries it.
 func FormatIntro(d cockpitapi.RoomDetailResponse, self string) string {
-	return roomTitle(d) + memberLines(d, self)
+	return roomTitle(d) + memberLines(d, self) + roomInvites(d)
+}
+
+// roomInvites lists the room's pending and open invites (contract 1.7), one line
+// each, without codes; "" for none.
+func roomInvites(d cockpitapi.RoomDetailResponse) string {
+	if len(d.Invites) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString("Invited:\n")
+	for _, inv := range d.Invites {
+		fmt.Fprintf(&sb, "  - @%s %s", redact.OneLine(inv.Seat), inviteState(inv))
+		if inv.AskedBy != "" {
+			fmt.Fprintf(&sb, ", asked by @%s", redact.OneLine(inv.AskedBy))
+		}
+		sb.WriteByte('\n')
+	}
+	return sb.String()
 }
 
 // roomTitle is the room's first line (id, name, state, turns used, newest seq)
@@ -342,6 +368,9 @@ func roomTitle(d cockpitapi.RoomDetailResponse) string {
 	sb.WriteByte('\n')
 	if d.Room.Purpose != "" {
 		fmt.Fprintf(&sb, "Purpose: %s\n", SanitizePeerText(d.Room.Purpose))
+	}
+	if d.Room.Lead != "" {
+		fmt.Fprintf(&sb, "Lead: @%s (members' @owner questions go to the lead)\n", redact.OneLine(d.Room.Lead))
 	}
 	return sb.String()
 }

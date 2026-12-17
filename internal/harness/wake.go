@@ -42,3 +42,24 @@ type RichWakeAdapter interface {
 	WakeAdapter
 	WakeRich(ctx context.Context, payload WakePayload) (WakeResult, error)
 }
+
+// StartRequest is one new agent session a daemon starts for an invite (contract
+// 1.7). Message is the session's first message, the invite's start line; Title
+// names the session. WorkingDir comes from the daemon's own configuration,
+// never from the server.
+type StartRequest struct {
+	WorkingDir   string
+	Repo         string
+	Title        string
+	Provider     string
+	Model        string
+	Message      string
+	LaunchIfDown bool
+}
+
+// SessionStarter is a WakeAdapter that can start a new session and return at
+// once, with the session's id, without waiting for its first turn to end.
+type SessionStarter interface {
+	WakeAdapter
+	StartSession(ctx context.Context, req StartRequest) (threadID string, err error)
+}

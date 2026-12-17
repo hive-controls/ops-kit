@@ -23,6 +23,7 @@ func TestOwnerActionsAreEveryContractActionOnce(t *testing.T) {
 		cockpitapi.RoomOwnerForceTurn, cockpitapi.RoomOwnerPause, cockpitapi.RoomOwnerClose, cockpitapi.RoomOwnerMute,
 		cockpitapi.RoomOwnerDeleteSeat, cockpitapi.RoomOwnerSetBudget, cockpitapi.RoomOwnerDismiss,
 		cockpitapi.RoomOwnerConfirmRequest, cockpitapi.RoomOwnerDenyRequest,
+		cockpitapi.RoomOwnerInvite, cockpitapi.RoomOwnerShowInvite, cockpitapi.RoomOwnerRevokeInvite, cockpitapi.RoomOwnerSetLead,
 	}
 	seen := map[string]int{}
 	for _, a := range OwnerActions {
@@ -184,7 +185,7 @@ func TestOwnerIsSentOnlyToACockpitThatAdvertisesIt(t *testing.T) {
 // Every owner action, not only the ones that cannot be undone, is sent only
 // after confirm said yes to its plan; a nil confirm refuses them all.
 func TestEveryOwnerActionNeedsConfirmation(t *testing.T) {
-	full := newOwnerServer(t, cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner)
+	full := newOwnerServer(t, cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner, cockpitapi.CapabilityRoomsInvites)
 	dir := t.TempDir()
 	for _, a := range OwnerActions {
 		req := sampleOwnerRequest(a)
@@ -214,6 +215,10 @@ func sampleOwnerRequest(a OwnerAction) cockpitapi.RoomOwnerRequest {
 	if a.Action == cockpitapi.RoomOwnerDismiss {
 		req.Seq = 4
 	}
+	if a.Action == cockpitapi.RoomOwnerInvite {
+		req.Invites = []cockpitapi.InviteSpec{{Seat: "alpha", MachineID: "m-1"}}
+	}
+	req.Invite = "inv-1"
 	return req
 }
 
