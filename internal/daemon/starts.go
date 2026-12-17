@@ -331,3 +331,22 @@ func clampReason(s string) string {
 	}
 	return s[:cut]
 }
+
+// StartSessionsLine is the one line `opskit daemon status` gives about daemon
+// starts on this machine: whether the profile in configDir opts in
+// (daemon.start_sessions) and whether T3 Code, the only harness the daemon
+// starts, is installed. It reads the profile as the daemon does at start.
+func StartSessionsLine(configDir string, t3Installed bool) string {
+	prof, err := loadOptionalProfileConfig(configDir)
+	if err != nil {
+		return "Session starts: unknown (profile.yaml: " + redact.OneLine(err.Error()) + ")"
+	}
+	on := prof.Daemon != nil && prof.Daemon.StartSessions != nil && *prof.Daemon.StartSessions
+	switch {
+	case !on:
+		return "Session starts: off (daemon.start_sessions is not true in profile.yaml)"
+	case !t3Installed:
+		return "Session starts: none (daemon.start_sessions is on, but T3 Code is not installed)"
+	}
+	return fmt.Sprintf("Session starts: allowed (T3 threads in cockpit.repos folders, at most %d an hour; a running daemon reads this at start)", MaxStartsPerHour)
+}

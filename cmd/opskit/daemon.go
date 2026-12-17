@@ -480,6 +480,7 @@ func runDaemonStatus(args []string, stdout, stderr io.Writer) (code int) {
 	if staleness.Stale {
 		fmt.Fprintf(stdout, "Stale: %s (%s)\n", strings.Join(staleness.Reasons, "; "), staleness.Hint)
 	}
+	fmt.Fprintln(stdout, daemon.StartSessionsLine(cfgDir, t3.NewWakeAdapter(homeDir).Available(context.Background())))
 	return 0
 }
 

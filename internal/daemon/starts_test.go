@@ -331,3 +331,20 @@ func TestDaemonStartDoesNotBlockTheClaimLoop(t *testing.T) {
 		t.Fatalf("reported %+v; want the start to finish after the turn timeout", r)
 	}
 }
+
+// `opskit daemon status` says honestly whether this machine allows starts.
+func TestStartSessionsLine(t *testing.T) {
+	dir := t.TempDir()
+	if got := StartSessionsLine(dir, true); !strings.HasPrefix(got, "Session starts: off") {
+		t.Errorf("no profile: %q", got)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "profile.yaml"), []byte("version: 1\ndaemon:\n  start_sessions: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := StartSessionsLine(dir, false); !strings.HasPrefix(got, "Session starts: none") || !strings.Contains(got, "T3 Code is not installed") {
+		t.Errorf("opted in, no T3: %q", got)
+	}
+	if got := StartSessionsLine(dir, true); !strings.HasPrefix(got, "Session starts: allowed") {
+		t.Errorf("opted in with T3: %q", got)
+	}
+}
