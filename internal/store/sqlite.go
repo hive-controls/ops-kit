@@ -17,8 +17,12 @@ import (
 	"strings"
 	"time"
 
-	_ "modernc.org/sqlite" // Register pure-Go "sqlite" database/sql driver.
+	"modernc.org/sqlite" // Also registers the pure-Go "sqlite" database/sql driver.
+	sqlite3 "modernc.org/sqlite/lib"
 )
+
+// busyTimeout is how long a statement waits for another session's lock on the same database.
+const busyTimeout = 10 * time.Second
 
 var (
 	// ErrNotFound indicates the requested ID or prefix matched zero rows.
@@ -54,12 +58,9 @@ func OpenDB(path string) (*sql.DB, error) {
 	db.SetMaxOpenConns(1)
 
 	pragmas := []string{
-		"PRAGMA busy_timeout = 10000;",
+		fmt.Sprintf("PRAGMA busy_timeout = %d;", busyTimeout.Milliseconds()),
 		"PRAGMA foreign_keys = ON;",
 		"PRAGMA synchronous = NORMAL;",
-	}
-	if path != ":memory:" && !strings.HasPrefix(path, "file::memory:") {
-		pragmas = append([]string{"PRAGMA journal_mode = WAL;"}, pragmas...)
 	}
 	for _, stmt := range pragmas {
 		if _, err := db.Exec(stmt); err != nil {
@@ -67,7 +68,27 @@ func OpenDB(path string) (*sql.DB, error) {
 			return nil, fmt.Errorf("apply %q on %s: %w", stmt, path, err)
 		}
 	}
+	if path != ":memory:" && !strings.HasPrefix(path, "file::memory:") {
+		if err := switchToWAL(db); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("switch %s to WAL: %w", path, err)
+		}
+	}
 	return db, nil
+}
+
+// switchToWAL waits for another opener of a new database itself: SQLite answers SQLITE_BUSY to this switch at
+// once, without the wait busy_timeout gives every other statement.
+func switchToWAL(db *sql.DB) error {
+	deadline := time.Now().Add(busyTimeout)
+	for {
+		_, err := db.Exec("PRAGMA journal_mode = WAL;")
+		var sqliteErr *sqlite.Error
+		if err == nil || !errors.As(err, &sqliteErr) || sqliteErr.Code()&0xff != sqlite3.SQLITE_BUSY || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 // OpenReadOnly opens an existing SQLite database strictly in read-only mode.
@@ -237,37 +258,62 @@ func recordMigration(db *sql.DB, version int, name string) error {
 
 // addMissingColumns adds each named column (name -> its ALTER TABLE column
 // definition) to table when table_info does not list it, so a migration is safe
-// to run on every open and on a database that already has the column.
+// to run on every open and on a database that already has the column. Sessions
+// that start together may all see a column missing, so it is added under the
+// write lock, after a second look.
 func addMissingColumns(db *sql.DB, table string, defs []columnDef) error {
-	rows, err := db.Query(`PRAGMA table_info(` + table + `);`)
+	ctx := context.Background()
+	missing, err := missingColumns(ctx, db, table, defs)
+	if err != nil || len(missing) == 0 {
+		return err
+	}
+	conn, err := db.Conn(ctx)
 	if err != nil {
 		return err
 	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE;`); err != nil {
+		return err
+	}
+	missing, err = missingColumns(ctx, conn, table, defs)
+	for i := 0; err == nil && i < len(missing); i++ {
+		_, err = conn.ExecContext(ctx, `ALTER TABLE `+table+` ADD COLUMN `+missing[i].name+` `+missing[i].def+`;`)
+	}
+	if err == nil {
+		_, err = conn.ExecContext(ctx, `COMMIT;`)
+	}
+	if err != nil {
+		_, _ = conn.ExecContext(ctx, `ROLLBACK;`)
+	}
+	return err
+}
+
+func missingColumns(ctx context.Context, q sqlQuerier, table string, defs []columnDef) ([]columnDef, error) {
+	rows, err := q.QueryContext(ctx, `PRAGMA table_info(`+table+`);`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
 	have := make(map[string]bool)
 	for rows.Next() {
 		var cid, notnull, pk int
 		var name, ctype string
 		var dflt sql.NullString
 		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
-			_ = rows.Close()
-			return err
+			return nil, err
 		}
 		have[strings.ToLower(strings.TrimSpace(name))] = true
 	}
 	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return err
+		return nil, err
 	}
-	_ = rows.Close()
+	var missing []columnDef
 	for _, d := range defs {
-		if have[d.name] {
-			continue
-		}
-		if _, err := db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + d.name + ` ` + d.def + `;`); err != nil {
-			return err
+		if !have[d.name] {
+			missing = append(missing, d)
 		}
 	}
-	return nil
+	return missing, nil
 }
 
 type columnDef struct{ name, def string }

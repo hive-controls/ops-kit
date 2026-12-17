@@ -135,7 +135,7 @@ func TestFormatMessageIndentsContinuationLines(t *testing.T) {
 	if got != "#7 a (d): one\n  | two\n" {
 		t.Errorf("got %q", got)
 	}
-	if got := rooms.FormatMessage(cockpitapi.RoomMessageRecord{Seq: 1}); got != "#1 ? (): \n" {
+	if got := rooms.FormatMessage(cockpitapi.RoomMessageRecord{Seq: 1}); got != "#1 ?: \n" {
 		t.Errorf("an empty message: %q", got)
 	}
 }
@@ -153,7 +153,7 @@ func TestFormatTranscriptShowsWhatWaitsOnTheOwner(t *testing.T) {
 		Page: cockpitapi.RoomMessagesResponse{HasMoreBefore: true, Messages: []cockpitapi.RoomMessageRecord{{Seq: 9, Author: "a", Body: "hi"}}},
 	})
 	for _, want := range []string{"[waiting]", "turns 3 of 3 used", "last #9", "a [waking: not checking] busy until later",
-		"a asked at #8", "the turn budget is spent", "a failed (turn 4)", "#4 a failed (x)", "(1 shown, older ones exist)", "#9 a (): hi"} {
+		"a asked at #8", "the turn budget is spent", "a failed (turn 4)", "#4 a failed (x)", "(1 shown, older ones exist)", "#9 a: hi"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("transcript lacks %q:\n%s", want, text)
 		}
