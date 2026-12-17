@@ -24,7 +24,8 @@ type ReadInput struct {
 	Headers  bool   `json:"headers"`
 }
 
-// Read is room_read: POST /v1/rooms/read as this session's seat.
+// Read is room_read: POST /v1/rooms/read as this session's seat. The first read
+// of a room in the session begins with what the room is (intro).
 func (s *Session) Read(ctx context.Context, in ReadInput) (string, error) {
 	if err := formats.SafeID(in.Room); err != nil {
 		return "", fmt.Errorf("room_read: %w", err)
@@ -42,6 +43,7 @@ func (s *Session) Read(ctx context.Context, in ReadInput) (string, error) {
 		return "", fmt.Errorf("room_read: %w", err)
 	}
 	var sb strings.Builder
+	sb.WriteString(s.intro(ctx, in.Room, target.Seat))
 	if resp.Text != "" {
 		sb.WriteString(SanitizePeerText(resp.Text))
 	} else {
@@ -66,6 +68,27 @@ func (s *Session) Read(ctx context.Context, in ReadInput) (string, error) {
 		fmt.Fprintf(&sb, "NEXT: room_post(room=%q, text=<reply>, doing=<summary>) or room_manage(action=\"pass\", room=%q)", in.Room, in.Room)
 	}
 	return sb.String(), nil
+}
+
+// intro is FormatIntro for the first read of a room in this session, read with
+// GET /v1/rooms/{id} (which moves no cursor), and "" for every later read. It is
+// tried once per room: when the GET fails the read goes on without it.
+func (s *Session) intro(ctx context.Context, room, seat string) string {
+	s.mu.Lock()
+	done := s.introduced[room]
+	if s.introduced == nil {
+		s.introduced = map[string]bool{}
+	}
+	s.introduced[room] = true
+	s.mu.Unlock()
+	if done {
+		return ""
+	}
+	d, err := s.Client.GetRoom(ctx, room)
+	if err != nil {
+		return ""
+	}
+	return FormatIntro(d, seat)
 }
 
 // PostInput is a seat's message to one room.

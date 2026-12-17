@@ -21,6 +21,10 @@ import (
 	"github.com/hive-controls/ops-kit/internal/redact"
 )
 
+// waitAgainLine is what a wait that woke nothing tells the agent. A request to the
+// owner is answered without a wake when it is denied, so the line says where to look.
+const waitAgainLine = `NEXT: nothing needs you yet; run the same command again to keep waiting. If you asked for a room, room_manage(action="list_requests") shows the owner's answer: a denied request wakes nobody.`
+
 type waitOutcome struct {
 	Source   string   `json:"source"`
 	Woken    bool     `json:"woken"`
@@ -81,21 +85,29 @@ func runWait(args []string, stdout, stderr io.Writer) (code int) {
 		env.payload(kindWaitResult, res)
 		return 0
 	}
-
-	if res.Woken {
-		if len(res.Waiting) > 0 {
-			fmt.Fprintln(stdout, redact.OneLine(fmt.Sprintf("Woken (%s): seat=%s waiting=%s", res.Source, res.Seat, strings.Join(res.Waiting, ","))))
-			if formats.SafeID(res.Waiting[0]) == nil {
-				fmt.Fprintf(stdout, "NEXT: room_read(room=%q)\n", res.Waiting[0])
-			}
-			return 0
-		}
-		fmt.Fprintln(stdout, redact.OneLine(fmt.Sprintf("Woken (%s): seat=%s seq=%d room=%s reason=%s", res.Source, res.Seat, res.Seq, res.Room, res.Reason)))
-		return 0
-	}
-	fmt.Fprintln(stdout, redact.OneLine(fmt.Sprintf("No wake (%s): seat=%s seq=%d timed_out=%t", res.Source, res.Seat, res.Seq, res.TimedOut)))
-	fmt.Fprintln(stdout, "NEXT: nothing needs you yet; run the same command again to keep waiting.")
+	writeWaitText(stdout, res)
 	return 0
+}
+
+// writeWaitText is the text answer of a wait: one line with what happened, then
+// the NEXT line an agent acts on. A wake names the room to read, the first one
+// waiting, and only when it is a safe id (it came from a server).
+func writeWaitText(stdout io.Writer, res waitOutcome) {
+	if !res.Woken {
+		fmt.Fprintln(stdout, redact.OneLine(fmt.Sprintf("No wake (%s): seat=%s seq=%d timed_out=%t", res.Source, res.Seat, res.Seq, res.TimedOut)))
+		fmt.Fprintln(stdout, waitAgainLine)
+		return
+	}
+	room := res.Room
+	if len(res.Waiting) > 0 {
+		room = res.Waiting[0]
+		fmt.Fprintln(stdout, redact.OneLine(fmt.Sprintf("Woken (%s): seat=%s waiting=%s", res.Source, res.Seat, strings.Join(res.Waiting, ","))))
+	} else {
+		fmt.Fprintln(stdout, redact.OneLine(fmt.Sprintf("Woken (%s): seat=%s seq=%d room=%s reason=%s", res.Source, res.Seat, res.Seq, res.Room, res.Reason)))
+	}
+	if formats.SafeID(room) == nil {
+		fmt.Fprintf(stdout, "NEXT: room_read(room=%q)\n", room)
+	}
 }
 
 // waitForSeat waits for a wake of the seat, for at most timeoutSec from its

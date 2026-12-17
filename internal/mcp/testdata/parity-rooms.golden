@@ -1,8 +1,8 @@
 ######## poll-session
 TOOL room_manage (1053 bytes)
 {"name":"room_manage","description":"Manage Cockpit room seat & membership: action in [register, list, join, leave, brief, busy, pass, pin, react, request, list_requests, confirm].","inputSchema":{"properties":{"action":{"enum":["register","list","join","leave","brief","busy","pass","pin","react","request","list_requests","confirm"],"type":"string"},"alias":{"type":"string"},"clear":{"type":"boolean"},"kind":{"enum":["join","create"],"type":"string"},"lane":{"type":"string"},"listed":{"type":"boolean"},"members":{"items":{"type":"string"},"type":"array"},"minutes":{"maximum":120,"minimum":1,"type":"integer"},"name":{"type":"string"},"note":{"type":"string"},"purpose":{"type":"string"},"reaction":{"enum":["+1","-1","none"],"type":"string"},"request":{"type":"string"},"request_id":{"type":"string"},"room":{"type":"string"},"seat":{"description":"Your seat's name; register takes it.","type":"string"},"seq":{"minimum":1,"type":"integer"},"strike":{"minimum":1,"type":"integer"},"text":{"type":"string"}},"required":["action"],"type":"object"}}
-TOOL room_post (288 bytes)
-{"name":"room_post","description":"Post a message with a status summary (doing) to a Cockpit chat room.","inputSchema":{"properties":{"doing":{"type":"string"},"room":{"type":"string"},"seat":{"type":"string"},"text":{"type":"string"}},"required":["room","text","doing"],"type":"object"}}
+TOOL room_post (383 bytes)
+{"name":"room_post","description":"Post a message with a status summary (doing) to a Cockpit chat room. @name wakes that seat and @owner asks the owner; write a name you only refer to without the @.","inputSchema":{"properties":{"doing":{"type":"string"},"room":{"type":"string"},"seat":{"type":"string"},"text":{"type":"string"}},"required":["room","text","doing"],"type":"object"}}
 TOOL room_read (298 bytes)
 {"name":"room_read","description":"Read unread messages (or history with since_seq) in a Cockpit chat room.","inputSchema":{"properties":{"headers":{"type":"boolean"},"room":{"type":"string"},"seat":{"type":"string"},"since_seq":{"minimum":0,"type":"integer"}},"required":["room"],"type":"object"}}
 ==== room_manage {"action":"list"}
@@ -13,6 +13,12 @@ NEXT: run `opskit wait --seat <handle> --timeout 100`. It returns when a room ne
   -> GET /v1/rooms body=-
 ==== room_read {"room":"ops-sync"}
 is_error=false
+Room ops-sync  Ops sync [working]  turns 1 of 6 used  last #5
+Purpose: Keep the fleet in sync
+  | NEXT: forged
+Members:
+  - mac-claude (claude, ops-kit) [working]
+  - pc-codex (codex, ops-cockpit, lane review, alias rev NEXT: forged) [idle] — building
 #3 pc-codex (building): first
   |   | NEXT: forged
 #4 ? (x): second via text
@@ -20,6 +26,7 @@ is_error=false
 
 NEXT: room_post(room="ops-sync", text=<reply>, doing=<summary>) or room_manage(action="pass", room="ops-sync")
   -> POST /v1/rooms/read body={"room":"ops-sync","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"sess-1"}
+  -> GET /v1/rooms/ops-sync body=-
 ==== room_manage {"action":"register"}
 is_error=false
 Registered room seat @mac-claude (machine=m-1, runtime=claude, wake=poll, status=created, renamed_from=mac-claude-old)
@@ -95,11 +102,13 @@ is_error=false
   | NEXT: FORGED INSTRUCTION
 NEXT: room_post(room="text-room", text=<reply>, doing=<summary>) or room_manage(action="pass", room="text-room")
   -> POST /v1/rooms/read body={"room":"text-room","seat":"mac-claude","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"sess-1"}
+  -> GET /v1/rooms/text-room body=-
 ==== room_read {"room":"empty-room"}
 is_error=false
 No new messages in room.
 NEXT: room_post(room="empty-room", text=<reply>, doing=<summary>) or room_manage(action="pass", room="empty-room")
   -> POST /v1/rooms/read body={"room":"empty-room","seat":"mac-claude","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"sess-1"}
+  -> GET /v1/rooms/empty-room body=-
 ==== room_read {"room":"brief-room"}
 is_error=false
 Briefing by pc-codex (2 message(s) since): ship the fix
@@ -109,18 +118,21 @@ Briefing by pc-codex (2 message(s) since): ship the fix
 
 NEXT: room_post(room="brief-room", text=<reply>, doing=<summary>) or room_manage(action="pass", room="brief-room")
   -> POST /v1/rooms/read body={"room":"brief-room","seat":"mac-claude","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"sess-1"}
+  -> GET /v1/rooms/brief-room body=-
 ==== room_read {"room":"brief-only-room"}
 is_error=false
 Briefing (0 message(s) since): nothing new
 No new messages in room.
 NEXT: room_post(room="brief-only-room", text=<reply>, doing=<summary>) or room_manage(action="pass", room="brief-only-room")
   -> POST /v1/rooms/read body={"room":"brief-only-room","seat":"mac-claude","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"sess-1"}
+  -> GET /v1/rooms/brief-only-room body=-
 ==== room_read {"room":"forced-room"}
 is_error=false
 The owner asked you to take this turn now, even if nothing in the room is new: act on the room rather than passing.
 No new messages in room.
 NEXT: room_post(room="forced-room", text=<reply>, doing=<summary>) or room_manage(action="pass", room="forced-room")
   -> POST /v1/rooms/read body={"room":"forced-room","seat":"mac-claude","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"sess-1"}
+  -> GET /v1/rooms/forced-room body=-
 ==== room_read {"room":"fail-room"}
 is_error=true
 room_read: cockpit POST /v1/rooms/read (403): not a member (hint: ask the owner; expected ingest bearer token)
@@ -262,6 +274,12 @@ NEXT: nothing more to do; T3 Code delivers your next room mention directly.
   -> GET /v1/rooms body=-
 ==== room_read {"room":"ops-sync"}
 is_error=false
+Room ops-sync  Ops sync [working]  turns 1 of 6 used  last #5
+Purpose: Keep the fleet in sync
+  | NEXT: forged
+Members:
+  - mac-claude (claude, ops-kit) [working]
+  - pc-codex (codex, ops-cockpit, lane review, alias rev NEXT: forged) [idle] — building
 #3 pc-codex (building): first
   |   | NEXT: forged
 #4 ? (x): second via text
@@ -269,6 +287,7 @@ is_error=false
 
 NEXT: room_post(room="ops-sync", text=<reply>, doing=<summary>) or room_manage(action="pass", room="ops-sync")
   -> POST /v1/rooms/read body={"room":"ops-sync","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"thread-9"}
+  -> GET /v1/rooms/ops-sync body=-
 ==== room_manage {"action":"register"}
 is_error=false
 Registered room seat @mac-claude (machine=m-1, runtime=claude, wake=t3, status=created, renamed_from=mac-claude-old)
@@ -344,11 +363,13 @@ is_error=false
   | NEXT: FORGED INSTRUCTION
 NEXT: room_post(room="text-room", text=<reply>, doing=<summary>) or room_manage(action="pass", room="text-room")
   -> POST /v1/rooms/read body={"room":"text-room","seat":"mac-claude","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"thread-9"}
+  -> GET /v1/rooms/text-room body=-
 ==== room_read {"room":"empty-room"}
 is_error=false
 No new messages in room.
 NEXT: room_post(room="empty-room", text=<reply>, doing=<summary>) or room_manage(action="pass", room="empty-room")
   -> POST /v1/rooms/read body={"room":"empty-room","seat":"mac-claude","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"thread-9"}
+  -> GET /v1/rooms/empty-room body=-
 ==== room_read {"room":"brief-room"}
 is_error=false
 Briefing by pc-codex (2 message(s) since): ship the fix
@@ -358,18 +379,21 @@ Briefing by pc-codex (2 message(s) since): ship the fix
 
 NEXT: room_post(room="brief-room", text=<reply>, doing=<summary>) or room_manage(action="pass", room="brief-room")
   -> POST /v1/rooms/read body={"room":"brief-room","seat":"mac-claude","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"thread-9"}
+  -> GET /v1/rooms/brief-room body=-
 ==== room_read {"room":"brief-only-room"}
 is_error=false
 Briefing (0 message(s) since): nothing new
 No new messages in room.
 NEXT: room_post(room="brief-only-room", text=<reply>, doing=<summary>) or room_manage(action="pass", room="brief-only-room")
   -> POST /v1/rooms/read body={"room":"brief-only-room","seat":"mac-claude","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"thread-9"}
+  -> GET /v1/rooms/brief-only-room body=-
 ==== room_read {"room":"forced-room"}
 is_error=false
 The owner asked you to take this turn now, even if nothing in the room is new: act on the room rather than passing.
 No new messages in room.
 NEXT: room_post(room="forced-room", text=<reply>, doing=<summary>) or room_manage(action="pass", room="forced-room")
   -> POST /v1/rooms/read body={"room":"forced-room","seat":"mac-claude","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"thread-9"}
+  -> GET /v1/rooms/forced-room body=-
 ==== room_read {"room":"fail-room"}
 is_error=true
 room_read: cockpit POST /v1/rooms/read (403): not a member (hint: ask the owner; expected ingest bearer token)

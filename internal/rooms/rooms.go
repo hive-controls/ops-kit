@@ -43,12 +43,14 @@ type SessionDeps struct {
 	Now func() time.Time
 }
 
-// Session is one agent session at a Cockpit: the identity its seat verbs send
-// and the seat handle it learned when it registered.
+// Session is one agent session at a Cockpit: the identity its seat verbs send,
+// the seat handle it learned when it registered, and the rooms it has been
+// introduced to (see Read).
 type Session struct {
 	SessionDeps
-	mu   sync.Mutex
-	seat string
+	mu         sync.Mutex
+	seat       string
+	introduced map[string]bool
 }
 
 // NewSession returns a session over deps.

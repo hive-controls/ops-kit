@@ -512,7 +512,7 @@ func registerRoomTools(srv *Server, d *ServerDeps) {
 
 	srv.RegisterTool(ToolDef{
 		Name:        "room_post",
-		Description: "Post a message with a status summary (doing) to a Cockpit chat room.",
+		Description: "Post a message with a status summary (doing) to a Cockpit chat room. @name wakes that seat and @owner asks the owner; write a name you only refer to without the @.",
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"room", "text", "doing"},
