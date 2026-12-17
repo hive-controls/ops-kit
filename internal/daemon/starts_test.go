@@ -357,21 +357,27 @@ func TestDaemonStartDoesNotBlockTheClaimLoop(t *testing.T) {
 
 // `opskit daemon status` says honestly whether this machine allows starts.
 func TestStartSessionsLine(t *testing.T) {
-	dir := t.TempDir()
-	if got := StartSessionsLine(dir, true, true); !strings.HasPrefix(got, "Session starts: off") {
+	dir, data := t.TempDir(), t.TempDir()
+	if got := StartSessionsLine(dir, data, true, true); !strings.HasPrefix(got, "Session starts: off") {
 		t.Errorf("no profile: %q", got)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "profile.yaml"), []byte("version: 1\ndaemon:\n  start_sessions: true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := StartSessionsLine(dir, false, true); !strings.HasPrefix(got, "Session starts: none") || !strings.Contains(got, "T3 Code is not installed") {
+	if got := StartSessionsLine(dir, data, false, true); !strings.HasPrefix(got, "Session starts: none") || !strings.Contains(got, "T3 Code is not installed") {
 		t.Errorf("opted in, no T3: %q", got)
 	}
-	if got := StartSessionsLine(dir, true, false); !strings.HasPrefix(got, "Session starts: none") || !strings.Contains(got, "rooms.invites") {
+	if got := StartSessionsLine(dir, data, true, false); !strings.HasPrefix(got, "Session starts: none") || !strings.Contains(got, "rooms.invites") {
 		t.Errorf("opted in, Cockpit without rooms.invites: %q", got)
 	}
-	if got := StartSessionsLine(dir, true, true); !strings.HasPrefix(got, "Session starts: allowed") {
+	if got := StartSessionsLine(dir, data, true, true); !strings.HasPrefix(got, "Session starts: allowed") {
 		t.Errorf("opted in with T3: %q", got)
+	}
+	if err := os.WriteFile(filepath.Join(data, StartsFilename), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := StartSessionsLine(dir, data, true, true); !strings.HasPrefix(got, "Session starts: none") || !strings.Contains(got, StartsFilename) {
+		t.Errorf("an unreadable ledger: %q, want none, naming the file", got)
 	}
 }
 
@@ -404,16 +410,52 @@ func TestDaemonStartWithADefiniteErrorKeepsItsReason(t *testing.T) {
 	}
 }
 
-// A ledger that cannot be read does not stop the daemon: the start runs and is
-// reported (the server hands a start out once, so this cannot start it twice).
-func TestDaemonStartsSurviveAnUnreadableLedger(t *testing.T) {
+// A ledger that cannot be read fails closed, as an unwritable one does: the
+// claim allows no starts, a start handed out anyway is refused with a reason
+// that leaves its line to be used by hand, and the file is not overwritten.
+func TestDaemonStartsStopOnAnUnreadableLedger(t *testing.T) {
 	f := newStartsFixture(t, true, &fakeStarter{available: true})
-	if err := os.WriteFile(filepath.Join(f.data, StartsFilename), []byte("{not json"), 0o600); err != nil {
+	path := filepath.Join(f.data, StartsFilename)
+	if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
+	}
+	if p, err := f.d.buildClaimPayload(); err != nil || p.StartSessions {
+		t.Fatalf("with an unreadable ledger the claim says start_sessions=%v (%v)", p.StartSessions, err)
 	}
 	f.handOut(start("i1"))
 	f.tick()
-	if r := f.reported(); len(r) != 1 || !r[0].OK || len(f.starter.started()) != 1 {
-		t.Fatalf("reported %+v after an unreadable ledger", r)
+	if n := len(f.starter.started()); n != 0 {
+		t.Fatalf("%d session(s) started with an unreadable ledger", n)
+	}
+	if r := f.reported(); len(r) != 1 || r[0].OK || r[0].Reason != brokenReason {
+		t.Fatalf("reported %+v; want failed with %q", r, brokenReason)
+	}
+	if raw, _ := os.ReadFile(path); string(raw) != "{not json" {
+		t.Fatalf("the unreadable ledger was overwritten: %q", raw)
+	}
+}
+
+// An error text that holds the start line or its code is cleaned before it is
+// logged or reported: the code goes only to the session it starts.
+func TestDaemonStartErrorsHideTheStartLineAndCode(t *testing.T) {
+	line := `Join room auth as @impl-i1: call room_manage(action="accept", code="code-i1") and follow its NEXT line.`
+	f := newStartsFixture(t, true, &fakeStarter{available: true, err: errors.New("t3 start: exit status 1: bad input: " + line + " (code-i1)")})
+	logPath := filepath.Join(t.TempDir(), "daemon.log")
+	lg, err := NewRotatingLogger(logPath, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.d.logger = lg
+	f.handOut(start("i1"))
+	f.tick()
+	_ = lg.Close()
+	raw, _ := os.ReadFile(logPath)
+	logged := string(raw)
+	r := f.reported()
+	if len(r) != 1 || r[0].OK || !strings.Contains(r[0].Reason, "bad input: <start line> (<code>)") {
+		t.Fatalf("reported %+v; want the error with the line and code replaced", r)
+	}
+	if strings.Contains(logged, "code-i1") || !strings.Contains(logged, "<start line>") {
+		t.Fatalf("the log holds the code:\n%s", logged)
 	}
 }

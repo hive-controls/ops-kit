@@ -515,7 +515,7 @@ func registerRoomTools(srv *Server, d *ServerDeps) {
 		manageKinds = append(manageKinds, "invite")
 		manageDesc = "Manage Cockpit room seat & membership: action in [register, list, join, leave, brief, busy, pass, pin, react, request, list_requests, accept, invites]. accept takes a start line's code."
 		manageProps["code"] = map[string]any{"type": "string"}
-		manageProps["invites"] = map[string]any{"type": "array", "maxItems": 5, "description": "Each new session joins only with an invite's start line, whoever starts it. A sub-agent shares your seat, as no member.", "items": map[string]any{
+		manageProps["invites"] = map[string]any{"type": "array", "maxItems": 5, "description": "Each new session joins only with an invite's start line, whoever starts it. A sub-agent shares your seat; it is not a member.", "items": map[string]any{
 			"type":     "object",
 			"required": []string{"seat"},
 			"properties": map[string]any{
@@ -523,7 +523,7 @@ func registerRoomTools(srv *Server, d *ServerDeps) {
 				"brief":      map[string]any{"type": "string", "description": "The seat's task."},
 				"machine_id": map[string]any{"type": "string"},
 				"repo":       map[string]any{"type": "string"},
-				"auto_start": map[string]any{"type": "boolean", "description": "Its daemon starts it (needs repo); else start a session with its line."},
+				"auto_start": map[string]any{"type": "boolean", "description": "Its daemon starts it (needs repo); else start one with its line."},
 				"provider":   map[string]any{"type": "string", "description": rooms.ProviderModelRule + "."},
 				"model":      map[string]any{"type": "string"},
 			},

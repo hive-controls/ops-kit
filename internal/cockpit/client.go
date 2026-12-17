@@ -783,15 +783,10 @@ func (c *Client) RoomOwner(ctx context.Context, action string, req cockpitapi.Ro
 	return resp, err
 }
 
-// RelayClaim polls POST /v1/rooms/relay/claim as machine heartbeat + turn claim.
-func (c *Client) RelayClaim(ctx context.Context, payload cockpitapi.RelayClaimRequest) ([]cockpitapi.RelayTurn, error) {
-	resp, err := c.RelayClaimAll(ctx, payload)
-	return resp.Turns, err
-}
-
-// RelayClaimAll is RelayClaim with the whole reply: the turns and, for a claim
-// that sent StartSessions, the daemon starts (contract 1.7).
-func (c *Client) RelayClaimAll(ctx context.Context, payload cockpitapi.RelayClaimRequest) (cockpitapi.RelayClaimResponse, error) {
+// RelayClaim polls POST /v1/rooms/relay/claim as machine heartbeat + turn
+// claim. The reply holds the turns and, for a claim that sent StartSessions,
+// the daemon starts (contract 1.7).
+func (c *Client) RelayClaim(ctx context.Context, payload cockpitapi.RelayClaimRequest) (cockpitapi.RelayClaimResponse, error) {
 	var resp cockpitapi.RelayClaimResponse
 	if err := c.doIngestJSON(ctx, http.MethodPost, cockpitapi.RouteRoomsRelayClaim, payload, &resp); err != nil {
 		return cockpitapi.RelayClaimResponse{}, err

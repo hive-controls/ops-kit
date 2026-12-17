@@ -141,7 +141,7 @@ func (s *Session) accept(ctx context.Context, in ManageInput) (string, error) {
 	}
 	fmt.Fprintf(&sb, " (wake=%s).\n", wakeKind)
 	if resp.Room.Purpose != "" {
-		fmt.Fprintf(&sb, "Purpose: %s\n", SanitizePeerText(resp.Room.Purpose))
+		fmt.Fprintf(&sb, "Purpose: %s\n", peerBlock(resp.Room.Purpose))
 	}
 	if resp.Room.Lead != "" {
 		fmt.Fprintf(&sb, "Lead: @%s. Your @owner questions go to the lead.\n", redact.OneLine(resp.Room.Lead))
@@ -151,7 +151,7 @@ func (s *Session) accept(ctx context.Context, in ManageInput) (string, error) {
 		if by := redact.OneLine(resp.Invite.AskedBy); by != "" {
 			from = "@" + by
 		}
-		fmt.Fprintf(&sb, "Task from %s: %s\n", from, strings.ReplaceAll(SanitizePeerText(resp.Invite.Brief), "\n", "\n  | "))
+		fmt.Fprintf(&sb, "Task from %s: %s\n", from, peerBlock(resp.Invite.Brief))
 	}
 	fmt.Fprintf(&sb, "NEXT: call room_read(room=%q), then do your task and post to the room.", room)
 	if s.hasT3() {

@@ -67,6 +67,28 @@ type startLedger struct {
 	reportMu sync.Mutex
 	loaded   bool
 	recs     map[string]*startRecord
+	broken   error // the ledger exists but cannot be read: no starts, no overwrite
+}
+
+// brokenReason is the reason of a start refused because the ledger cannot be
+// read: without it the daemon could not keep a start from running twice.
+const brokenReason = "this machine's daemon cannot read its start ledger, so it starts nothing; start the session with its line"
+
+// readStarts reads a ledger: no records and no error when there is none, an
+// error when it exists and cannot be read or parsed.
+func readStarts(path string) ([]*startRecord, error) {
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var recs []*startRecord
+	if err := json.Unmarshal(raw, &recs); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	return recs, nil
 }
 
 const restartedReason = "the daemon stopped while starting this session, so a T3 thread may exist; look in T3 before you start it with its line"
@@ -82,9 +104,17 @@ func (d *Daemon) sessionStarter() harness.SessionStarter {
 }
 
 // startsAllowed reports whether this machine allows daemon starts now: the
-// profile opted in and T3 Code is installed.
+// profile opted in, the Cockpit offers rooms.invites, the ledger can be read,
+// and T3 Code is installed.
 func (d *Daemon) startsAllowed(ctx context.Context) bool {
 	if !d.startSessions || strings.TrimSpace(d.dataDir) == "" || d.cockpit == nil {
+		return false
+	}
+	d.starts.mu.Lock()
+	d.loadStartsLocked()
+	broken := d.starts.broken != nil
+	d.starts.mu.Unlock()
+	if broken {
 		return false
 	}
 	if !cockpit.ReadMetaCache(d.dataDir, d.cockpit.Config().APIURL).Capable(cockpitapi.CapabilityRoomsInvites) {
@@ -104,16 +134,10 @@ func (d *Daemon) loadStartsLocked() {
 	}
 	d.starts.loaded = true
 	d.starts.recs = map[string]*startRecord{}
-	raw, err := os.ReadFile(d.startsPath())
+	recs, err := readStarts(d.startsPath())
 	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			d.logf("warn: read %s: %v", StartsFilename, err)
-		}
-		return
-	}
-	var recs []*startRecord
-	if err := json.Unmarshal(raw, &recs); err != nil {
-		d.logf("warn: %s is unreadable (%v); starts it held may be refused as unknown", StartsFilename, err)
+		d.starts.broken = err
+		d.logf("warn: the start ledger %s cannot be read (%v): this daemon starts no sessions until you fix or remove that file; their lines still work by hand", d.startsPath(), err)
 		return
 	}
 	changed := false
@@ -136,6 +160,9 @@ func (d *Daemon) loadStartsLocked() {
 
 // saveStartsLocked writes the ledger, dropping reported starts older than startKeep.
 func (d *Daemon) saveStartsLocked() error {
+	if d.starts.broken != nil {
+		return fmt.Errorf("the start ledger %s cannot be read, so it is not overwritten", d.startsPath())
+	}
 	now := d.now()
 	out := make([]*startRecord, 0, len(d.starts.recs))
 	for id, r := range d.starts.recs {
@@ -201,13 +228,17 @@ func (d *Daemon) handleStarts(ctx context.Context, starts []cockpitapi.RelayStar
 		d.starts.mu.Lock()
 		d.loadStartsLocked()
 		if _, seen := d.starts.recs[st.Invite]; seen || st.Invite == "" {
-			// Handed out again (a claim whose answer was lost) or already run:
-			// never a second session; its result is reported by reportStarts.
+			// Already in the ledger (this daemon ran or refused it; the Cockpit
+			// hands a start out once): never a second session, and its result
+			// is reported by reportStarts.
 			d.starts.mu.Unlock()
 			continue
 		}
 		rec := &startRecord{Invite: st.Invite, Room: st.Room, Seat: st.Seat, At: d.now().UTC().Format(time.RFC3339)}
 		reason, dir, line := d.refuseStart(ctx, st)
+		if d.starts.broken != nil {
+			reason = brokenReason
+		}
 		if reason == "" && d.launchedLastHourLocked() >= MaxStartsPerHour {
 			reason = fmt.Sprintf("this machine already started %d sessions in the last hour, the daemon's limit; start this one with its line", MaxStartsPerHour)
 		}
@@ -228,7 +259,6 @@ func (d *Daemon) handleStarts(ctx context.Context, starts []cockpitapi.RelayStar
 		}
 		if !rec.Launched {
 			d.logf("info: start of invite %s refused: %s", st.Invite, rec.Reason)
-			d.reportStarts(ctx)
 			continue
 		}
 		wg.Add(1)
@@ -260,7 +290,7 @@ func (d *Daemon) runStart(ctx context.Context, st cockpitapi.RelayStart, dir, li
 		case errors.Is(err, harness.ErrStartUnknown): // StartSession marks every context error so
 			rec.OK, rec.Reason = false, unknownReason
 		case err != nil:
-			rec.OK, rec.Reason = false, redact.DLP(err.Error())
+			rec.OK, rec.Reason = false, redact.DLP(scrubStart(err.Error(), line, st.Code))
 		default:
 			rec.OK, rec.ThreadID = true, threadID
 		}
@@ -270,13 +300,23 @@ func (d *Daemon) runStart(ctx context.Context, st cockpitapi.RelayStart, dir, li
 	}
 	d.starts.mu.Unlock()
 	if err != nil {
-		d.logf("warn: start of invite %s (room %s, @%s) failed: %v", st.Invite, st.Room, st.Seat, err)
+		d.logf("warn: start of invite %s (room %s, @%s) failed: %s", st.Invite, st.Room, st.Seat, scrubStart(err.Error(), line, st.Code))
 	} else {
 		d.logf("info: started thread %s for invite %s (room %s, @%s)", threadID, st.Invite, st.Room, st.Seat)
 	}
 	if ctx.Err() == nil {
 		d.reportStarts(ctx)
 	}
+}
+
+// scrubStart replaces the start line and its code in an error text before it
+// is logged or reported: the code only goes to the session it starts.
+func scrubStart(msg, line, code string) string {
+	msg = strings.ReplaceAll(msg, line, "<start line>")
+	if code != "" {
+		msg = strings.ReplaceAll(msg, code, "<code>")
+	}
+	return msg
 }
 
 // reportStarts sends every finished start the Cockpit does not have yet to
@@ -350,7 +390,7 @@ func clampReason(s string) string {
 // (daemon.start_sessions), whether T3 Code, the only harness the daemon
 // starts, is installed, and whether the Cockpit offers rooms.invites (as its
 // cached handshake says). It reads the profile as the daemon does at start.
-func StartSessionsLine(configDir string, t3Installed, invitesServed bool) string {
+func StartSessionsLine(configDir, dataDir string, t3Installed, invitesServed bool) string {
 	prof, err := loadOptionalProfileConfig(configDir)
 	if err != nil {
 		return "Session starts: unknown (profile.yaml: " + redact.OneLine(err.Error()) + ")"
@@ -363,6 +403,9 @@ func StartSessionsLine(configDir string, t3Installed, invitesServed bool) string
 		return "Session starts: none (daemon.start_sessions is on, but T3 Code is not installed)"
 	case !invitesServed:
 		return "Session starts: none (daemon.start_sessions is on, but the Cockpit does not offer rooms.invites, or its handshake is not known yet)"
+	}
+	if _, err := readStarts(filepath.Join(dataDir, StartsFilename)); err != nil {
+		return "Session starts: none (the start ledger cannot be read: " + redact.OneLine(err.Error()) + "; fix or remove that file)"
 	}
 	return fmt.Sprintf("Session starts: allowed (T3 threads in cockpit.repos folders, at most %d an hour; a running daemon reads this at start)", MaxStartsPerHour)
 }

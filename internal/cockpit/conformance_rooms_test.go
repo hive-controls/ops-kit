@@ -896,9 +896,10 @@ func nonEmpty(a, b string) string {
 
 // claim is one relay claim of this run's machine. started is the epoch.
 func (s *suite) claim(t testT, started string) ([]cockpitapi.RelayTurn, error) {
-	return s.machineClient().RelayClaim(s.ctx(t), cockpitapi.RelayClaimRequest{
+	resp, err := s.machineClient().RelayClaim(s.ctx(t), cockpitapi.RelayClaimRequest{
 		Label: "conformance", MachineID: s.machineID, RelayStartedAt: started, Repos: []string{}, Runtimes: []string{},
 	})
+	return resp.Turns, err
 }
 
 // turnFor returns the claimed turn for the seat in the room.

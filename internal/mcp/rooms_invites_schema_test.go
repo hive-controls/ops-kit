@@ -47,7 +47,7 @@ func TestRoomToolSchemasFollowRoomsInvites(t *testing.T) {
 		}
 		// Whoever starts a new session, it joins only with an invite's line; a
 		// sub-agent is no member (the joint test's sub-agent took a seat).
-		for _, want := range []string{"joins only with an invite's start line, whoever starts it", "A sub-agent shares your seat, as no member", rooms.ProviderModelRule} {
+		for _, want := range []string{"joins only with an invite's start line, whoever starts it", "A sub-agent shares your seat; it is not a member", rooms.ProviderModelRule} {
 			if strings.Contains(string(raw), want) != invites {
 				t.Errorf("invites=%v: tools/list has %q = %v", invites, want, !invites)
 			}

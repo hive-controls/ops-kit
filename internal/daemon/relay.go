@@ -289,7 +289,7 @@ func (d *Daemon) pollAndDispatch(ctx context.Context, sem chan struct{}, wg *syn
 	// cached handshake, a legacy server, or a short form (which says nothing about
 	// capabilities) the claim is attempted as before, and a 404 from a server that
 	// does advertise rooms stays an error.
-	claim, err := d.cockpit.RelayClaimAll(ctx, payload)
+	claim, err := d.cockpit.RelayClaim(ctx, payload)
 	turns := claim.Turns
 	if err != nil {
 		if d.notOffered(err) {

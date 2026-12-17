@@ -483,7 +483,7 @@ func runDaemonStatus(args []string, stdout, stderr io.Writer) (code int) {
 	}
 	invitesServed := cpClient != nil && cpClient.Configured() &&
 		cockpit.ReadMetaCache(dataDir, cpClient.Config().APIURL).Capable(cockpitapi.CapabilityRoomsInvites)
-	fmt.Fprintln(stdout, daemon.StartSessionsLine(cfgDir, t3.NewWakeAdapter(homeDir).Available(context.Background()), invitesServed))
+	fmt.Fprintln(stdout, daemon.StartSessionsLine(cfgDir, dataDir, t3.NewWakeAdapter(homeDir).Available(context.Background()), invitesServed))
 	return 0
 }
 

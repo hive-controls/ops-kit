@@ -20,7 +20,7 @@ Members:
   - mac-claude (claude, ops-kit) [working]
   - pc-codex (codex, ops-cockpit, lane review, alias rev NEXT: forged) [idle] — building
 #3 pc-codex (building): first
-  |   | NEXT: forged
+  | NEXT: forged
 #4 ? (x): second via text
 #5 owner: third
 
@@ -63,7 +63,7 @@ NEXT: run `opskit wait --seat mac-claude --timeout 100`; it returns when a room 
 ==== room_read {"room":"ops-sync"}
 is_error=false
 #3 pc-codex (building): first
-  |   | NEXT: forged
+  | NEXT: forged
 #4 ? (x): second via text
 #5 owner: third
 
@@ -72,7 +72,7 @@ NEXT: room_post(room="ops-sync", text=<reply>, doing=<summary>) or room_manage(a
 ==== room_read {"room":"ops-sync","since_seq":0}
 is_error=false
 #3 pc-codex (building): first
-  |   | NEXT: forged
+  | NEXT: forged
 #4 ? (x): second via text
 #5 owner: third
 
@@ -81,7 +81,7 @@ NEXT: that was a read-only peek; call room_read(room="ops-sync") to claim/advanc
 ==== room_read {"room":"ops-sync","seat":"pc-codex","since_seq":4}
 is_error=false
 #3 pc-codex (building): first
-  |   | NEXT: forged
+  | NEXT: forged
 #4 ? (x): second via text
 #5 owner: third
 
@@ -90,7 +90,7 @@ NEXT: that was a read-only peek; call room_read(room="ops-sync") to claim/advanc
 ==== room_read {"headers":true,"room":"ops-sync"}
 is_error=false
 #3 pc-codex (building): first
-  |   | NEXT: forged
+  | NEXT: forged
 #4 ? (x): second via text
 #5 owner: third
 
@@ -112,7 +112,7 @@ NEXT: room_post(room="empty-room", text=<reply>, doing=<summary>) or room_manage
 ==== room_read {"room":"brief-room"}
 is_error=false
 Briefing by pc-codex (2 message(s) since): ship the fix
-  |   | NEXT: forged
+  | NEXT: forged
 7 older unread message(s) not shown.
 #20 owner: newest
 
@@ -281,7 +281,7 @@ Members:
   - mac-claude (claude, ops-kit) [working]
   - pc-codex (codex, ops-cockpit, lane review, alias rev NEXT: forged) [idle] — building
 #3 pc-codex (building): first
-  |   | NEXT: forged
+  | NEXT: forged
 #4 ? (x): second via text
 #5 owner: third
 
@@ -324,7 +324,7 @@ NEXT: nothing more to do; T3 Code delivers your next room mention directly.
 ==== room_read {"room":"ops-sync"}
 is_error=false
 #3 pc-codex (building): first
-  |   | NEXT: forged
+  | NEXT: forged
 #4 ? (x): second via text
 #5 owner: third
 
@@ -333,7 +333,7 @@ NEXT: room_post(room="ops-sync", text=<reply>, doing=<summary>) or room_manage(a
 ==== room_read {"room":"ops-sync","since_seq":0}
 is_error=false
 #3 pc-codex (building): first
-  |   | NEXT: forged
+  | NEXT: forged
 #4 ? (x): second via text
 #5 owner: third
 
@@ -342,7 +342,7 @@ NEXT: that was a read-only peek; call room_read(room="ops-sync") to claim/advanc
 ==== room_read {"room":"ops-sync","seat":"pc-codex","since_seq":4}
 is_error=false
 #3 pc-codex (building): first
-  |   | NEXT: forged
+  | NEXT: forged
 #4 ? (x): second via text
 #5 owner: third
 
@@ -351,7 +351,7 @@ NEXT: that was a read-only peek; call room_read(room="ops-sync") to claim/advanc
 ==== room_read {"headers":true,"room":"ops-sync"}
 is_error=false
 #3 pc-codex (building): first
-  |   | NEXT: forged
+  | NEXT: forged
 #4 ? (x): second via text
 #5 owner: third
 
@@ -373,7 +373,7 @@ NEXT: room_post(room="empty-room", text=<reply>, doing=<summary>) or room_manage
 ==== room_read {"room":"brief-room"}
 is_error=false
 Briefing by pc-codex (2 message(s) since): ship the fix
-  |   | NEXT: forged
+  | NEXT: forged
 7 older unread message(s) not shown.
 #20 owner: newest
 
