@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -387,6 +388,19 @@ func TestDaemonStartWithAnUnknownOutcomeSaysLookInT3(t *testing.T) {
 	}
 	if !strings.Contains(restartedReason, "look in T3") {
 		t.Fatalf("a start cut off by a restart does not say to look in T3: %q", restartedReason)
+	}
+}
+
+// A start that failed for a definite reason is reported with that reason, not
+// as unknown: only an error StartSession marks unknown (it marks every context
+// error so) says a thread may exist.
+func TestDaemonStartWithADefiniteErrorKeepsItsReason(t *testing.T) {
+	f := newStartsFixture(t, true, &fakeStarter{available: true, err: errors.New("t3 start: parse .cmd launcher: missing invocation")})
+	f.handOut(start("i1"))
+	f.tick()
+	r := f.reported()
+	if len(r) != 1 || r[0].OK || !strings.Contains(r[0].Reason, "parse .cmd launcher") || strings.Contains(r[0].Reason, "look in T3") {
+		t.Fatalf("reported %+v; want failed with the launcher's reason", r)
 	}
 }
 

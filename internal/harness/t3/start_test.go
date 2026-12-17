@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hive-controls/ops-kit/internal/harness"
 	"github.com/hive-controls/ops-kit/internal/harness/t3"
@@ -155,5 +156,23 @@ func TestStartSessionRefusesOneOfProviderAndModelAndUnknownOutcomes(t *testing.T
 	}
 	if _, err := wk.StartSession(ctx, harness.StartRequest{WorkingDir: t.TempDir(), Message: "m"}); !errors.Is(err, harness.ErrStartUnknown) {
 		t.Fatalf("a start cut off: %v, want an unknown outcome", err)
+	}
+	tctx, tcancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer tcancel()
+	wk.Runner = func(c context.Context, _ string, args []string, _ io.Reader, _ string) ([]byte, error) {
+		if args[0] == "project" {
+			return nil, nil
+		}
+		<-c.Done()
+		return nil, errors.New("signal: killed")
+	}
+	if _, err := wk.StartSession(tctx, harness.StartRequest{WorkingDir: t.TempDir(), Message: "m"}); !errors.Is(err, harness.ErrStartUnknown) {
+		t.Fatalf("a start past its timeout: %v, want an unknown outcome", err)
+	}
+	wk.Runner = func(context.Context, string, []string, io.Reader, string) ([]byte, error) {
+		return []byte("error: bad flag"), errors.New("exit status 2")
+	}
+	if _, err := wk.StartSession(context.Background(), harness.StartRequest{WorkingDir: t.TempDir(), Message: "m"}); err == nil || errors.Is(err, harness.ErrStartUnknown) {
+		t.Fatalf("a definite failure: %v, want it not marked unknown", err)
 	}
 }

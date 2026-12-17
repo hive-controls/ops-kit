@@ -5,12 +5,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/hive-controls/ops-kit/cockpitapi"
 	"github.com/hive-controls/ops-kit/internal/cockpit"
 	"github.com/hive-controls/ops-kit/internal/mcp"
+	"github.com/hive-controls/ops-kit/internal/rooms"
 )
 
 // The invite verbs and fields of contract 1.7 are in the room tools' schemas
@@ -42,6 +44,13 @@ func TestRoomToolSchemasFollowRoomsInvites(t *testing.T) {
 		sizes[invites] = len(raw)
 		if err != nil {
 			t.Fatal(err)
+		}
+		// Whoever starts a new session, it joins only with an invite's line; a
+		// sub-agent is no member (the joint test's sub-agent took a seat).
+		for _, want := range []string{"joins only with an invite's start line, whoever starts it", "A sub-agent shares your seat, as no member", rooms.ProviderModelRule} {
+			if strings.Contains(string(raw), want) != invites {
+				t.Errorf("invites=%v: tools/list has %q = %v", invites, want, !invites)
+			}
 		}
 		var list struct {
 			Tools []struct {

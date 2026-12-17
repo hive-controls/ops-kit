@@ -259,7 +259,7 @@ func TestReadShowsTheLeadItsAsksAndStartLines(t *testing.T) {
 			{Seq: 5, Author: "planner", Body: "@owner which db?", Ask: cockpitapi.AskOpen, Forward: 4},
 			{Seq: 6, Author: "impl-c", Body: "@owner which port?", Ask: cockpitapi.AskOpen, AskTo: "planner"},
 		}, Asks: []cockpitapi.RoomPinLine{
-			{ID: 2, Seq: 2, Author: "impl-a", Text: "@owner which\nbranch?"},
+			{ID: 2, Seq: 2, Author: "impl-a", Text: "@owner: which\nbranch?"},
 			{ID: 4, Seq: 4, Author: "impl-b", Text: "@owner which db?"},
 		}},
 	}
@@ -273,8 +273,10 @@ func TestReadShowsTheLeadItsAsksAndStartLines(t *testing.T) {
 		"Invited:\n  - @impl-a open on machine m-1, asked by @planner",
 		"#4 impl-b [ask to @planner]: @owner which db?",
 		"#5 planner [passes #4 to the owner]: @owner which db?",
-		"Waiting for your answer:\n  - #2 @impl-a: @owner which branch?\n  - #4 @impl-b: @owner which db?\n",
-		`Answer one with a post that mentions the asker, or pass it to the owner with room_post(room="auth", forward=<seq>`,
+		"You lead this room: members' @owner questions come to you first. Mention @owner only with a question, or with the result the owner asked for.\n",
+		"Waiting for your answer. If a question is the owner's to decide, pass it on with its call below; do not decide it.",
+		"  - #2 @impl-a asks the owner: which\n    pass on: room_post(room=\"auth\", forward=2, text=..., doing=...)\n",
+		"  - #4 @impl-b asks the owner: which db?\n    pass on: room_post(room=\"auth\", forward=4, text=..., doing=...)\n",
 		`start line: Join room auth as @impl-a: call room_manage(action="accept", code="code-1")`,
 		"\nNEXT: room_post(",
 	} {
@@ -289,10 +291,10 @@ func TestReadShowsTheLeadItsAsksAndStartLines(t *testing.T) {
 	}
 	// A second read, not caused by the owner, does not ask for the invites again,
 	// but still shows the asks; so does a peek.
-	if out, err := s.Read(context.Background(), rooms.ReadInput{Room: "auth", Seat: "planner"}); err != nil || !strings.Contains(out, "Waiting for your answer:") {
+	if out, err := s.Read(context.Background(), rooms.ReadInput{Room: "auth", Seat: "planner"}); err != nil || !strings.Contains(out, "Waiting for your answer.") {
 		t.Fatalf("a later read lost the asks (%v):\n%s", err, out)
 	}
-	if out, err := s.Read(context.Background(), rooms.ReadInput{Room: "auth", Seat: "planner", Headers: true}); err != nil || !strings.Contains(out, "Waiting for your answer:") {
+	if out, err := s.Read(context.Background(), rooms.ReadInput{Room: "auth", Seat: "planner", Headers: true}); err != nil || !strings.Contains(out, "Waiting for your answer.") {
 		t.Fatalf("a peek lost the asks (%v):\n%s", err, out)
 	}
 	if n := len(f.sent(cockpitapi.RouteRoomsSeatInvites)); n != 1 {
@@ -350,8 +352,16 @@ func TestRequestCarriesInvites(t *testing.T) {
 	if len(req.Invites) != 2 || req.Invites[1] != invs[1] {
 		t.Errorf("request sent invites %+v", req.Invites)
 	}
-	if !strings.Contains(out, `room_manage(action="invites"), gives each invite's start line`) {
-		t.Errorf("request answered\n%s", out)
+	// The answer repeats what was asked: a daemon start without a model runs on
+	// T3's default model; and a seat that waits keeps its seat.
+	for _, want := range []string{`room_manage(action="invites"), gives each invite's start line`, "    invite: @impl-b in ops-kit, the daemon starts it (codex m)\n", rooms.KeepSeat} {
+		if !strings.Contains(out, want) {
+			t.Errorf("request answered\n%s\nwithout %q", out, want)
+		}
+	}
+	if out := rooms.FormatRequests([]cockpitapi.RoomRequestSummary{{ID: "rq-2", Status: "pending", Kind: "invite", Seat: "planner",
+		Invites: []cockpitapi.InviteSpec{{Seat: "impl-c", MachineID: "m-2", Repo: "ops-kit", AutoStart: true}}}}); !strings.Contains(out, "the daemon starts it (T3's default model)") {
+		t.Errorf("an invite without a model is listed as\n%s", out)
 	}
 	// T3 takes provider and model only together: one alone is refused here,
 	// in the words the tool and the daemon use, before the owner sees it.
@@ -366,25 +376,41 @@ func TestRequestCarriesInvites(t *testing.T) {
 	}
 }
 
-// The lead is told it leads and what that means: in its first read of the room
-// and in a read the owner caused (as after an approval); a member is not.
-func TestReadTellsTheLeadItLeads(t *testing.T) {
-	f := &inviteCockpit{detail: cockpitapi.RoomDetailResponse{Room: cockpitapi.RoomSummary{ID: "auth", Name: "Auth", State: "working", Lead: "planner"}}}
-	lead := inviteSession(t, f, false, v17...)
-	out, err := lead.Read(context.Background(), rooms.ReadInput{Room: "auth", Seat: "planner"})
-	if err != nil || !strings.Contains(out, "You lead this room: members' @owner questions come to you first.") {
-		t.Fatalf("the lead's first read (%v):\n%s", err, out)
+// Every read of the room's lead says it leads, also when it was made lead
+// after its first read; a member is not told so. Nothing is remembered.
+func TestEveryReadTellsTheLeadItLeads(t *testing.T) {
+	f := &inviteCockpit{detail: cockpitapi.RoomDetailResponse{Room: cockpitapi.RoomSummary{ID: "auth", Name: "Auth", State: "working"}}}
+	s := inviteSession(t, f, false, v17...)
+	if out, err := s.Read(context.Background(), rooms.ReadInput{Room: "auth", Seat: "coord"}); err != nil || strings.Contains(out, "You lead this room") {
+		t.Fatalf("a member was told it leads (%v):\n%s", err, out)
 	}
-	if out, _ := lead.Read(context.Background(), rooms.ReadInput{Room: "auth", Seat: "planner"}); strings.Contains(out, "You lead this room") {
-		t.Errorf("a plain later read repeats the lead line:\n%s", out)
+	f.mu.Lock()
+	f.detail.Room.Lead = "coord" // set-lead after the seat's first read
+	f.mu.Unlock()
+	for i := 0; i < 2; i++ {
+		if out, _ := s.Read(context.Background(), rooms.ReadInput{Room: "auth", Seat: "coord"}); !strings.Contains(out, "You lead this room: ") {
+			t.Fatalf("read %d of the new lead does not say it leads:\n%s", i+2, out)
+		}
 	}
-	f.read.TurnTrigger = cockpitapi.TurnTriggerOwner
-	if out, _ := lead.Read(context.Background(), rooms.ReadInput{Room: "auth", Seat: "planner"}); !strings.Contains(out, "You lead this room") {
-		t.Errorf("a read the owner caused does not tell the lead:\n%s", out)
+}
+
+// In the lead's read, an ask that went straight to the owner is tagged so, and
+// the lead leaves it alone; a member's read is as before.
+func TestAnAskToTheOwnerIsTaggedForTheLead(t *testing.T) {
+	f := &inviteCockpit{
+		detail: cockpitapi.RoomDetailResponse{Room: cockpitapi.RoomSummary{ID: "auth", Name: "Auth", State: "working", Lead: "coord"}},
+		read: cockpitapi.ReadRoomResponse{Messages: []cockpitapi.RoomMessageRecord{
+			{Seq: 21, Author: "writer", Body: "@owner ship it?", Ask: cockpitapi.AskOpen},
+			{Seq: 22, Author: "writer", Body: "@owner ok", Ask: cockpitapi.AskAnswered},
+		}},
 	}
-	member := inviteSession(t, f, false, v17...)
-	if out, _ := member.Read(context.Background(), rooms.ReadInput{Room: "auth", Seat: "impl-a"}); strings.Contains(out, "You lead this room") {
-		t.Errorf("a member was told it leads:\n%s", out)
+	out, err := inviteSession(t, f, false, v17...).Read(context.Background(), rooms.ReadInput{Room: "auth", Seat: "coord"})
+	if err != nil || !strings.Contains(out, "#21 writer [ask to the owner]: @owner ship it?\n") || strings.Contains(out, "#22 writer [ask to") {
+		t.Fatalf("the lead's read (%v):\n%s", err, out)
+	}
+	out, _ = inviteSession(t, f, false, v17...).Read(context.Background(), rooms.ReadInput{Room: "auth", Seat: "writer"})
+	if strings.Contains(out, "[ask to the owner]") {
+		t.Fatalf("a member's read is tagged:\n%s", out)
 	}
 }
 
@@ -396,5 +422,32 @@ func TestFormatRequestsShowsInvites(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("FormatRequests =\n%s\nwithout %q", out, want)
 		}
+	}
+}
+
+// The lead sees the whole first line of a question, bounded at 200 characters,
+// not a cut of a few words.
+func TestTheLeadSeesTheWholeFirstLineOfAnAsk(t *testing.T) {
+	line := "should the Install section name the macOS package manager first, or the script?"
+	long := strings.Repeat("x", 300)
+	f := &inviteCockpit{read: cockpitapi.ReadRoomResponse{Asks: []cockpitapi.RoomPinLine{
+		{ID: 2, Seq: 2, Author: "writer", Text: "@owner: " + line + "\nmore detail"},
+		{ID: 3, Seq: 3, Author: "writer", Text: long},
+	}}}
+	out, err := inviteSession(t, f, false, v17...).Read(context.Background(), rooms.ReadInput{Room: "install-text", Seat: "coord"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"  - #2 @writer asks the owner: " + line + "\n",
+		`    pass on: room_post(room="install-text", forward=2, text=..., doing=...)`,
+		"  - #3 @writer asks the owner: " + strings.Repeat("x", 200) + "…\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("read answered\n%s\nwithout %q", out, want)
+		}
+	}
+	if strings.Contains(out, "more detail") {
+		t.Errorf("read shows more than the first line:\n%s", out)
 	}
 }

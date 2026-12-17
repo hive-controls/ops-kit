@@ -509,13 +509,13 @@ func registerRoomTools(srv *Server, d *ServerDeps) {
 	manageDesc := "Manage Cockpit room seat & membership: action in [register, list, join, leave, brief, busy, pass, pin, react, request, list_requests, confirm]."
 	manageProps := map[string]any{}
 	if inv {
-		postProps["forward"] = map[string]any{"type": "integer", "minimum": 1, "description": "Lead only: seq of an ask to pass to the owner."}
+		postProps["forward"] = map[string]any{"type": "integer", "minimum": 1, "description": "Lead only: seq of an ask to pass on."}
 		// A seat never approves on such a Cockpit (its confirm is 403): the owner does.
 		manageActions = append(manageActions[:len(manageActions)-1], "accept", "invites")
 		manageKinds = append(manageKinds, "invite")
-		manageDesc = "Manage Cockpit room seat & membership: action in [register, list, join, leave, brief, busy, pass, pin, react, request, list_requests, accept, invites]. The owner approves requests. accept takes a start line's code; request kind create or invite may list invites (new seats, each with a task)."
+		manageDesc = "Manage Cockpit room seat & membership: action in [register, list, join, leave, brief, busy, pass, pin, react, request, list_requests, accept, invites]. accept takes a start line's code."
 		manageProps["code"] = map[string]any{"type": "string"}
-		manageProps["invites"] = map[string]any{"type": "array", "maxItems": 5, "items": map[string]any{
+		manageProps["invites"] = map[string]any{"type": "array", "maxItems": 5, "description": "Each new session joins only with an invite's start line, whoever starts it. A sub-agent shares your seat, as no member.", "items": map[string]any{
 			"type":     "object",
 			"required": []string{"seat"},
 			"properties": map[string]any{
@@ -523,8 +523,8 @@ func registerRoomTools(srv *Server, d *ServerDeps) {
 				"brief":      map[string]any{"type": "string", "description": "The seat's task."},
 				"machine_id": map[string]any{"type": "string"},
 				"repo":       map[string]any{"type": "string"},
-				"auto_start": map[string]any{"type": "boolean", "description": "The machine's daemon starts it (needs repo)."},
-				"provider":   map[string]any{"type": "string", "description": "With model: " + rooms.ProviderModelRule + "."},
+				"auto_start": map[string]any{"type": "boolean", "description": "Its daemon starts it (needs repo); else start a session with its line."},
+				"provider":   map[string]any{"type": "string", "description": rooms.ProviderModelRule + "."},
 				"model":      map[string]any{"type": "string"},
 			},
 		}}

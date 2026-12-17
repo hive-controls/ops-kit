@@ -51,7 +51,13 @@ func validCode(code string) bool {
 const startHow = "Give each line only to the session you start for it, as its first message: a T3 thread, or a terminal session, which keeps its seat with `opskit wait`. Never post a line or a code in the room. If you cannot start sessions, tell @owner which seats wait; the owner copies each line in the Cockpit page (\"Copy start line\"). A line works once, on its machine, until it expires."
 
 // youLead tells the reader that it leads the room and what that means.
-const youLead = "You lead this room: members' @owner questions come to you first. Answer each by mentioning the asker, or pass it to the owner with room_post(forward=<seq>). Start each invited session with its start line; never post a line or a code in the room."
+const youLead = "You lead this room: members' @owner questions come to you first. Mention @owner only with a question, or with the result the owner asked for."
+
+// passOn is how the lead handles an ask: shown above the asks that wait.
+const passOn = "If a question is the owner's to decide, pass it on with its call below; do not decide it. Otherwise answer the asker by mentioning them."
+
+// maxAskRunes bounds the first line of an ask shown to the lead.
+const maxAskRunes = 200
 
 // ProviderModelRule is the rule for an invite's provider and model, in the
 // words the tool, the room_manage refusal and the daemon's refusal share: T3
@@ -261,6 +267,8 @@ func formatInviteSpecs(specs []cockpitapi.InviteSpec) string {
 			sb.WriteString(", the daemon starts it")
 			if in.Provider != "" || in.Model != "" {
 				fmt.Fprintf(&sb, " (%s)", one(strings.Trim(in.Provider+" "+in.Model, " ")))
+			} else {
+				sb.WriteString(" (T3's default model)")
 			}
 		}
 		if in.Brief != "" {
@@ -271,20 +279,36 @@ func formatInviteSpecs(specs []cockpitapi.InviteSpec) string {
 	return sb.String()
 }
 
-// leadAsks is what a lead's read adds: the open asks to it, as the server lists
-// them (ReadRoomResponse.Asks), with how to answer or forward one. "" when
-// there are none.
-func leadAsks(asks []cockpitapi.RoomPinLine, room string) string {
-	if len(asks) == 0 {
-		return ""
-	}
+// leadBlock is what every read of the room's lead adds: that it leads, and
+// the open asks to it, as the server lists them (ReadRoomResponse.Asks), each
+// with who asks, the first line of the question and the call that passes it on.
+func leadBlock(asks []cockpitapi.RoomPinLine, room string) string {
 	var sb strings.Builder
-	sb.WriteString("Waiting for your answer:\n")
-	for _, a := range asks {
-		fmt.Fprintf(&sb, "  - #%d @%s: %s\n", a.Seq, redact.OneLine(nonEmptyOr(a.Author, "?")), redact.OneLine(SanitizePeerText(a.Text)))
+	sb.WriteString(youLead + "\n")
+	if len(asks) == 0 {
+		return sb.String()
 	}
-	fmt.Fprintf(&sb, "Answer one with a post that mentions the asker, or pass it to the owner with room_post(room=%q, forward=<seq>, text=..., doing=...).\n", room)
+	sb.WriteString("Waiting for your answer. " + passOn + "\n")
+	for _, a := range asks {
+		fmt.Fprintf(&sb, "  - #%d @%s asks the owner: %s\n", a.Seq, redact.OneLine(nonEmptyOr(a.Author, "?")), firstLine(a.Text))
+		fmt.Fprintf(&sb, "    pass on: room_post(room=%q, forward=%d, text=..., doing=...)\n", room, a.Seq)
+	}
 	return sb.String()
+}
+
+// firstLine is the first non-empty line of an ask, without its leading @owner,
+// safe for a terminal and at most maxAskRunes long.
+func firstLine(text string) string {
+	text = strings.TrimSpace(text)
+	if at := "@" + cockpitapi.OwnerMention; len(text) >= len(at) && strings.EqualFold(text[:len(at)], at) {
+		text = strings.TrimLeft(text[len(at):], " :,")
+	}
+	for _, ln := range strings.Split(SanitizePeerText(text), "\n") {
+		if ln = redact.Terminal(ln, redact.TerminalOptions{MaxRunes: maxAskRunes, Ellipsis: true}); ln != "" {
+			return ln
+		}
+	}
+	return ""
 }
 
 // leadInvites is what a read adds for the seat that asked for invites in this

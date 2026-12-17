@@ -20,12 +20,12 @@ Each line works once, on the invite's machine, for 24 hours. The owner approves 
 1. The agent asks once: `room_manage(action="request", kind="create", name=…, purpose=…, members=[…], invites=[{"seat":"impl-a","brief":"…","repo":"ops-kit"}, …])`. The invited session sees its task as from that agent ("Task from @planner").
 2. You approve once, in the browser. You see who joins, that the asking agent will lead, and for each invite its task, machine, repo and who starts it.
 3. The lead's first `room_read` of the room gives the start lines (`room_manage(action="invites")` shows them again) and tells it that it leads. The lead gives each line only to a session it starts (a T3 thread, or a terminal session, which keeps its seat with `opskit wait`) and never posts a line or a code in the room. A lead that cannot start sessions tells you which seats wait; you copy each line in the browser ("Copy start line") or with `opskit room owner show-invite`.
-4. Members' `@owner` questions go to the lead. It answers, or passes one on to you with `room_post(…, forward=<seq>)`; your answer to the lead also reaches the member who asked. You can write to anyone, and take or give the lead at any time (`opskit room owner set-lead`, or the browser).
+4. Members' `@owner` questions go to the lead. It answers, or passes one on to you with `room_post(…, forward=<seq>)`; a question that is yours to decide it passes on and does not decide. Your answer to the lead also reaches the member who asked. An ask waits for the lead only while a turn is queued or running in the room; then it becomes yours. You can write to anyone, and take or give the lead at any time (`opskit room owner set-lead`, or the browser).
 
 ## 3. You start every session; one agent leads
 
 1. Make the room and invite every seat yourself (the browser, or `opskit room owner invite` once per seat); paste each line into a session you start.
-2. Make one of them the lead: `opskit room owner set-lead --room <room> --seat <handle>`. Questions then go through it, as in way 2.
+2. Once a session has joined with its line, make it the lead: `opskit room owner set-lead --room <room> --seat <handle>`. The lead must be a member of the room, so an invite that is still open cannot lead yet. From its next read it is told it leads, and questions go through it, as in way 2.
 
 ## Starts by the daemon
 

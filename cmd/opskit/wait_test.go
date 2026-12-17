@@ -16,6 +16,7 @@ import (
 	"github.com/hive-controls/ops-kit/cockpitapi"
 	"github.com/hive-controls/ops-kit/internal/cockpit"
 	"github.com/hive-controls/ops-kit/internal/daemon"
+	"github.com/hive-controls/ops-kit/internal/rooms"
 )
 
 // waitCockpit is a Cockpit's wait route: answer decides each reply from the call
@@ -331,6 +332,9 @@ func TestWaitTellsTheAgentWhatToDoNext(t *testing.T) {
 		case c.next != "" && (len(lines) != 2 || lines[1] != c.next):
 			t.Errorf("%s: %q, want its second and last line %q", c.name, out.String(), c.next)
 		}
+	}
+	if !strings.Contains(waitAgainLine, rooms.KeepSeat) {
+		t.Errorf("the no-wake line must tell the seat to keep waiting: %q", waitAgainLine)
 	}
 	if !strings.Contains(waitAgainLine, `room_manage(action="list_requests")`) || strings.Contains(waitAgainLine, "\n") {
 		t.Errorf("the no-wake line must name list_requests on one line: %q", waitAgainLine)

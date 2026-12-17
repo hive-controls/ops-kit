@@ -125,6 +125,11 @@ func nonEmptyOr(v, fallback string) string {
 	return fallback
 }
 
+// KeepSeat is what a seat that waits is told for when a wait ends with nothing:
+// headless sessions otherwise stop there, and a stopped poll seat cannot be
+// woken. `opskit wait` says it too.
+const KeepSeat = "keep your seat: run it again now; stop only when the room is closed or you are told you are done."
+
 // nextLine is the next step an agent is told. waits is true when the seat has nothing left to do here, so it waits;
 // false after an action inside a turn, which still needs its reply or its pass.
 func (s *Session) nextLine(seat string, w *cockpitapi.WatcherInfo, waits bool) string {
@@ -133,7 +138,7 @@ func (s *Session) nextLine(seat string, w *cockpitapi.WatcherInfo, waits bool) s
 			return fmt.Sprintf("NEXT: turn waiting in room %q -> call room_read(room=%q)", w.Waiting[0], w.Waiting[0])
 		}
 		if waits {
-			return fmt.Sprintf("NEXT: run `opskit wait --seat %s --timeout 100`. It returns when a room needs you; run it again when it times out.", seat)
+			return fmt.Sprintf("NEXT: run `opskit wait --seat %s --timeout 100`; it returns when a room needs you. When it times out, %s", seat, KeepSeat)
 		}
 		return "NEXT: if finished replying, call room_post or room_manage(action=\"pass\"); otherwise carry on with your turn."
 	}

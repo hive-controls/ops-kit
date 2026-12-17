@@ -207,7 +207,11 @@ func SanitizePeerText(raw string) string {
 
 // FormatMessage is one message as one entry of a read: "#seq author (doing): text",
 // without the parentheses for an author that reports no work (the owner), and with every line after the first indented behind "  | ".
-func FormatMessage(m cockpitapi.RoomMessageRecord) string {
+func FormatMessage(m cockpitapi.RoomMessageRecord) string { return formatMessage(m, false) }
+
+// formatMessage is FormatMessage; for the room's lead (forLead) an open ask
+// that went straight to the owner is tagged so, and the lead leaves it alone.
+func formatMessage(m cockpitapi.RoomMessageRecord, forLead bool) string {
 	bodyText := SanitizePeerText(nonEmptyOr(m.Body, m.Text))
 	author := SanitizePeerText(nonEmptyOr(m.Author, "?"))
 	if doing := SanitizePeerText(m.Doing); doing != "" {
@@ -218,6 +222,8 @@ func FormatMessage(m cockpitapi.RoomMessageRecord) string {
 	}
 	if m.Forward > 0 {
 		author += fmt.Sprintf(" [passes #%d to the owner]", m.Forward)
+	} else if forLead && m.Ask == cockpitapi.AskOpen && m.AskTo == "" {
+		author += " [ask to the owner]"
 	}
 	return fmt.Sprintf("#%d %s: %s\n", m.Seq, author, strings.ReplaceAll(bodyText, "\n", "\n  | "))
 }
@@ -333,15 +339,7 @@ func FormatTranscript(t Transcript) string {
 // session: the room, its purpose and its members with who each is, the reader's
 // own seat marked. The briefing is not in it: the seat's read carries it.
 func FormatIntro(d cockpitapi.RoomDetailResponse, self string) string {
-	return roomTitle(d) + leadLine(d, self) + memberLines(d, self) + roomInvites(d)
-}
-
-// leadLine is youLead when self leads the room, else "".
-func leadLine(d cockpitapi.RoomDetailResponse, self string) string {
-	if self == "" || !strings.EqualFold(d.Room.Lead, self) {
-		return ""
-	}
-	return youLead + "\n"
+	return roomTitle(d) + memberLines(d, self) + roomInvites(d)
 }
 
 // roomInvites lists the room's pending and open invites (contract 1.7), one line

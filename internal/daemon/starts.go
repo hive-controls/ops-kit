@@ -257,7 +257,7 @@ func (d *Daemon) runStart(ctx context.Context, st cockpitapi.RelayStart, dir, li
 	if rec != nil {
 		rec.Done, rec.Reported = true, false
 		switch {
-		case err != nil && (errors.Is(err, harness.ErrStartUnknown) || sctx.Err() != nil):
+		case errors.Is(err, harness.ErrStartUnknown): // StartSession marks every context error so
 			rec.OK, rec.Reason = false, unknownReason
 		case err != nil:
 			rec.OK, rec.Reason = false, redact.DLP(err.Error())

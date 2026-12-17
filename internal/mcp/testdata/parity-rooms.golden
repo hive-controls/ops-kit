@@ -9,7 +9,7 @@ TOOL room_read (298 bytes)
 is_error=false
 - ops-sync  Ops sync [working] members: mac-claude, pc-codex
 - side  Side room [open] members: mac-claude
-NEXT: run `opskit wait --seat <handle> --timeout 100`. It returns when a room needs you; run it again when it times out.
+NEXT: run `opskit wait --seat <handle> --timeout 100`; it returns when a room needs you. When it times out, keep your seat: run it again now; stop only when the room is closed or you are told you are done.
   -> GET /v1/rooms body=-
 ==== room_read {"room":"ops-sync"}
 is_error=false
@@ -30,7 +30,7 @@ NEXT: room_post(room="ops-sync", text=<reply>, doing=<summary>) or room_manage(a
 ==== room_manage {"action":"register"}
 is_error=false
 Registered room seat @mac-claude (machine=m-1, runtime=claude, wake=poll, status=created, renamed_from=mac-claude-old)
-NEXT: run `opskit wait --seat mac-claude --timeout 100`. It returns when a room needs you; run it again when it times out.
+NEXT: run `opskit wait --seat mac-claude --timeout 100`; it returns when a room needs you. When it times out, keep your seat: run it again now; stop only when the room is closed or you are told you are done.
   -> POST /v1/rooms/seats/take body={"repo":"ops-kit","machine_id":"m-1","runtime":"claude","session_id":"sess-1","wake_kind":"poll"}
 ==== room_manage {"action":"register","handle":"taken"}
 is_error=true
@@ -40,25 +40,25 @@ room_manage register: cockpit POST /v1/rooms/seats/take (409): handle taken (hin
 is_error=false
 Registered room seat @mac-claude (machine=m-1, runtime=claude, wake=poll, status=created, renamed_from=mac-claude-old)
 You asked for @me, but this session already holds @mac-claude and a seat keeps its name.
-NEXT: run `opskit wait --seat mac-claude --timeout 100`. It returns when a room needs you; run it again when it times out.
+NEXT: run `opskit wait --seat mac-claude --timeout 100`; it returns when a room needs you. When it times out, keep your seat: run it again now; stop only when the room is closed or you are told you are done.
   -> POST /v1/rooms/seats/take body={"repo":"ops-kit","machine_id":"m-1","runtime":"claude","session_id":"sess-1","wake_kind":"poll","handle":"me","alias":"al","lane":"ln"}
 ==== room_manage {"action":"list"}
 is_error=false
 - ops-sync  Ops sync [working] members: mac-claude, pc-codex
 - side  Side room [open] members: mac-claude
-NEXT: run `opskit wait --seat mac-claude --timeout 100`. It returns when a room needs you; run it again when it times out.
+NEXT: run `opskit wait --seat mac-claude --timeout 100`; it returns when a room needs you. When it times out, keep your seat: run it again now; stop only when the room is closed or you are told you are done.
   -> GET /v1/rooms?seat=mac-claude body=-
 ==== room_manage {"action":"list","seat":"empty"}
 is_error=false
 No rooms.
-NEXT: run `opskit wait --seat empty --timeout 100`. It returns when a room needs you; run it again when it times out.
+NEXT: run `opskit wait --seat empty --timeout 100`; it returns when a room needs you. When it times out, keep your seat: run it again now; stop only when the room is closed or you are told you are done.
   -> GET /v1/rooms?seat=empty body=-
 ==== room_manage {"action":"list","listed":true}
 is_error=false
 - open-1  Open one [open] members=3 — triage
 - open-2  Open two [quiet] members=1
 - open-3  Has members [quiet] members: a, b
-NEXT: run `opskit wait --seat mac-claude --timeout 100`. It returns when a room needs you; run it again when it times out.
+NEXT: run `opskit wait --seat mac-claude --timeout 100`; it returns when a room needs you. When it times out, keep your seat: run it again now; stop only when the room is closed or you are told you are done.
   -> GET /v1/rooms/listed body=-
 ==== room_read {"room":"ops-sync"}
 is_error=false
@@ -217,12 +217,12 @@ room_manage join: invalid identifier "bad/room"
 ==== room_manage {"action":"request","kind":"join","note":"please","room":"ops-sync"}
 is_error=false
 Requested room action rq-1 (pending). The owner decides it; room_manage(action="list_requests") shows the answer.
-NEXT: run `opskit wait --seat mac-claude --timeout 100`. It returns when a room needs you; run it again when it times out.
+NEXT: run `opskit wait --seat mac-claude --timeout 100`; it returns when a room needs you. When it times out, keep your seat: run it again now; stop only when the room is closed or you are told you are done.
   -> POST /v1/rooms/request body={"room":"ops-sync","seat":"mac-claude","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"sess-1","kind":"join","note":"please"}
 ==== room_manage {"action":"request","kind":"create","members":["a","b"],"name":"N","purpose":"P"}
 is_error=false
 Requested room action rq-1 (pending). The owner decides it; room_manage(action="list_requests") shows the answer.
-NEXT: run `opskit wait --seat mac-claude --timeout 100`. It returns when a room needs you; run it again when it times out.
+NEXT: run `opskit wait --seat mac-claude --timeout 100`; it returns when a room needs you. When it times out, keep your seat: run it again now; stop only when the room is closed or you are told you are done.
   -> POST /v1/rooms/request body={"seat":"mac-claude","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"sess-1","kind":"create","name":"N","purpose":"P","members":["a","b"]}
 ==== room_manage {"action":"request"}
 is_error=true
@@ -240,12 +240,12 @@ No requests.
 ==== room_manage {"action":"confirm","request":"rq-1"}
 is_error=false
 Confirmed request rq-1 (room=ops-sync).
-NEXT: run `opskit wait --seat mac-claude --timeout 100`. It returns when a room needs you; run it again when it times out.
+NEXT: run `opskit wait --seat mac-claude --timeout 100`; it returns when a room needs you. When it times out, keep your seat: run it again now; stop only when the room is closed or you are told you are done.
   -> POST /v1/rooms/request/confirm body={"identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"request":"rq-1","seat":"mac-claude","session_id":"sess-1"}
 ==== room_manage {"action":"confirm","request_id":"rq-2"}
 is_error=false
 Confirmed request rq-2 (room=ops-sync).
-NEXT: run `opskit wait --seat mac-claude --timeout 100`. It returns when a room needs you; run it again when it times out.
+NEXT: run `opskit wait --seat mac-claude --timeout 100`; it returns when a room needs you. When it times out, keep your seat: run it again now; stop only when the room is closed or you are told you are done.
   -> POST /v1/rooms/request/confirm body={"identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"request":"rq-2","seat":"mac-claude","session_id":"sess-1"}
 ==== room_manage {"action":"confirm"}
 is_error=true
@@ -254,7 +254,7 @@ room_manage confirm: invalid identifier ""
 is_error=false
 - ops-sync  Ops sync [working] members: mac-claude, pc-codex
 - side  Side room [open] members: mac-claude
-NEXT: run `opskit wait --seat mac-claude --timeout 100`. It returns when a room needs you; run it again when it times out.
+NEXT: run `opskit wait --seat mac-claude --timeout 100`; it returns when a room needs you. When it times out, keep your seat: run it again now; stop only when the room is closed or you are told you are done.
   -> GET /v1/rooms?seat=mac-claude body=-
 ==== room_manage {"action":"nonsense"}
 is_error=true

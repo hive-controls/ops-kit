@@ -19,11 +19,12 @@ import (
 	"github.com/hive-controls/ops-kit/internal/formats"
 	"github.com/hive-controls/ops-kit/internal/paths"
 	"github.com/hive-controls/ops-kit/internal/redact"
+	"github.com/hive-controls/ops-kit/internal/rooms"
 )
 
 // waitAgainLine is what a wait that woke nothing tells the agent. A request to the
 // owner is answered without a wake when it is denied, so the line says where to look.
-const waitAgainLine = `NEXT: nothing needs you yet; run the same command again to keep waiting. If you asked for a room, room_manage(action="list_requests") shows the owner's answer: a denied request wakes nobody.`
+const waitAgainLine = "NEXT: nothing needs you yet; " + rooms.KeepSeat + ` If you asked for a room, room_manage(action="list_requests") shows the owner's answer: a denied request wakes nobody.`
 
 type waitOutcome struct {
 	Source   string   `json:"source"`

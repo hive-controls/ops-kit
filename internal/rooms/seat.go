@@ -45,7 +45,10 @@ func (s *Session) Read(ctx context.Context, in ReadInput) (string, error) {
 	}
 	var sb strings.Builder
 	first := !s.wasIntroduced(in.Room)
-	sb.WriteString(s.intro(ctx, in.Room, target.Seat))
+	intro, detail := s.intro(ctx, in.Room, target.Seat)
+	sb.WriteString(intro)
+	invites := s.invitesKnown()
+	leads := invites && s.readerLeads(ctx, target, resp, detail)
 	if resp.Text != "" {
 		sb.WriteString(SanitizePeerText(resp.Text))
 	} else {
@@ -60,11 +63,11 @@ func (s *Session) Read(ctx context.Context, in ReadInput) (string, error) {
 			sb.WriteString("No new messages in room.")
 		}
 		for _, m := range resp.Messages {
-			sb.WriteString(FormatMessage(m))
+			sb.WriteString(formatMessage(m, leads))
 		}
 	}
-	if s.invitesKnown() {
-		if extras := s.readExtras(ctx, target, resp, first, in.SinceSeq != nil || in.Headers); extras != "" {
+	if invites {
+		if extras := s.readExtras(ctx, target, resp, leads, first, in.SinceSeq != nil || in.Headers); extras != "" {
 			if !strings.HasSuffix(sb.String(), "\n") {
 				sb.WriteByte('\n')
 			}
@@ -87,19 +90,15 @@ func (s *Session) wasIntroduced(room string) bool {
 	return s.introduced[room]
 }
 
-// readExtras is what a read adds with contract 1.7: the open asks to the reader
-// when it leads the room, in every read while there are any, and, on the first
-// read of the room in this session or a turn the owner caused (an approval is
-// one), the invites the reader asked for with their start lines. A peek does
-// not ask for the invites.
-func (s *Session) readExtras(ctx context.Context, target cockpitapi.RoomTarget, resp cockpitapi.ReadRoomResponse, first, peek bool) string {
-	out := leadAsks(resp.Asks, target.Room)
-	if !peek && !first && resp.TurnTrigger == cockpitapi.TurnTriggerOwner {
-		// A turn the owner caused may follow an approval or set-lead: the first
-		// read says so in its intro, a later one here.
-		if d, err := s.Client.GetRoom(ctx, target.Room); err == nil {
-			out += leadLine(d, target.Seat)
-		}
+// readExtras is what a read adds with contract 1.7: in every read of the
+// room's lead, that it leads and the asks that wait for it (leadBlock), and, on
+// the first read of the room in this session or a turn the owner caused (an
+// approval is one), the invites the reader asked for with their start lines. A
+// peek does not ask for the invites.
+func (s *Session) readExtras(ctx context.Context, target cockpitapi.RoomTarget, resp cockpitapi.ReadRoomResponse, leads, first, peek bool) string {
+	out := ""
+	if leads {
+		out = leadBlock(resp.Asks, target.Room)
 	}
 	if !peek && (first || resp.TurnTrigger == cockpitapi.TurnTriggerOwner) {
 		out += s.leadInvites(ctx, target)
@@ -107,10 +106,32 @@ func (s *Session) readExtras(ctx context.Context, target cockpitapi.RoomTarget, 
 	return out
 }
 
+// readerLeads reports whether the reader leads the room. It is read each time,
+// never remembered, so a seat made lead later is told at its next read: only
+// the lead gets asks (ReadRoomResponse.Asks); else the room tells, from the
+// intro's GET or one more.
+func (s *Session) readerLeads(ctx context.Context, target cockpitapi.RoomTarget, resp cockpitapi.ReadRoomResponse, detail *cockpitapi.RoomDetailResponse) bool {
+	if len(resp.Asks) > 0 {
+		return true
+	}
+	if target.Seat == "" {
+		return false
+	}
+	if detail == nil {
+		d, err := s.Client.GetRoom(ctx, target.Room)
+		if err != nil {
+			return false
+		}
+		detail = &d
+	}
+	return strings.EqualFold(detail.Room.Lead, target.Seat)
+}
+
 // intro is FormatIntro for the first read of a room in this session, read with
 // GET /v1/rooms/{id} (which moves no cursor), and "" for every later read. It is
-// tried once per room: when the GET fails the read goes on without it.
-func (s *Session) intro(ctx context.Context, room, seat string) string {
+// tried once per room: when the GET fails the read goes on without it. It also
+// returns the room it read, nil when it read none.
+func (s *Session) intro(ctx context.Context, room, seat string) (string, *cockpitapi.RoomDetailResponse) {
 	s.mu.Lock()
 	done := s.introduced[room]
 	if s.introduced == nil {
@@ -119,13 +140,13 @@ func (s *Session) intro(ctx context.Context, room, seat string) string {
 	s.introduced[room] = true
 	s.mu.Unlock()
 	if done {
-		return ""
+		return "", nil
 	}
 	d, err := s.Client.GetRoom(ctx, room)
 	if err != nil {
-		return ""
+		return "", nil
 	}
-	return FormatIntro(d, seat)
+	return FormatIntro(d, seat), &d
 }
 
 // PostInput is a seat's message to one room.
@@ -266,8 +287,8 @@ func (s *Session) Manage(ctx context.Context, in ManageInput) (string, error) {
 		if len(in.Invites) > 0 {
 			after = " Once approved, your first room_read of the room, or room_manage(action=\"invites\"), gives each invite's start line."
 		}
-		return fmt.Sprintf("Requested room action %s (%s). The owner decides it; room_manage(action=\"list_requests\") shows the answer.%s\n%s",
-			resp.Request.ID, resp.Request.Status, after, s.nextLine(seat, resp.Watcher, true)), nil
+		return fmt.Sprintf("Requested room action %s (%s). The owner decides it; room_manage(action=\"list_requests\") shows the answer.%s\n%s%s",
+			resp.Request.ID, resp.Request.Status, after, formatInviteSpecs(in.Invites), s.nextLine(seat, resp.Watcher, true)), nil
 	case "list_requests":
 		reqs, err := Requests(ctx, s.Client, "", nonEmptyOr(in.Seat, s.Seat()))
 		if err != nil {
