@@ -81,7 +81,7 @@ StreamEventDataEmpty	{}
 StreamEventDataID	{"id":"m1"}
 SessionRequestFull	{"login_secret":"s"}
 SessionRequestEmpty	{"login_secret":""}
-SeatInfoRoomState	{"handle":"h","state":"waking","state_detail":"not checking","doing":"d","doing_at":"2026-01-02T03:04:05Z","busy_until":"2026-01-02T04:00:00Z","wake_kind":"poll","poll_state":"idle"}
+SeatInfoRoomState	{"handle":"h","state":"waking","state_detail":"not checking","doing":"d","doing_at":"2026-01-02T03:04:05Z","busy_until":"2026-01-02T04:00:00Z","wake_kind":"poll"}
 RoomMessageRecordRoom	{"seq":3,"author":"owner","body":"b","kind":"owner","model":"m","mentions":["a","owner"],"ask":"open","turn_id":9,"up":1,"down":2}
 RoomBriefAuthored	{"summary":"s","updated_at":"2026-01-02T03:04:05Z","author":"a","seq":12,"messages_since":3}
 RoomRequestSummaryRoom	{"id":"i","status":"pending","kind":"join","seat":"a","note":"n","created_at":"2026-01-02T03:04:05Z"}

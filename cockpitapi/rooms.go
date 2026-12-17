@@ -50,19 +50,22 @@ type TakeSeatRequest struct {
 }
 
 // SeatInfo describes a registered room seat. State, StateDetail, Doing,
-// DoingAt, BusyUntil, WakeKind and PollState (contract 1.5) are filled only in
-// the members of RoomDetailResponse; everywhere else they are absent. They are
+// DoingAt, BusyUntil and WakeKind (contract 1.5) are filled only in the members
+// of RoomDetailResponse; everywhere else they are absent. They are
 // derived, never stored as such: a server computes them when it answers.
 //
-// State is one of the SeatState* values: muted, then working (a queued or
-// running turn in this room), waking (a turn waits for the seat's daemon or
-// session to pick it up), unreachable (the seat's latest turn failed and was
-// not dismissed), empty (the seat has no session to wake) or idle.
+// State is one of the SeatState* values, the first that holds: muted, working
+// (the seat has a RUNNING turn in this room), waking (the seat has a QUEUED turn
+// in this room that waits for its daemon or session to pick it up),
+// unreachable (the seat's latest turn failed and was not dismissed), empty (the
+// seat has no session to wake) or idle. A queued turn is therefore never
+// "working"; it is "waking" until it starts. (The room's own state is different:
+// RoomStateWorking holds while any turn is queued or running.)
 // StateDetail refines waking: SeatDetailDaemonSilent when the seat's machine
 // has not claimed in the last 45 seconds, SeatDetailNotChecking for a poll seat
 // that has not read or waited in that time. Doing is the seat's latest "doing"
 // in this room, DoingAt when it said so (RFC 3339 UTC). BusyUntil is set while
-// the seat is marked busy. PollState is the seat's watcher state.
+// the seat is marked busy.
 type SeatInfo struct {
 	Handle      string `json:"handle"`
 	Alias       string `json:"alias,omitempty"`
@@ -77,7 +80,6 @@ type SeatInfo struct {
 	DoingAt     string `json:"doing_at,omitempty"`
 	BusyUntil   string `json:"busy_until,omitempty"`
 	WakeKind    string `json:"wake_kind,omitempty"`
-	PollState   string `json:"poll_state,omitempty"`
 }
 
 // TakeSeatResponse is the reply to POST RouteRoomsSeatsTake. Created is a
@@ -95,7 +97,8 @@ type TakeSeatResponse struct {
 // is the room's derived state, one of the RoomState* values (closed, paused,
 // waiting, working or quiet, in that precedence); Status is the stored
 // lifecycle, one of RoomStatusOpen, RoomStatusPaused and RoomStatusClosed. A
-// server that fills one may leave the other empty; a client reads State first.
+// contract 1.5 server always sends both. A client reads State, and falls back
+// to Status only for a server older than 1.5, which may have sent one of them.
 type RoomSummary struct {
 	ID            string     `json:"id"`
 	Name          string     `json:"name"`
@@ -148,7 +151,7 @@ type RoomPinLine struct {
 // seat handle or, for the owner, OwnerMention. Model is the writer's model when
 // known. Mentions are the handles the message addressed, OwnerMention among
 // them for a seat's ask to the owner. Ask is the state of such an ask, one of
-// the Ask* values, empty for a message that is not one. TurnID joins a message
+// the Ask* values (see there), empty for a message that is not one. TurnID joins a message
 // to the turn that started or answered it. Up and Down count its reactions.
 type RoomMessageRecord struct {
 	Seq      int      `json:"seq"`

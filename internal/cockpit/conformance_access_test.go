@@ -235,36 +235,44 @@ func (s *suite) tiersFamily(t *testing.T) {
 	})
 
 	s.sub(t, "error-body-and-no-bearer-echo", func(t *testing.T) {
-		garbage := "conf-" + s.run + "-garbage-credential-0123456789"
 		for _, p := range s.allTierProbes() {
 			s.sub(t, strings.ToLower(p.method)+"-"+strings.TrimPrefix(p.route, "/v1/"), func(t *testing.T) {
 				if m := s.missing(p.caps); len(m) > 0 {
 					s.skip(t, needs(m[0]))
 				}
-				none := s.doRaw(t, "", p.method, p.route, p.body, nil)
-				if none.Status != http.StatusUnauthorized {
-					t.Errorf("no credential: status %d, want 401", none.Status)
-				}
-				s.errorBody(t, none)
-
-				bad := s.doRaw(t, garbage, p.method, p.route, p.body, nil)
-				if bad.Status != http.StatusUnauthorized {
-					t.Errorf("unknown credential: status %d, want 401", bad.Status)
-				}
-				s.errorBody(t, bad, garbage)
-
-				if p.write {
-					// Authenticated at the wrong tier is an authorization failure: 403,
-					// never 401 (ADR-0007 Decision 3, "401 refresh-once").
-					low := s.doRaw(t, s.read, p.method, p.route, p.body, nil)
-					if low.Status != http.StatusForbidden {
-						t.Errorf("read token on a write route: status %d, want 403", low.Status)
-					}
-					s.errorBody(t, low, s.read)
-				}
+				s.checkTierProbe(t, p.tierProbe)
 			})
 		}
 	})
+}
+
+// checkTierProbe is the rule of one tier probe: no credential and an unknown one
+// are 401 with an error body that does not echo the credential, and the read
+// tier on a write route is 403.
+func (s *suite) checkTierProbe(t testT, p tierProbe) {
+	t.Helper()
+	garbage := "conf-" + s.run + "-garbage-credential-0123456789"
+	none := s.doRaw(t, "", p.method, p.route, p.body, nil)
+	if none.Status != http.StatusUnauthorized {
+		t.Errorf("%s: no credential: status %d, want 401", p.route, none.Status)
+	}
+	s.errorBody(t, none)
+
+	bad := s.doRaw(t, garbage, p.method, p.route, p.body, nil)
+	if bad.Status != http.StatusUnauthorized {
+		t.Errorf("%s: unknown credential: status %d, want 401", p.route, bad.Status)
+	}
+	s.errorBody(t, bad, garbage)
+
+	if p.write {
+		// Authenticated at the wrong tier is an authorization failure: 403,
+		// never 401 (ADR-0007 Decision 3, "401 refresh-once").
+		low := s.doRaw(t, s.read, p.method, p.route, p.body, nil)
+		if low.Status != http.StatusForbidden {
+			t.Errorf("%s: read token on a write route: status %d, want 403", p.route, low.Status)
+		}
+		s.errorBody(t, low, s.read)
+	}
 }
 
 // identityFamily is the machine-id rule of Decision 7.1: a machine token is bound

@@ -23,9 +23,11 @@ package cockpit_test
 // (a seat is not readable, so what was stored cannot be observed).
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -75,6 +77,7 @@ func (s *suite) roomCases() []roomCase {
 		{"a-seat-read-returns-the-newest-unread-and-counts-the-rest", roomsRooms, (*suite).caseReadSkipped},
 		{"messages-pages", roomsRooms, (*suite).caseMessagesPages},
 		{"detail-carries-seat-state-and-budget", roomsRooms, (*suite).caseDetail},
+		{"an-ask-to-the-owner-is-answered-by-a-mention-or-dismissed", roomsRooms, (*suite).caseAsk},
 		{"relay-claim-and-done", roomsRooms, (*suite).caseRelay},
 		{"relay-claim-epoch-and-skew", roomsRooms, (*suite).caseRelayEpoch},
 		{"wait-is-held-and-capped", roomsRooms, (*suite).caseWait},
@@ -92,6 +95,20 @@ func (s *suite) roomsOwnerCases() []roomCase {
 	}
 }
 
+// roomTierProbes are the raw probes of the rooms family: every route a seat or
+// the read tier calls, with an empty body.
+func roomTierProbes() []tierProbe {
+	body := []byte(`{}`)
+	probes := []tierProbe{{http.MethodGet, cockpitapi.RouteRooms, nil, false}}
+	for _, route := range []string{
+		cockpitapi.RouteRoomsSeatsTake, cockpitapi.RouteRoomsPost, cockpitapi.RouteRoomsRead, cockpitapi.RouteRoomsBrief,
+		cockpitapi.RouteRoomsBusy, cockpitapi.RouteRoomsWait, cockpitapi.RouteRoomsRelayClaim, cockpitapi.RouteRoomsRelayDone,
+	} {
+		probes = append(probes, tierProbe{http.MethodPost, route, body, true})
+	}
+	return probes
+}
+
 // roomsTierOps are the client calls of the tier matrix for the rooms routes.
 func (s *suite) roomsTierOps() []tierOp {
 	return []tierOp{
@@ -100,7 +117,10 @@ func (s *suite) roomsTierOps() []tierOp {
 			return err
 		}},
 		{name: "rooms-take-seat", write: true, call: func(ctx context.Context, s *suite, c *cockpit.Client) error {
-			_, err := c.TakeSeat(ctx, s.takeRequest(s.uniq("tier-repo"), s.uniq("tier-sess"), cockpitapi.WakeKindPoll))
+			resp, err := c.TakeSeat(ctx, s.takeRequest(s.uniq("tier-repo"), s.uniq("tier-sess"), cockpitapi.WakeKindPoll))
+			if err == nil {
+				s.trackSeat(resp.Seat.Handle)
+			}
 			return err
 		}},
 	}
@@ -127,13 +147,99 @@ func (s *suite) newSeat(t testT, wake string) string {
 	if resp.Seat.Handle == "" {
 		t.Fatalf("TakeSeat answered no handle: %+v", resp)
 	}
+	s.trackSeat(resp.Seat.Handle)
 	return resp.Seat.Handle
+}
+
+// trackSeat and trackRoom remember what the run made, for cleanupRooms.
+func (s *suite) trackSeat(handle string) {
+	s.madeMu.Lock()
+	s.madeSeats = append(s.madeSeats, handle)
+	s.madeMu.Unlock()
+}
+
+func (s *suite) trackRoom(id string) {
+	s.madeMu.Lock()
+	s.madeRooms = append(s.madeRooms, id)
+	s.madeMu.Unlock()
+}
+
+// quiet sends one request and returns the status and body, for the cleanup, which
+// has no test to fail: it is best effort and a refusal is only logged by its caller.
+func (s *suite) quiet(token, method, route string, body any) (int, []byte) {
+	var rd io.Reader
+	if body != nil {
+		raw, _ := json.Marshal(body)
+		rd = bytes.NewReader(raw)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, s.url+route, rd)
+	if err != nil {
+		return 0, nil
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := s.raw.Do(req)
+	if err != nil {
+		return 0, nil
+	}
+	defer resp.Body.Close()
+	out, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	return resp.StatusCode, out
+}
+
+// cleanupRooms ends what the run made on a live server: for each room it made, the
+// turns still running are ended (a pass by the seat, a failed relay done), then the
+// room is closed; then each seat it made is deleted. It runs when the run ends,
+// after a failure too. Rooms and seats can only be removed through the owner
+// actions, so without rooms.owner there is nothing it can do (and no case that
+// makes a room has run).
+func (s *suite) cleanupRooms() {
+	s.madeMu.Lock()
+	rooms, seats := append([]string(nil), s.madeRooms...), append([]string(nil), s.madeSeats...)
+	s.madeRooms, s.madeSeats = nil, nil
+	s.madeMu.Unlock()
+	if !s.has(cockpitapi.CapabilityRoomsOwner) {
+		return
+	}
+	owner := func(action string, req cockpitapi.RoomOwnerRequest) {
+		s.quiet(s.admin, http.MethodPost, cockpitapi.RouteRoomsOwner+"/"+action, req)
+	}
+	for _, room := range rooms {
+		if status, raw := s.quiet(s.read, http.MethodGet, cockpitapi.RouteRooms+"/"+url.PathEscape(room), nil); status == http.StatusOK {
+			var d cockpitapi.RoomDetailResponse
+			if json.Unmarshal(raw, &d) == nil {
+				for _, tu := range d.Turns {
+					if tu.Status != cockpitapi.TurnRunning {
+						continue
+					}
+					s.quiet(s.machine, http.MethodPost, cockpitapi.RouteRoomsPass, cockpitapi.RoomTarget{Room: room, Seat: tu.Seat})
+					s.quiet(s.machine, http.MethodPost, cockpitapi.RouteRoomsRelayDone, cockpitapi.RelayDonePayload{TurnID: tu.ID, MachineID: s.machineID, Reason: "conformance cleanup"})
+				}
+			}
+		}
+		owner(cockpitapi.RoomOwnerClose, cockpitapi.RoomOwnerRequest{Room: room})
+	}
+	for _, seat := range seats {
+		owner(cockpitapi.RoomOwnerDeleteSeat, cockpitapi.RoomOwnerRequest{Seat: seat})
+	}
 }
 
 // ownerRaw posts one owner action with the given token.
 func (s *suite) ownerRaw(t testT, token, action string, req cockpitapi.RoomOwnerRequest, hdr map[string]string) rawResp {
 	t.Helper()
-	return s.doRaw(t, token, http.MethodPost, cockpitapi.RouteRoomsOwner+"/"+action, mustJSON(t, req), hdr)
+	r := s.doRaw(t, token, http.MethodPost, cockpitapi.RouteRoomsOwner+"/"+action, mustJSON(t, req), hdr)
+	if action == cockpitapi.RoomOwnerCreate && r.Status >= 200 && r.Status <= 299 {
+		// Every room the run makes, whoever asked for it, is closed when the run ends.
+		var out cockpitapi.RoomOwnerResponse
+		if json.Unmarshal(r.Body, &out) == nil && out.Room != "" {
+			s.trackRoom(out.Room)
+		}
+	}
+	return r
 }
 
 // owner posts one owner action as the admin tier and requires success.
@@ -239,6 +345,15 @@ func (s *suite) detail(t testT, room string) cockpitapi.RoomDetailResponse {
 	return d
 }
 
+func memberState(d cockpitapi.RoomDetailResponse, handle string) string {
+	for _, m := range d.Members {
+		if m.Handle == handle {
+			return m.State
+		}
+	}
+	return ""
+}
+
 func turnOf(d cockpitapi.RoomDetailResponse, id int64) (cockpitapi.RoomTurn, bool) {
 	for _, tu := range d.Turns {
 		if tu.ID == id {
@@ -277,6 +392,7 @@ func (s *suite) caseSeatTake(t testT) {
 	if first.Seat.Handle == "" || first.Created == nil || !*first.Created {
 		t.Fatalf("a new session: %+v, want a handle and created=true", first)
 	}
+	s.trackSeat(first.Seat.Handle)
 	// The same session takes the same seat back.
 	again, err := c.TakeSeat(s.ctx(t), req)
 	if err != nil {
@@ -292,6 +408,7 @@ func (s *suite) caseSeatTake(t testT) {
 	if err != nil {
 		t.Fatalf("TakeSeat of a second session: %v", err)
 	}
+	s.trackSeat(second.Seat.Handle)
 	if second.Seat.Handle == "" || second.Seat.Handle == first.Seat.Handle || second.Created == nil || !*second.Created {
 		t.Errorf("a second session of one repo: %+v, want a new handle (not %q) and created=true", second, first.Seat.Handle)
 	}
@@ -313,27 +430,10 @@ func (s *suite) caseSeatTake(t testT) {
 }
 
 func (s *suite) caseSeatTiers(t testT) {
-	// The read tier and no credential are refused on every seat route, at the
-	// tier: before any body is read.
-	probes := []struct{ method, route string }{
-		{http.MethodPost, cockpitapi.RouteRoomsSeatsTake}, {http.MethodPost, cockpitapi.RouteRoomsPost},
-		{http.MethodPost, cockpitapi.RouteRoomsRead}, {http.MethodPost, cockpitapi.RouteRoomsWait},
-		{http.MethodPost, cockpitapi.RouteRoomsRelayClaim}, {http.MethodPost, cockpitapi.RouteRoomsRelayDone},
-	}
-	for _, p := range probes {
-		none := s.doRaw(t, "", p.method, p.route, []byte(`{}`), nil)
-		if none.Status != http.StatusUnauthorized {
-			t.Errorf("%s with no credential: status %d, want 401", p.route, none.Status)
-		}
-		s.errorBody(t, none)
-		low := s.doRaw(t, s.read, p.method, p.route, []byte(`{}`), nil)
-		if low.Status != http.StatusForbidden {
-			t.Errorf("%s with the read tier: status %d, want 403", p.route, low.Status)
-		}
-		s.errorBody(t, low, s.read)
-	}
-	// A seat of another machine is acted on by the admin tier, never by this
-	// machine's token.
+	// The tier of every seat route (no credential, an unknown one, the read tier) is
+	// checked by the tier probes (roomTierProbes). Here is what is bound to a
+	// machine: a seat of another machine is acted on by the admin tier, never by
+	// this machine's token.
 	otherMachine := s.uniq("other-machine")
 	admin := s.client(clientSpec{tag: "rooms-admin", read: s.admin, ingest: s.admin, machineID: s.machineID})
 	req := s.takeRequest(s.uniq("repo"), s.uniq("sess"), cockpitapi.WakeKindPoll)
@@ -343,6 +443,7 @@ func (s *suite) caseSeatTiers(t testT) {
 		t.Fatalf("an admin-tier take for another machine's seat: %v", err)
 	}
 	handle := resp.Seat.Handle
+	s.trackSeat(handle)
 	mine := s.machineClient()
 	_, err = mine.WaitRoom(s.ctx(t), handle, 1)
 	refusedWith(t, err, http.StatusForbidden)
@@ -590,6 +691,14 @@ func (s *suite) caseMessagesPages(t testT) {
 	if older.Messages[len(older.Messages)-1].Seq != cur-1 {
 		t.Errorf("before_seq=%d returned seqs %v, want the newest of those older (ending at %d)", cur, seqs(older.Messages), cur-1)
 	}
+	if first := older.Messages[0].Seq; older.HasMoreBefore != (first > all.Messages[0].Seq) {
+		t.Errorf("before_seq page %v: has_more_before = %v, want %v (the room holds older messages down to seq %d)", seqs(older.Messages), older.HasMoreBefore, first > all.Messages[0].Seq, all.Messages[0].Seq)
+	}
+	oldest := all.Messages[0].Seq
+	start := page(cockpit.RoomMessagesQuery{BeforeSeq: &cur, Limit: cur - oldest})
+	if start.HasMoreBefore || len(start.Messages) == 0 || start.Messages[0].Seq != oldest {
+		t.Errorf("a before_seq page that reaches the first message: %v, has_more_before = %v, want it false", seqs(start.Messages), start.HasMoreBefore)
+	}
 	// since_seq: newer than the cursor, oldest first, none left out below the limit.
 	from := mine[1].Seq
 	newer := page(cockpit.RoomMessagesQuery{SinceSeq: &from})
@@ -659,8 +768,9 @@ func (s *suite) caseDetail(t testT) {
 	if member.WakeKind != cockpitapi.WakeKindPoll {
 		t.Errorf("the member's wake_kind is %q, want %q", member.WakeKind, cockpitapi.WakeKindPoll)
 	}
-	if st := nonEmpty(before.Room.State, before.Room.Status); st == "" {
-		t.Errorf("the room has neither state nor status")
+	// A contract 1.5 server always sends both the derived state and the stored status.
+	if before.Room.State == "" || before.Room.Status == "" {
+		t.Errorf("the room has state %q and status %q, want both", before.Room.State, before.Room.Status)
 	}
 	s.say(t, room, s.uniq("detail"))
 	after := s.detail(t, room)
@@ -712,6 +822,10 @@ func (s *suite) caseRelay(t testT) {
 
 	s.say(t, room, "@"+t3+" please look "+s.uniq("t"))
 	s.say(t, room, "@"+poll+" and you "+s.uniq("t"))
+	// A queued turn is "waking" (it waits to be picked up), not "working".
+	if got := memberState(s.detail(t, room), t3); got != cockpitapi.SeatStateWaking {
+		t.Errorf("a seat with a queued turn is %q, want %q", got, cockpitapi.SeatStateWaking)
+	}
 	turns, err := s.claim(t, epoch)
 	if err != nil {
 		t.Fatalf("RelayClaim: %v", err)
@@ -737,6 +851,9 @@ func (s *suite) caseRelay(t testT) {
 	}
 	if got, ok := turnOf(s.detail(t, room), id); !ok || got.Status != cockpitapi.TurnRunning {
 		t.Errorf("after the claim turn %d is %+v (found %v), want running", id, got, ok)
+	}
+	if got := memberState(s.detail(t, room), t3); got != cockpitapi.SeatStateWorking {
+		t.Errorf("a seat with a running turn is %q, want %q", got, cockpitapi.SeatStateWorking)
 	}
 
 	done := func(turn int64, machine string, ok bool, reason string) error {
@@ -1036,10 +1153,8 @@ func (s *suite) caseOwnerArrange(t testT) {
 	if mine, err := rc.ListRooms(s.ctx(t), a, false); err != nil || !hasRoom(mine, room) {
 		t.Errorf("the rooms of seat %s: %v, %v; want %s among them", a, roomIDs(mine), err, room)
 	}
-	if _, status := s.owner2(t, cockpitapi.RoomOwnerCreate, cockpitapi.RoomOwnerRequest{Name: name}); status == 0 {
-		t.Errorf("a second room with the name %q was created", name)
-	} else if status != http.StatusConflict {
-		t.Errorf("a second room with the same name: status %d, want 409", status)
+	if r := s.ownerRaw(t, s.admin, cockpitapi.RoomOwnerCreate, cockpitapi.RoomOwnerRequest{Name: name}, nil); r.Status != http.StatusConflict {
+		t.Errorf("a second room with the name %q: status %d, want 409", name, r.Status)
 	}
 	s.owner(t, cockpitapi.RoomOwnerAddMember, cockpitapi.RoomOwnerRequest{Room: room, Seat: b})
 	d := s.detail(t, room)
@@ -1085,19 +1200,13 @@ func (s *suite) caseOwnerArrange(t testT) {
 	if r := s.ownerRaw(t, s.admin, cockpitapi.RoomOwnerSend, cockpitapi.RoomOwnerRequest{Room: room, ID: s.uniq("x")}, nil); r.Status != http.StatusBadRequest {
 		t.Errorf("a send with no text: status %d, want 400", r.Status)
 	}
-}
-
-// owner2 is owner without the success requirement: it returns the status, or 0
-// for a 2xx.
-func (s *suite) owner2(t testT, action string, req cockpitapi.RoomOwnerRequest) (cockpitapi.RoomOwnerResponse, int) {
-	t.Helper()
-	r := s.ownerRaw(t, s.admin, action, req, nil)
-	if r.Status >= 200 && r.Status <= 299 {
-		var out cockpitapi.RoomOwnerResponse
-		_ = json.Unmarshal(r.Body, &out)
-		return out, 0
+	noID := s.uniq("no-id")
+	if r := s.ownerRaw(t, s.admin, cockpitapi.RoomOwnerSend, cockpitapi.RoomOwnerRequest{Room: room, Text: noID}, nil); r.Status != http.StatusBadRequest {
+		t.Errorf("a send with no id: status %d, want 400", r.Status)
 	}
-	return cockpitapi.RoomOwnerResponse{}, r.Status
+	if n := s.countText(t, room, noID); n != 0 {
+		t.Errorf("a send with no id was stored %d times", n)
+	}
 }
 
 func hasRoom(list []cockpitapi.RoomSummary, id string) bool {
@@ -1122,7 +1231,10 @@ func (s *suite) caseOwnerPauseClose(t testT) {
 	room := s.newRoom(t, seat)
 	state := func() string {
 		d := s.detail(t, room)
-		return nonEmpty(d.Room.Status, d.Room.State)
+		if d.Room.State == "" || d.Room.Status == "" {
+			t.Errorf("the room has state %q and status %q, want both", d.Room.State, d.Room.Status)
+		}
+		return d.Room.Status
 	}
 	on, off := true, false
 	s.owner(t, cockpitapi.RoomOwnerPause, cockpitapi.RoomOwnerRequest{Room: room, On: &on})
@@ -1177,5 +1289,69 @@ func (s *suite) caseOwnerHuman(t testT) {
 			t.Errorf("an owner action from a human session with %s: status %d, want 403", name, r.Status)
 		}
 		s.errorBody(t, r)
+	}
+}
+
+func (s *suite) caseAsk(t testT) {
+	seat := s.newSeat(t, cockpitapi.WakeKindPoll)
+	room := s.newRoom(t, seat)
+	c := s.machineClient()
+	ask := func(text string) int {
+		t.Helper()
+		resp, err := c.PostRoom(s.ctx(t), cockpitapi.PostRoomRequest{RoomTarget: target(room, seat), ID: s.uniq("ask"), Text: text, Doing: "asking"})
+		if err != nil {
+			t.Fatalf("PostRoom: %v", err)
+		}
+		return resp.Seq
+	}
+	record := func(seq int) cockpitapi.RoomMessageRecord {
+		t.Helper()
+		for _, m := range s.transcript(t, room).Messages {
+			if m.Seq == seq {
+				return m
+			}
+		}
+		t.Fatalf("message %d is not in the transcript", seq)
+		return cockpitapi.RoomMessageRecord{}
+	}
+	prompts := func() (n int, seqs []int) {
+		for _, p := range s.detail(t, room).Prompts {
+			if p.Kind == cockpitapi.PromptAsk && p.Seat == seat {
+				n++
+				seqs = append(seqs, p.Seq)
+			}
+		}
+		return n, seqs
+	}
+
+	first := ask("@" + cockpitapi.OwnerMention + " may I proceed? " + s.uniq("q"))
+	m := record(first)
+	if m.Kind != cockpitapi.MessageKindSeat || m.Ask != cockpitapi.AskOpen || !contains(m.Mentions, cockpitapi.OwnerMention) {
+		t.Fatalf("an ask is %+v, want kind %q, ask %q and %q among its mentions", m, cockpitapi.MessageKindSeat, cockpitapi.AskOpen, cockpitapi.OwnerMention)
+	}
+	if n, got := prompts(); n != 1 || got[0] != first {
+		t.Errorf("an open ask must be a prompt of the room: prompts at %v, want one at %d", got, first)
+	}
+	// An owner message that does not mention the asker answers nothing.
+	s.say(t, room, "unrelated "+s.uniq("u"))
+	if got := record(first).Ask; got != cockpitapi.AskOpen {
+		t.Errorf("after an owner message that mentions nobody the ask is %q, want it still %q", got, cockpitapi.AskOpen)
+	}
+	// One that mentions the asker answers it.
+	s.say(t, room, "@"+seat+" yes, proceed "+s.uniq("a"))
+	if got := record(first).Ask; got != cockpitapi.AskAnswered {
+		t.Errorf("after an owner message that mentions the asker the ask is %q, want %q", got, cockpitapi.AskAnswered)
+	}
+	if n, _ := prompts(); n != 0 {
+		t.Errorf("an answered ask is still a prompt")
+	}
+	// Or the owner dismisses it.
+	second := ask("@" + cockpitapi.OwnerMention + " and now? " + s.uniq("q"))
+	s.owner(t, cockpitapi.RoomOwnerDismiss, cockpitapi.RoomOwnerRequest{Room: room, Seq: second})
+	if got := record(second).Ask; got != cockpitapi.AskDismissed {
+		t.Errorf("a dismissed ask is %q, want %q", got, cockpitapi.AskDismissed)
+	}
+	if n, _ := prompts(); n != 0 {
+		t.Errorf("a dismissed ask is still a prompt")
 	}
 }

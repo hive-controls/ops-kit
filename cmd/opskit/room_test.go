@@ -203,6 +203,29 @@ func TestRoomReadUnknownRoomIsNotFound(t *testing.T) {
 		w.WriteHeader(http.StatusNotFound)
 	})
 	fx.room(env, "read", "no-such-room", "--json").failure(t, errCodeCockpitNotServed)
+
+	// An older, unversioned Cockpit answers the handshake with 404 and serves rooms:
+	// a missing room there is a missing room, and nothing is claimed about its rooms.
+	for name, handshake := range map[string]func(w http.ResponseWriter){
+		"legacy":              func(w http.ResponseWriter) { w.WriteHeader(http.StatusNotFound) },
+		"handshake not given": func(w http.ResponseWriter) { w.WriteHeader(http.StatusBadGateway) },
+	} {
+		fx = newReadFx(t)
+		env = fx.withCockpit(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == cockpitapi.RouteMeta {
+				handshake(w)
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		})
+		res := fx.room(env, "read", "no-such-room", "--json")
+		res.failure(t, errCodeNotFound)
+		for _, bad := range []string{"serve", "advertise", "legacy", "capability"} {
+			if strings.Contains(res.env.Error.Message, bad) {
+				t.Errorf("%s: the not-found message %q says %q: it must claim nothing about what the Cockpit serves", name, res.env.Error.Message, bad)
+			}
+		}
+	}
 }
 
 func TestRoomVerbsGateOnTheCachedHandshake(t *testing.T) {

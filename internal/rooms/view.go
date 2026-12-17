@@ -7,9 +7,11 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/hive-controls/ops-kit/cockpitapi"
 	"github.com/hive-controls/ops-kit/internal/cockpit"
+	"github.com/hive-controls/ops-kit/internal/store"
 )
 
 // ErrConflictingFilters: more than one of Seat, Listed and Closed was given; each
@@ -121,10 +123,9 @@ type Transcript struct {
 var ErrNeedsTranscriptRoute = errors.New("this Cockpit has the room but does not serve its transcript (GET /v1/rooms/{id}/messages needs cockpit contract 1.5 or later)")
 
 // ReadTranscript reads a room and a page of its transcript. The room is read first:
-// a 404 there is "no such room" (or "not served", as cockpit.Gate decides), so a
-// 404 on the transcript that follows can only be a Cockpit that does not serve
-// that route, and is reported as ErrNeedsTranscriptRoute inside a
-// *cockpit.NotServedError.
+// a 404 there is "no such room" (see roomMissing), so a 404 on the transcript that
+// follows can only be a Cockpit that does not serve that route, and is reported as
+// ErrNeedsTranscriptRoute inside a *cockpit.NotServedError.
 func ReadTranscript(ctx context.Context, client *cockpit.Client, dataDir string, in TranscriptInput) (Transcript, error) {
 	room := strings.TrimSpace(in.Room)
 	if room == "" {
@@ -133,18 +134,20 @@ func ReadTranscript(ctx context.Context, client *cockpit.Client, dataDir string,
 	if in.SinceSeq != nil && in.BeforeSeq != nil {
 		return Transcript{}, errors.New("--since-seq and --before-seq are mutually exclusive")
 	}
-	g, err := gate(ctx, client, dataDir, true)
+	g, err := gate(ctx, client, dataDir, false)
 	if err != nil {
 		return Transcript{}, err
 	}
 	detail, err := client.GetRoom(ctx, room)
 	if err != nil {
-		return Transcript{}, interpret(ctx, g, err, "room "+room)
+		if g != nil && is404(err) {
+			return Transcript{}, roomMissing(ctx, client, dataDir, room)
+		}
+		return Transcript{}, err
 	}
 	page, err := client.GetRoomMessages(ctx, room, cockpit.RoomMessagesQuery{SinceSeq: in.SinceSeq, BeforeSeq: in.BeforeSeq, Limit: in.Limit})
 	if err != nil {
-		var apiErr *cockpit.APIError
-		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
+		if is404(err) {
 			return Transcript{}, &cockpit.NotServedError{Capability: cockpitapi.CapabilityRooms, Reason: ErrNeedsTranscriptRoute.Error()}
 		}
 		return Transcript{}, err
@@ -153,6 +156,35 @@ func ReadTranscript(ctx context.Context, client *cockpit.Client, dataDir string,
 		page.Messages = []cockpitapi.RoomMessageRecord{}
 	}
 	return Transcript{Room: detail, Page: page}, nil
+}
+
+func is404(err error) bool {
+	var apiErr *cockpit.APIError
+	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound
+}
+
+// roomMissing explains a 404 on GET /v1/rooms/{id}. Every Cockpit that serves
+// rooms at all serves this route, the unversioned one that predates the
+// handshake included, so the 404 means "no such room" unless the handshake shows
+// a Cockpit that does not serve rooms. The cached handshake is read first and one
+// live probe made when it cannot say; a probe that fails leaves "no such room",
+// which claims nothing about what the Cockpit serves.
+func roomMissing(ctx context.Context, client *cockpit.Client, dataDir, room string) error {
+	missing := fmt.Errorf("%w: room %s", store.ErrNotFound, room)
+	cached := cockpit.ReadMetaCache(dataDir, client.Config().APIURL)
+	if cached.Capable(cockpitapi.CapabilityRooms) {
+		return missing
+	}
+	pctx, cancel := context.WithTimeout(ctx, cockpit.HandshakeProbeTimeout)
+	defer cancel()
+	meta, err := client.GetMeta(pctx)
+	if err != nil {
+		return missing
+	}
+	if err := cockpit.EvaluateMeta(meta, time.Now()).Serves(cockpitapi.CapabilityRooms); err != nil {
+		return err
+	}
+	return missing
 }
 
 // ---- text ------------------------------------------------------------------

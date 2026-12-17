@@ -74,9 +74,13 @@ type RelayDonePayload struct {
 //     machine's running turns fail with a reason saying so. It never compares
 //     it with its own clock, with one exception: a value that parses as an RFC
 //     3339 time more than five minutes in the future is 422, which the client
-//     logs as clock skew.
-//   - A turn that has run for more than 20 minutes with no result fails the next
-//     time anything reads the room (no timer is needed).
+//     logs as clock skew. The kit's daemon sends the time of its start in RFC
+//     3339 at one-second resolution today, so two restarts within one second
+//     send the same value and look like one; a server parses fractional seconds
+//     and compares the whole string, so a later kit may send them.
+//   - A turn that has run for more than 20 minutes with no result is expired: a
+//     GET reports it as failed, and the next write that touches the room stores
+//     that (no timer is needed, and no GET writes).
 type RelayClaimRequest struct {
 	Label          string   `json:"label"`
 	MachineID      string   `json:"machine_id"`

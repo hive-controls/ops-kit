@@ -144,7 +144,7 @@ func TestMarshalGolden(t *testing.T) {
 
 		// Contract 1.5 additions (rooms). Every entry above is an earlier entry and
 		// must stay byte-identical.
-		{"SeatInfoRoomState", SeatInfo{Handle: "h", State: SeatStateWaking, StateDetail: SeatDetailNotChecking, Doing: "d", DoingAt: "2026-01-02T03:04:05Z", BusyUntil: "2026-01-02T04:00:00Z", WakeKind: WakeKindPoll, PollState: "idle"}, func() any { return new(SeatInfo) }},
+		{"SeatInfoRoomState", SeatInfo{Handle: "h", State: SeatStateWaking, StateDetail: SeatDetailNotChecking, Doing: "d", DoingAt: "2026-01-02T03:04:05Z", BusyUntil: "2026-01-02T04:00:00Z", WakeKind: WakeKindPoll}, func() any { return new(SeatInfo) }},
 		{"RoomMessageRecordRoom", RoomMessageRecord{Seq: 3, Author: "owner", Body: "b", Kind: MessageKindOwner, Model: "m", Mentions: []string{"a", OwnerMention}, Ask: AskOpen, TurnID: 9, Up: 1, Down: 2}, func() any { return new(RoomMessageRecord) }},
 		{"RoomBriefAuthored", RoomBrief{Summary: "s", UpdatedAt: "2026-01-02T03:04:05Z", Author: "a", Seq: 12, MessagesSince: 3}, func() any { return new(RoomBrief) }},
 		{"RoomRequestSummaryRoom", RoomRequestSummary{ID: "i", Status: RequestStatusPending, Kind: RequestKindJoin, Seat: "a", Note: "n", CreatedAt: "2026-01-02T03:04:05Z"}, func() any { return new(RoomRequestSummary) }},

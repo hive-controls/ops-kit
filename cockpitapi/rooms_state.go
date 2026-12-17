@@ -36,7 +36,8 @@ const (
 )
 
 // Derived seat state in one room, SeatInfo.State. A server reports the first
-// that holds: muted, working, waking, unreachable, empty, idle.
+// that holds: muted, working (a running turn), waking (a queued turn waiting to
+// be picked up), unreachable, empty, idle.
 const (
 	SeatStateMuted       = "muted"
 	SeatStateWorking     = "working"
@@ -90,8 +91,9 @@ const (
 const OwnerMention = "owner"
 
 // Ask states, RoomMessageRecord.Ask: a seat's message that mentions OwnerMention
-// is open until the owner answers it (a message from the owner that follows it)
-// or dismisses it (RoomOwnerDismiss).
+// is open until it is answered, by a later message from the owner that mentions
+// the asking seat ("@handle"), or dismissed (RoomOwnerDismiss). An owner message
+// that does not mention the asker answers nothing.
 const (
 	AskOpen      = "open"
 	AskAnswered  = "answered"
@@ -122,6 +124,9 @@ const (
 // RoomTurn is one turn of a seat in a room, the unit a wake starts. A server
 // keeps one queued turn per seat and room (a second mention folds into it),
 // one running turn per seat across all rooms, and never changes an ended turn.
+// A turn that has been running for more than 20 minutes with no result is
+// expired: a GET reports it as failed (with a reason saying so), and the next
+// write that touches the room stores that. No GET writes anything.
 // Times are RFC 3339 UTC and empty until the event happens. Reason says why a
 // turn ended without a reply (at most 160 bytes).
 type RoomTurn struct {
@@ -156,15 +161,17 @@ type RoomPrompt struct {
 //     RoomMessagesDefaultLimit. Anything else is 400.
 //   - QuerySinceSeq: the messages with a seq above it, oldest first, at most
 //     the limit of them (so a client that follows a room sends the last seq it
-//     has). HasMoreBefore is false.
+//     has).
 //   - QueryBeforeSeq: the messages with a seq below it, the newest ones up to the
 //     limit, in ascending order (so a client pages back).
 //
 // Neither cursor: the newest messages up to the limit, in ascending order.
 // QuerySinceSeq and QueryBeforeSeq together, or a value that is not a whole
 // number of at least 0, are 400; an id with no room is 404. Messages are in
-// ascending seq. HasMoreBefore is true when the room holds a message older
-// than the first one returned. LastSeq is the room's newest seq, whatever the
+// ascending seq. HasMoreBefore, for a page with no cursor or with
+// QueryBeforeSeq, is true when the room holds a message older than the first
+// one returned; for a page with QuerySinceSeq it is always false, whatever lies
+// before the cursor. LastSeq is the room's newest seq, whatever the
 // page, so a client sees whether newer messages remain. Turns holds the turns
 // that the returned messages refer to by TurnID, so a page can show them.
 type RoomMessagesResponse struct {

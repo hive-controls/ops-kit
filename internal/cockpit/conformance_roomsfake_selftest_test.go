@@ -38,6 +38,8 @@ type fkMsg struct {
 	seq                       int
 	kind, author, text, doing string
 	id                        string
+	mentions                  []string
+	ask                       string
 }
 
 type fkRoom struct {
@@ -148,6 +150,8 @@ func (f *roomsFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // It returns the machine id the caller acts as ("" for admin: any machine).
 func (f *roomsFake) seatAuth(w http.ResponseWriter, who fkWho) (machine string, ok bool) {
 	switch {
+	case who == whoNone && f.brk["seat-routes-accept-anonymous"]:
+		return fkMachineID, true
 	case who == whoNone:
 		f.fail(w, http.StatusUnauthorized, "credential required")
 	case who == whoMachine || (who == whoRead && f.brk["seat-routes-accept-read"]):
@@ -323,8 +327,23 @@ func (room *fkRoom) member(h string) bool {
 
 func (f *roomsFake) append(room *fkRoom, m fkMsg) int {
 	m.seq = room.last() + 1
+	matches := mentionRE.FindAllStringSubmatch(m.text, -1)
+	for _, mm := range matches {
+		m.mentions = append(m.mentions, mm[1])
+	}
+	if m.kind == cockpitapi.MessageKindSeat && contains(m.mentions, cockpitapi.OwnerMention) {
+		m.ask = cockpitapi.AskOpen
+	}
+	if m.kind == cockpitapi.MessageKindOwner {
+		for i := range room.msgs {
+			asker := room.msgs[i].author
+			if room.msgs[i].ask == cockpitapi.AskOpen && (contains(m.mentions, asker) || f.brk["ask-answered-by-any-owner-message"]) {
+				room.msgs[i].ask = cockpitapi.AskAnswered
+			}
+		}
+	}
 	room.msgs = append(room.msgs, m)
-	for _, mm := range mentionRE.FindAllStringSubmatch(m.text, -1) {
+	for _, mm := range matches {
 		h := mm[1]
 		if h == m.author || !room.member(h) || f.queued(room.id, h) != nil || room.status != cockpitapi.RoomStatusOpen {
 			continue
@@ -383,7 +402,7 @@ func (f *roomsFake) post(w http.ResponseWriter, seat *fkSeat, in cockpitapi.Post
 func records(ms []fkMsg) []cockpitapi.RoomMessageRecord {
 	out := make([]cockpitapi.RoomMessageRecord, 0, len(ms))
 	for _, m := range ms {
-		out = append(out, cockpitapi.RoomMessageRecord{Seq: m.seq, Author: m.author, Doing: m.doing, Body: m.text, Kind: m.kind})
+		out = append(out, cockpitapi.RoomMessageRecord{Seq: m.seq, Author: m.author, Doing: m.doing, Body: m.text, Kind: m.kind, Mentions: m.mentions, Ask: m.ask})
 	}
 	return out
 }
@@ -481,7 +500,7 @@ func (f *roomsFake) claim(w http.ResponseWriter, machine string, in cockpitapi.R
 	}
 	if prev, seen := f.epochs[in.MachineID]; seen && prev != in.RelayStartedAt && !f.brk["epoch-ignored"] {
 		for _, t := range f.turns {
-			if t.status == cockpitapi.TurnRunning && f.seats[t.seat].machine == in.MachineID {
+			if t.status == cockpitapi.TurnRunning && f.seats[t.seat] != nil && f.seats[t.seat].machine == in.MachineID {
 				t.status, t.reason = cockpitapi.TurnFailed, "daemon restarted"
 			}
 		}
@@ -490,6 +509,9 @@ func (f *roomsFake) claim(w http.ResponseWriter, machine string, in cockpitapi.R
 	out := cockpitapi.RelayClaimResponse{Turns: []cockpitapi.RelayTurn{}}
 	for _, t := range f.turns {
 		seat := f.seats[t.seat]
+		if seat == nil {
+			continue
+		}
 		if t.status != cockpitapi.TurnQueued || seat.machine != in.MachineID || (seat.wake != cockpitapi.WakeKindT3 && !f.brk["claim-poll-seats"]) {
 			continue
 		}
@@ -515,7 +537,7 @@ func (f *roomsFake) done(w http.ResponseWriter, machine string, in cockpitapi.Re
 		return
 	}
 	t := f.turns[in.TurnID-1]
-	if f.seats[t.seat].machine != in.MachineID && !f.brk["done-no-machine-check"] {
+	if f.seats[t.seat] != nil && f.seats[t.seat].machine != in.MachineID && !f.brk["done-no-machine-check"] {
 		f.fail(w, http.StatusForbidden, "the turn belongs to another machine")
 		return
 	}
@@ -621,8 +643,21 @@ func (f *roomsFake) detail(w http.ResponseWriter, room *fkRoom) {
 		state := cockpitapi.SeatStateIdle
 		if f.queued(room.id, m) != nil {
 			state = cockpitapi.SeatStateWaking
+			if f.brk["seat-working-for-queued"] {
+				state = cockpitapi.SeatStateWorking
+			}
+		}
+		for _, t := range f.turns {
+			if t.room == room.id && t.seat == m && t.status == cockpitapi.TurnRunning {
+				state = cockpitapi.SeatStateWorking
+			}
 		}
 		out.Members = append(out.Members, cockpitapi.SeatInfo{Handle: m, State: state, WakeKind: f.seats[m].wake})
+	}
+	for _, m := range room.msgs {
+		if m.ask == cockpitapi.AskOpen {
+			out.Prompts = append(out.Prompts, cockpitapi.RoomPrompt{Kind: cockpitapi.PromptAsk, Seq: m.seq, Seat: m.author})
+		}
 	}
 	for _, t := range f.turns {
 		if t.room == room.id {
@@ -666,6 +701,12 @@ func (f *roomsFake) messages(w http.ResponseWriter, r *http.Request, room *fkRoo
 		}
 	} else if len(pool) > limit {
 		pool, more = pool[len(pool)-limit:], true
+	}
+	if f.brk["has-more-before-missing"] {
+		more = false
+	}
+	if hasSince && !hasBefore && f.brk["since-has-more-before"] {
+		more = since > 0
 	}
 	page := records(pool)
 	if f.brk["paging-descending"] {
@@ -743,6 +784,9 @@ func (f *roomsFake) owner(w http.ResponseWriter, r *http.Request, who fkWho, act
 			return
 		}
 		switch {
+		case in.ID == "" && !f.brk["send-no-id-ok"]:
+			f.fail(w, http.StatusBadRequest, "id is required")
+			return
 		case in.Text == "":
 			f.fail(w, http.StatusBadRequest, "text is required")
 			return
@@ -785,6 +829,42 @@ func (f *roomsFake) owner(w http.ResponseWriter, r *http.Request, who fkWho, act
 			room.status = cockpitapi.RoomStatusOpen
 		}
 		f.reply(w, http.StatusOK, cockpitapi.RoomOwnerResponse{Room: room.id})
+	case cockpitapi.RoomOwnerDismiss:
+		if !need() {
+			return
+		}
+		for i := range room.msgs {
+			if room.msgs[i].seq == in.Seq && room.msgs[i].ask == cockpitapi.AskOpen {
+				if !f.brk["dismiss-noop"] {
+					room.msgs[i].ask = cockpitapi.AskDismissed
+				}
+				f.reply(w, http.StatusOK, cockpitapi.RoomOwnerResponse{Room: room.id})
+				return
+			}
+		}
+		f.fail(w, http.StatusConflict, "no open ask at that seq")
+	case cockpitapi.RoomOwnerDeleteSeat:
+		if f.seats[in.Seat] == nil {
+			f.fail(w, http.StatusNotFound, "no such seat")
+			return
+		}
+		for _, t := range f.turns {
+			if t.seat == in.Seat && t.status == cockpitapi.TurnRunning {
+				f.fail(w, http.StatusConflict, "the seat has a running turn")
+				return
+			}
+		}
+		delete(f.seats, in.Seat)
+		for _, r := range f.rooms {
+			var keep []string
+			for _, m := range r.members {
+				if m != in.Seat {
+					keep = append(keep, m)
+				}
+			}
+			r.members = keep
+		}
+		f.reply(w, http.StatusOK, cockpitapi.RoomOwnerResponse{})
 	case cockpitapi.RoomOwnerClose:
 		if !need() {
 			return

@@ -34,7 +34,14 @@ package cockpit_test
 //	OPSKIT_CONFORMANCE_MACHINE_TOKEN   A machine-tier bearer token bound to
 //	                                   OPSKIT_CONFORMANCE_MACHINE_ID. Required.
 //	OPSKIT_CONFORMANCE_MACHINE_ID      The machine id that token is bound to
-//	                                   (cockpit.ValidMachineID). Required.
+//	                                   (cockpit.ValidMachineID). Required. No daemon
+//	                                   may use this machine id while the suite runs:
+//	                                   the rooms cases claim relay turns as this
+//	                                   machine and change its epoch, which takes and
+//	                                   fails a daemon's turns. The suite closes the
+//	                                   rooms it made and deletes its seats when it
+//	                                   ends, a failed run included (it needs
+//	                                   rooms.owner to do so).
 //	OPSKIT_CONFORMANCE_ADMIN_TOKEN     An admin-tier bearer token. Required (the
 //	                                   tier-hierarchy and admin-write cases).
 //	OPSKIT_CONFORMANCE_LOGIN_SECRET    The server's human sign-in secret. Optional:
@@ -377,6 +384,11 @@ type suite struct {
 	waitCap   time.Duration
 	waitSlack time.Duration
 
+	// The rooms and seats the run made, which cleanupRooms closes and deletes.
+	madeMu    sync.Mutex
+	madeRooms []string
+	madeSeats []string
+
 	sessMu   sync.Mutex
 	sessDone bool
 	sess     sessionState
@@ -603,13 +615,11 @@ func suiteFamilies() []family {
 			},
 			events:  []string{cockpitapi.StreamEventRooms, cockpitapi.StreamEventRelay},
 			tierOps: (*suite).roomsTierOps,
-			tierProbes: []tierProbe{
-				{http.MethodGet, cockpitapi.RouteRooms, nil, false},
-				{http.MethodPost, cockpitapi.RouteRoomsSeatsTake, []byte(`{}`), true},
-				{http.MethodPost, cockpitapi.RouteRoomsPost, []byte(`{}`), true},
-				{http.MethodPost, cockpitapi.RouteRoomsRelayClaim, []byte(`{}`), true},
-			},
-			run: (*suite).roomsFamily},
+			// The probes reach every route of the family with no credential, an unknown one
+			// and the read tier, so the route-coverage check holds on a server that
+			// advertises rooms and not rooms.owner (the cases that need a room are skipped).
+			tierProbes: roomTierProbes(),
+			run:        (*suite).roomsFamily},
 		{name: "rooms-owner", caps: []string{cockpitapi.CapabilityRoomsOwner},
 			routes: []string{http.MethodPost + " " + cockpitapi.RouteRoomsOwner + "/{action}"},
 			run:    (*suite).roomsOwnerFamily},
@@ -619,7 +629,14 @@ func suiteFamilies() []family {
 
 func TestCockpitConformance(t *testing.T) {
 	s := loadSuite(t)
-	s.families = suiteFamilies()
+	s.runFamilies(t, suiteFamilies())
+}
+
+// runFamilies runs the families in order, then the route-coverage check and the
+// skip summary.
+func (s *suite) runFamilies(t *testing.T, families []family) {
+	s.families = families
+	t.Cleanup(s.cleanupRooms) // after the last subtest, a failed or a panicking one included
 	for _, f := range s.families {
 		s.sub(t, f.name, func(t *testing.T) {
 			if missing := s.missing(f.caps); len(missing) > 0 {

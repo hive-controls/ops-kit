@@ -34,9 +34,9 @@ const (
 	// RoomOwnerRemoveMember: Room, Seat. The seat cannot rejoin by itself; its
 	// queued turn in the room is cancelled.
 	RoomOwnerRemoveMember = "remove_member"
-	// RoomOwnerSend: Room, Text (required, at most RoomMaxTextBytes) and ID (the
-	// idempotency key; a repeat with the same ID and text answers the original
-	// Seq with Duplicate true, other text is 409). The owner's message resets the
+	// RoomOwnerSend: Room, Text (required, at most RoomMaxTextBytes) and ID
+	// (required, 400 without it: the idempotency key; a repeat with the same ID
+	// and text answers the original Seq with Duplicate true, other text is 409). The owner's message resets the
 	// turn budget and starts a turn for each seat it mentions with "@handle"
 	// (at most RoomMaxMentions; the rest are ignored and said so in a system
 	// line). A closed room is 409.
@@ -62,8 +62,8 @@ const (
 	// RoomOwnerSetBudget: Room, Budget (0 to RoomMaxTurnBudget). Also resets the
 	// turns used and the budget refusal.
 	RoomOwnerSetBudget = "set_budget"
-	// RoomOwnerDismiss: Room and either Seq (an ask to the owner, which becomes
-	// AskDismissed) or TurnID (a failed turn, which no longer waits on the
+	// RoomOwnerDismiss: Room and either Seq (an open ask to the owner, which
+	// becomes AskDismissed) or TurnID (a failed turn, which no longer waits on the
 	// owner); exactly one of the two, else 400.
 	RoomOwnerDismiss = "dismiss"
 	// RoomOwnerConfirmRequest: Request. Approves a pending request: a join adds
