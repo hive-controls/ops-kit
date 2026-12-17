@@ -147,7 +147,75 @@ secretLoop:
 	// Check git bypass / destructive push operations.
 	if norm == "git" {
 		s.addAll(evaluateGitCommand(args, assigns, s.pol, s.disabled))
+		for _, kv := range gitSettings(args) {
+			switch {
+			case strings.EqualFold(kv[0], "core.hooksPath") && !s.disabled["git-no-verify"]:
+				s.add(&ruleFinding{
+					RuleID:    "git-no-verify",
+					Reason:    "setting git core.hooksPath points git at other hooks, which bypasses git-gate",
+					ActionKey: "git:hooksPath",
+				})
+			case gitShellKey(kv[0], kv[1]):
+				s.evalShell(strings.TrimPrefix(kv[1], "!"), map[string]string{}, 1, baseDir) // git runs the value
+			}
+		}
 	}
+}
+
+// gitShellKey reports a git setting whose value git runs as a command line; an alias or credential helper only
+// when it starts with "!".
+func gitShellKey(key, value string) bool {
+	switch k := strings.ToLower(key); {
+	case k == "core.pager", k == "core.sshcommand", k == "core.editor", k == "sequence.editor", k == "diff.external", strings.HasPrefix(k, "pager."):
+		return true
+	case strings.HasPrefix(k, "alias."), k == "credential.helper":
+		return strings.HasPrefix(value, "!")
+	}
+	return false
+}
+
+// gitSettings are the settings a git command line sets: -c key=value before the subcommand, and git config [set]
+// key value. A config command that reads, lists or removes sets nothing.
+func gitSettings(args []string) [][2]string {
+	var out [][2]string
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == "-c" && i+1 < len(args), strings.HasPrefix(a, "-c") && len(a) > 2:
+			kv := strings.TrimPrefix(a, "-c")
+			if kv == "" {
+				i++
+				kv = args[i]
+			}
+			if k, v, ok := strings.Cut(kv, "="); ok {
+				out = append(out, [2]string{k, v})
+			}
+		case a == "-C" || a == "--git-dir" || a == "--work-tree" || a == "--namespace":
+			i++
+		case strings.HasPrefix(a, "-"):
+		case strings.EqualFold(a, "config"):
+			var pos []string
+			for j := i + 1; j < len(args); j++ {
+				switch b := strings.ToLower(args[j]); {
+				case b == "--get" || b == "--get-all" || b == "--get-regexp" || b == "--unset" || b == "--unset-all" ||
+					b == "-l" || b == "--list" || b == "--remove-section" || b == "--rename-section" ||
+					len(pos) == 0 && (b == "get" || b == "unset" || b == "list"):
+					return out
+				case b == "-f" || b == "--file" || b == "--blob" || b == "--type" || b == "--default" || b == "--comment":
+					j++
+				case strings.HasPrefix(b, "-"), b == "set" && len(pos) == 0:
+				default:
+					pos = append(pos, args[j])
+				}
+			}
+			if len(pos) >= 2 {
+				out = append(out, [2]string{pos[0], pos[1]})
+			}
+			return out
+		default:
+			return out
+		}
+	}
+	return out
 }
 
 func isSecretAccessCommand(normCmd, rawArg string) bool {
@@ -847,7 +915,11 @@ func evaluateGitCommand(args []string, assigns map[string]string, pol formats.Po
 	}
 
 	if !disabled["git-no-verify"] {
-		if assigns["HUSKY"] == "0" || assigns["LEFTHOOK"] == "0" ||
+		envHooks := false // GIT_CONFIG_KEY_<n>=core.hooksPath is git -c by the environment
+		for k, v := range assigns {
+			envHooks = envHooks || strings.HasPrefix(strings.ToUpper(k), "GIT_CONFIG_KEY_") && strings.EqualFold(strings.TrimSpace(v), "core.hooksPath")
+		}
+		if assigns["HUSKY"] == "0" || assigns["LEFTHOOK"] == "0" || envHooks ||
 			strings.Contains(strings.ToLower(assigns["GIT_CONFIG_PARAMETERS"]), "hookspath") {
 			out = append(out, &ruleFinding{
 				RuleID:    "git-no-verify",

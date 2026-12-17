@@ -299,3 +299,22 @@ func TestGitDataDirRedirectIsHookBypass(t *testing.T) {
 		}
 	}
 }
+
+// A wildcard reads or writes a guard file only in the data directory. After cd its place is not known: it is denied
+// where its directory may be the data directory, and allowed in a directory written out under another name.
+func TestGuardWildcards(t *testing.T) {
+	root, dataDir, repo, eval := guardEnv(t)
+	data := filepath.ToSlash(dataDir)
+	for _, cmd := range []string{"cat " + data + "/*", "cat " + data + "/daemon.*", "grep x " + data + "/*", "cp " + data + "/* /tmp/x/",
+		"cd x && rm -f *", "cd x && rm -f ./*", "cd x && rm -f ../*", `cd x && rm -f "$D"/*`, "cd " + filepath.ToSlash(root) + " && rm -f data/*",
+		"cd x && rm -f y/../data/*"} {
+		if res := eval("Bash", repo, cmd); res.Decision != policy.DecisionDeny || res.RuleID != "override-tamper" {
+			t.Errorf("%q: got %s %s, want deny override-tamper", cmd, res.Decision, res.RuleID)
+		}
+	}
+	for _, cmd := range []string{"cat " + data + "/*.log", "cd x && mv results-new/* results/", "cd x && rm -rf build/*", "cd x && mv .cache/* out/"} {
+		if res := eval("Bash", repo, cmd); res.Decision != policy.DecisionAllow {
+			t.Errorf("%q must be allowed, got %+v", cmd, res)
+		}
+	}
+}

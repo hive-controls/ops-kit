@@ -106,13 +106,29 @@ func guardNameOf(base string) (string, bool) {
 		return "trust ledger or daemon token", true
 	}
 	if strings.ContainsAny(base, "*?[") {
+		// A glob may match files of both kinds: the answer must not depend on the map's order.
+		found := ""
 		for name, what := range guardFileNames {
 			if ok, _ := path.Match(base, name); ok {
-				return what, true
+				if found != "" && found != what {
+					return "trust ledger or daemon token", true
+				}
+				found = what
 			}
 		}
+		return found, found != ""
 	}
 	return "", false
+}
+
+// mayBeDataDir reports whether the directory of a path whose place is not known can be the data directory: one
+// written out under another name cannot (a link to it is limit 9 of SECURITY.md); ".", "..", a variable or a
+// wildcard can.
+func (s *scan) mayBeDataDir(p string) bool {
+	dir := path.Dir(path.Clean(strings.ReplaceAll(strings.TrimSpace(p), `\`, `/`)))
+	name := strings.ToLower(path.Base(dir))
+	return s.dataDir == "" || dir == "." || name == ".." || strings.ContainsAny(dir, "$%*?[~") ||
+		name == strings.ToLower(filepath.Base(filepath.Clean(s.dataDir)))
 }
 
 // maxGlobBytes is the longest word expand matches against the file system.
@@ -306,7 +322,8 @@ func (s *scan) judgeWrite(baseDir string, w written) (string, bool) {
 		if s.namesDataDir(p) {
 			return "data directory", true
 		}
-		if what, ok := guardNameOf(guardBase(p)); ok && !w.into {
+		// A wildcard matches a guard file only in the data directory; a plain guard name counts anywhere.
+		if what, ok := guardNameOf(guardBase(p)); ok && !w.into && (!strings.ContainsAny(guardBase(p), "*?[") || s.mayBeDataDir(p)) {
 			return "protected " + what, true
 		}
 		return "", false
@@ -340,8 +357,8 @@ func (s *scan) judgeRead(baseDir, p string) (string, bool) {
 	if isOverrideTokenPath(baseDir, p) {
 		return "override token path", true
 	}
-	what, named := guardFileNames[guardBase(p)]
-	if !named && !guardShortName.MatchString(guardBase(p)) {
+	what, named := guardNameOf(guardBase(p)) // a wildcard the shell expands to a guard file reads it too
+	if !named {
 		return "", false // another name reaches a guard file only through a link: limit 9
 	}
 	if !s.placeKnown(p) {
@@ -355,7 +372,7 @@ func (s *scan) judgeRead(baseDir, p string) (string, bool) {
 		return "", false
 	}
 	r := s.resolved(baseDir, p)
-	if what, ok := guardFileNames[guardBase(r)]; ok && foldPath(path.Dir(r)) == foldPath(dataDir) {
+	if what, ok := guardNameOf(guardBase(r)); ok && foldPath(path.Dir(r)) == foldPath(dataDir) {
 		return "protected " + what, true
 	}
 	return "", false

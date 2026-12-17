@@ -22,3 +22,14 @@ func TestGlobNeverListsTheNetwork(t *testing.T) {
 		}
 	}
 }
+
+// TestGuardNameOfIsStable: a glob that matches files of both kinds names both, whatever the map's order.
+func TestGuardNameOfIsStable(t *testing.T) {
+	for i := 0; i < 50; i++ {
+		for glob, want := range map[string]string{"*": "trust ledger or daemon token", "daemon.*": "daemon token", "trusted-*.json": "trust ledger"} {
+			if got, ok := guardNameOf(glob); !ok || got != want {
+				t.Fatalf("%s: got %q, want %q", glob, got, want)
+			}
+		}
+	}
+}

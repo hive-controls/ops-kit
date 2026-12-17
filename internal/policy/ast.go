@@ -21,6 +21,8 @@ var (
 		"env": true, "sudo": true, "command": true, "builtin": true,
 		"exec": true, "nohup": true, "nice": true, "ionice": true,
 		"time": true, "stdbuf": true, "timeout": true, "xargs": true, "watch": true,
+		// zsh precommands and repeat (Antigravity on macOS runs zsh -c): they run the command that follows.
+		"noglob": true, "nocorrect": true, "-": true, "repeat": true,
 	}
 	subshellCommands = map[string]bool{
 		"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true,
@@ -221,8 +223,10 @@ func (s *scan) walkCmd(cmd syntax.Command, env map[string]string, depth int, bas
 				})
 			}
 		}
-		s.walkStmt(c.X, env, depth+1, baseDir)
-		s.walkStmt(c.Y, env, depth+1, baseDir)
+		// The two sides of a list or pipeline are statements of the same level: a long a && b && c chain is not
+		// nesting (the parser builds it as one).
+		s.walkStmt(c.X, env, depth-1, baseDir)
+		s.walkStmt(c.Y, env, depth-1, baseDir)
 	case *syntax.Subshell:
 		for _, st := range c.Stmts {
 			s.walkStmt(st, copyEnv(env), depth+1, baseDir)
@@ -289,6 +293,7 @@ func (s *scan) walkCmd(cmd syntax.Command, env map[string]string, depth int, bas
 		for _, a := range c.Args {
 			if a.Value != nil {
 				s.inspectWordSubstitutions(a.Value, env, depth+1, baseDir)
+				s.programVar(a, env, depth, baseDir)
 				if val, ok := resolveWord(a.Value, env); ok && a.Name != nil {
 					env[a.Name.Value] = val
 				}
@@ -302,6 +307,7 @@ func (s *scan) evalCallExpr(call *syntax.CallExpr, env map[string]string, depth 
 	for _, a := range call.Assigns {
 		if a.Value != nil {
 			s.inspectWordSubstitutions(a.Value, env, depth+1, baseDir)
+			s.programVar(a, env, depth, baseDir)
 		}
 		if a.Name != nil && a.Value != nil {
 			if val, ok := resolveWord(a.Value, env); ok {
@@ -399,6 +405,12 @@ func (s *scan) evalUnwrappedCommand(cmdName string, args []string, argOK []bool,
 						Reason:    fmt.Sprintf("dynamic %s execution cannot be statically verified", norm),
 						ActionKey: "indirect-shell-exec:" + norm,
 					})
+				} else if norm == "pwsh" || norm == "powershell" {
+					// PowerShell text is read by the PowerShell front-end, with its cmdlet names, not as bash.
+					ps := s.psNames
+					s.psNames = true
+					s.psCLI(norm, curArgs, curOK, curAssigns, depth, baseDir)
+					s.psNames = ps
 				} else {
 					s.evalShell(inline, copyEnv(env), depth+1, baseDir)
 				}
@@ -422,6 +434,30 @@ func (s *scan) evalUnwrappedCommand(cmdName string, args []string, argOK []bool,
 		Reason:    "command wrapper nesting exceeded safety depth",
 		ActionKey: "indirect-shell-exec:depth",
 	})
+}
+
+// programVars hold a command line that a program the text starts runs (git, ssh, less, man, the shell's prompt).
+var programVars = map[string]bool{
+	"GIT_SSH_COMMAND": true, "GIT_PAGER": true, "GIT_EDITOR": true, "GIT_SEQUENCE_EDITOR": true, "GIT_EXTERNAL_DIFF": true,
+	"GIT_ASKPASS": true, "SSH_ASKPASS": true, "GIT_PROXY_COMMAND": true, "PAGER": true, "EDITOR": true, "VISUAL": true,
+	"MANPAGER": true, "LESSOPEN": true, "LESSCLOSE": true, "BROWSER": true, "PROMPT_COMMAND": true,
+}
+
+// programVar judges the value of a program variable the text sets as the shell text it will be; a value that cannot
+// be read in advance is refused, as a command name that cannot be is.
+func (s *scan) programVar(a *syntax.Assign, env map[string]string, depth int, baseDir string) {
+	if a.Name == nil || !programVars[a.Name.Value] {
+		return
+	}
+	if v, ok := resolveWord(a.Value, env); ok {
+		s.evalShell(strings.TrimLeft(v, "| "), copyEnv(env), depth+1, baseDir) // LESSOPEN may start with a pipe
+	} else if !s.disabled["indirect-shell-exec"] {
+		s.add(&ruleFinding{
+			RuleID:    "indirect-shell-exec",
+			Reason:    fmt.Sprintf("%s is set to a command that cannot be read in advance", a.Name.Value),
+			ActionKey: "indirect-shell-exec:" + a.Name.Value,
+		})
+	}
 }
 
 func (s *scan) evalEnvSplitStrings(args []string, ok []bool, env map[string]string, depth int, baseDir string) {
@@ -554,8 +590,10 @@ func stripWrapper(norm string, args []string, ok []bool) (string, []string, []bo
 			}
 			i++
 		}
+	case "repeat":
+		i = 1 // the count
 	default:
-		// command, builtin, exec, nohup, time
+		// command, builtin, exec, nohup, time, noglob, nocorrect, -
 		for i < len(args) && strings.HasPrefix(args[i], "-") {
 			if args[i] == "--" {
 				i++
@@ -657,6 +695,15 @@ func (s *scan) inspectWordSubstitutions(word *syntax.Word, env map[string]string
 			}
 		case *syntax.DblQuoted:
 			s.inspectWordSubstitutions(&syntax.Word{Parts: p.Parts}, env, depth, baseDir)
+		case *syntax.ParamExp:
+			// ${!x} reads the variable x names; bash evaluates a subscript in that name ("a[$(cmd)]"), running
+			// what it holds.
+			if p.Excl && p.Param != nil && p.Index == nil && p.Names == 0 {
+				v := env[p.Param.Value]
+				if i := strings.IndexByte(v, '['); i > 0 && strings.HasSuffix(v, "]") {
+					s.evalShell(v[i+1:len(v)-1], copyEnv(env), depth+1, baseDir)
+				}
+			}
 		}
 	}
 }

@@ -3,6 +3,7 @@ package policy_test
 import (
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/hive-controls/ops-kit/internal/formats"
@@ -116,4 +117,65 @@ func TestProtectedDeleteTargets(t *testing.T) {
 		allow = append(allow, shellCase{B, `rm -rf /c/Windows/Temp/x`})
 	}
 	expectDecisions(t, t.TempDir(), "destructive-fs", deny, allow)
+}
+
+// TestPowerShellTextFromBash: the text bash hands to pwsh or powershell.exe is read as PowerShell, so PowerShell
+// syntax is no parse error, and what it runs is judged by the same rules.
+func TestPowerShellTextFromBash(t *testing.T) {
+	B := policy.DialectBash
+	repo := t.TempDir()
+	expectDecisions(t, repo, "secret-file-access", []shellCase{{B, `powershell -Command "Get-Content .env"`}, {B, `pwsh -c 'gc .env | select -First 1'`}},
+		[]shellCase{{B, `powershell -NoProfile -Command "(Get-CimInstance Win32_Process | ? { \$_.CommandLine -match 'x' }).ProcessId"`},
+			{B, `powershell -c "Get-Process python* | select Id,CPU"`}, {B, `pwsh -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'`}})
+	expectDecisions(t, repo, "destructive-fs", []shellCase{{B, `pwsh -NoProfile -Command "& { Remove-Item -Recurse -Force .git }"`}, {B, `pwsh -c "rm -rf ~"`}}, nil)
+	expectDecisions(t, repo, "indirect-shell-exec", []shellCase{{B, `powershell -Command "$x"`}}, nil)
+}
+
+// TestListsAreNotNesting: a long && chain or pipeline is a list of statements, not nesting; nesting is still bounded.
+func TestListsAreNotNesting(t *testing.T) {
+	B := policy.DialectBash
+	repo := t.TempDir()
+	chain := strings.Repeat("true && ", 40)
+	expectDecisions(t, repo, "destructive-fs", []shellCase{{B, chain + "rm -rf ~"}}, []shellCase{{B, chain + "true"}, {B, strings.Repeat("echo x | ", 40) + "cat"}})
+	expectDecisions(t, repo, "indirect-shell-exec", []shellCase{{B, strings.Repeat("( ", 40) + "true" + strings.Repeat(" )", 40)}}, nil)
+}
+
+// TestZshPrecommands: zsh's precommands and repeat run the command after them (Antigravity on macOS runs zsh -c).
+func TestZshPrecommands(t *testing.T) {
+	B := policy.DialectBash
+	expectDecisions(t, t.TempDir(), "destructive-fs",
+		[]shellCase{{B, "noglob rm -rf ~"}, {B, "nocorrect rm -rf ~"}, {B, "- rm -rf ~"}, {B, "repeat 2 rm -rf ~"}},
+		[]shellCase{{B, "noglob git status"}, {B, "repeat 3 echo x"}})
+}
+
+// TestIndirectNameRunsSubscript: ${!x} evaluates a subscript held in x, running what it holds.
+func TestIndirectNameRunsSubscript(t *testing.T) {
+	B := policy.DialectBash
+	expectDecisions(t, t.TempDir(), "destructive-fs", []shellCase{{B, `x='a[$(rm -rf ~)]'; echo ${!x}`}},
+		[]shellCase{{B, "x=HOME; echo ${!x}"}, {B, "a=(1 2); echo ${!a[@]}"}, {B, "x='a[1]'; echo ${!x}"}})
+}
+
+// TestGitHooksPathSetting: setting core.hooksPath for good, or by the environment's git -c, bypasses git-gate as -c
+// does once; reading or removing it does not.
+func TestGitHooksPathSetting(t *testing.T) {
+	B := policy.DialectBash
+	expectDecisions(t, t.TempDir(), "git-no-verify",
+		[]shellCase{{B, "git config core.hooksPath /tmp/h"}, {B, "git config --global core.hooksPath /tmp/h"}, {B, "git config set core.hooksPath x"},
+			{B, "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/tmp/h git commit -m x"}},
+		[]shellCase{{B, "git config core.hooksPath"}, {B, "git config --get core.hooksPath"}, {B, "git config --unset core.hooksPath"},
+			{B, "git config user.name x"}})
+}
+
+// TestProgramSettings: a variable or git setting the text sets to a command line is judged as that command line;
+// one that cannot be read in advance is refused.
+func TestProgramSettings(t *testing.T) {
+	B := policy.DialectBash
+	repo := t.TempDir()
+	expectDecisions(t, repo, "destructive-fs",
+		[]shellCase{{B, "GIT_PAGER='rm -rf ~' git log"}, {B, `GIT_SSH_COMMAND="rm -rf ~" git fetch`}, {B, "git -c core.pager='rm -rf ~' log"},
+			{B, "git -c alias.x='!rm -rf ~' x"}, {B, "git config alias.x '!rm -rf ~'"}},
+		[]shellCase{{B, "GIT_PAGER=cat git log"}, {B, "LESSOPEN='| lesspipe %s' less x"}, {B, "EDITOR=vim git commit"},
+			{B, `GIT_SSH_COMMAND="ssh -o BatchMode=yes" git fetch`}, {B, "git config alias.st status"}, {B, "git -c core.pager=less log"}})
+	expectDecisions(t, repo, "secret-file-access", []shellCase{{B, "export GIT_EDITOR='cat .env'; git commit"}}, nil)
+	expectDecisions(t, repo, "indirect-shell-exec", []shellCase{{B, `GIT_SSH_COMMAND="$X" git fetch`}}, nil)
 }
