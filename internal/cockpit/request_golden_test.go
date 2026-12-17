@@ -151,6 +151,20 @@ func TestClientRequestGoldens(t *testing.T) {
 		{"ListRooms/listed-ignores-seat", func(c *cockpit.Client) { _, _ = c.ListRooms(ctx, "mac-codex", true) }},
 		{"ListClosedRooms", func(c *cockpit.Client) { _, _ = c.ListClosedRooms(ctx) }},
 		{"GetRoom", func(c *cockpit.Client) { _, _ = c.GetRoom(ctx, "room 1/../x") }},
+		{"GetRoomMessages/default", func(c *cockpit.Client) { _, _ = c.GetRoomMessages(ctx, "room 1/../x", cockpit.RoomMessagesQuery{}) }},
+		{"GetRoomMessages/since-and-limit", func(c *cockpit.Client) {
+			_, _ = c.GetRoomMessages(ctx, "r1", cockpit.RoomMessagesQuery{SinceSeq: &five, Limit: 200})
+		}},
+		{"GetRoomMessages/before-zero", func(c *cockpit.Client) {
+			_, _ = c.GetRoomMessages(ctx, "r1", cockpit.RoomMessagesQuery{BeforeSeq: &zero})
+		}},
+		{"GetRoomMessages/negative-since-negative-limit", func(c *cockpit.Client) {
+			_, _ = c.GetRoomMessages(ctx, "r1", cockpit.RoomMessagesQuery{SinceSeq: &neg, Limit: -1})
+		}},
+		{"GetRoomMessages/both-cursors", func(c *cockpit.Client) {
+			_, _ = c.GetRoomMessages(ctx, "r1", cockpit.RoomMessagesQuery{SinceSeq: &five, BeforeSeq: &five})
+		}},
+		{"GetRoomMessages/empty-id", func(c *cockpit.Client) { _, _ = c.GetRoomMessages(ctx, "  ", cockpit.RoomMessagesQuery{}) }},
 		{"ReadRoom/zero", func(c *cockpit.Client) { _, _ = c.ReadRoom(ctx, cockpitapi.ReadRoomRequest{}) }},
 		{"ReadRoom/since-zero", func(c *cockpit.Client) {
 			_, _ = c.ReadRoom(ctx, cockpitapi.ReadRoomRequest{RoomTarget: seatOnly, SinceSeq: &zero})

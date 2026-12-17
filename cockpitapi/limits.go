@@ -16,7 +16,8 @@ package cockpitapi
 // NodePushMaxBodyBytes, which bound a whole request body as sent.
 //
 // The kit does not enforce these limits in this contract version; a later
-// version of the client does.
+// version of the client does. The room limits are stated, tested by the
+// conformance suite and not yet enforced by the client either.
 
 // MaxRequestBytes is the largest body, in bytes of encoded JSON as sent, of any
 // one request a client makes: 1 MiB, the request cap of a server today. The
@@ -78,6 +79,60 @@ const (
 	MemoryMaxTags = 32
 	// MemoryMaxTagBytes is the size of one tag.
 	MemoryMaxTagBytes = 128
+)
+
+// Room limits (contract 1.5). The *Bytes limits count decoded UTF-8 bytes, as
+// above: a server answers 413 for more, in the ErrorBody shape, and never
+// truncates and never stores any part of the request, nor starts a turn for it.
+// A value exactly at a limit is accepted. The counts and seconds are as named.
+const (
+	// RoomMaxTextBytes is the size of a room message: PostRoomRequest.Text and
+	// RoomOwnerRequest.Text.
+	RoomMaxTextBytes = 16 << 10
+	// RoomMaxDoingBytes is the size of PostRoomRequest.Doing.
+	RoomMaxDoingBytes = 256
+	// RoomMaxBriefBytes is the size of BriefRoomRequest.Text.
+	RoomMaxBriefBytes = 4 << 10
+	// RoomMaxPinBytes is the size of PinRoomRequest.Text.
+	RoomMaxPinBytes = 512
+	// RoomMaxNameBytes is the size of a room name: RoomOwnerRequest.Name and
+	// RequestRoomPayload.Name.
+	RoomMaxNameBytes = 80
+	// RoomMaxPurposeBytes is the size of a room purpose: RoomOwnerRequest.Purpose
+	// and RequestRoomPayload.Purpose.
+	RoomMaxPurposeBytes = 512
+	// RoomMaxNoteBytes is the size of RequestRoomPayload.Note and
+	// RoomOwnerRequest.Reason.
+	RoomMaxNoteBytes = 512
+	// RoomMaxMembers is the number of members of one room, and so of
+	// RoomOwnerRequest.Members at create.
+	RoomMaxMembers = 50
+	// RoomMaxProposedMembers is the number of RequestRoomPayload.Members a seat
+	// may propose in a create request.
+	RoomMaxProposedMembers = 5
+	// RoomMessagesMaxLimit is the largest QueryLimit of the messages route.
+	RoomMessagesMaxLimit = 200
+	// RoomMessagesDefaultLimit is the number of messages the messages route
+	// returns when QueryLimit is absent.
+	RoomMessagesDefaultLimit = 50
+	// RoomWaitMaxSeconds is the longest a POST RouteRoomsWait is held, whatever
+	// WaitRoomRequest.TimeoutSeconds asks. It is below the kit client's request
+	// timeout, so a held wait is answered before the client gives up.
+	RoomWaitMaxSeconds = 15
+	// RoomReadMaxUnread is the number of unread messages a seat's own read
+	// returns (the newest; ReadRoomResponse.Skipped counts the rest).
+	RoomReadMaxUnread = 30
+	// RoomRecentTurns is the number of ended turns, newest first, besides every
+	// turn that is not ended, that RoomDetailResponse.Turns carries.
+	RoomRecentTurns = 20
+	// RoomMaxMentions is the number of seats one message may start turns for;
+	// mentions past it start none.
+	RoomMaxMentions = 8
+	// RoomMaxTurnBudget is the largest turn budget of a room (0 is allowed:
+	// seats start no turns), and RoomDefaultTurnBudget the budget of a room
+	// created without one.
+	RoomMaxTurnBudget     = 10
+	RoomDefaultTurnBudget = 6
 )
 
 // NodePushMaxBodyBytes is the largest request body, in bytes on the wire, of

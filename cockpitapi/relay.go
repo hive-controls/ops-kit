@@ -31,6 +31,12 @@ type RelayClaimResponse struct {
 }
 
 // RelayDonePayload reports a finished relay turn via POST RouteRoomsRelayDone.
+// A server answers 2xx when it recorded the result and also when the turn had
+// already ended (a repeat, or a turn that ended otherwise, changes nothing, so
+// the client stops retrying); 403 for a turn of another machine; 404 for a turn
+// it does not know. OK true ends a running turn as replied when its seat posted
+// in the room since the turn started, and as silent when it did not; OK false
+// ends it as failed with Reason (at most 160 bytes kept).
 // TurnID is always serialized as a JSON integer and is decoded only from a
 // JSON integer. MachineID and OK are always sent, so a failed turn carries
 // "ok":false and cannot be told apart from an unset field.
@@ -50,6 +56,31 @@ type RelayDonePayload struct {
 // RelayClaimRequest is the body of POST RouteRoomsRelayClaim: a machine
 // heartbeat that also claims pending turns. Every field is always sent; the
 // lists are sent as [] rather than null when empty.
+//
+// What a server does with a claim (contract 1.5):
+//   - MachineID must be the one the machine token is bound to (403 otherwise);
+//     the claim is also the machine's heartbeat, which a seat's derived state
+//     reads (SeatDetailDaemonSilent).
+//   - It hands out only turns of WakeKindT3 seats bound to that machine, each
+//     turn at most once (a claim whose answer was lost does not hand it out
+//     again), re-checking first that the seat is still a member, not muted, and
+//     that the room is open, and cancelling the turn when it is not; a turn with
+//     nothing unread from others is skipped, not handed out. A claim hands out
+//     no turn for a seat that already has one running. An empty claim answers
+//     {"turns":[]}.
+//   - RelayStartedAt is an opaque epoch: a value the daemon chose when it
+//     started. The server compares it by equality only. A claim whose value
+//     differs from the machine's previous one means the daemon restarted, and the
+//     machine's running turns fail with a reason saying so. It never compares
+//     it with its own clock, with one exception: a value that parses as an RFC
+//     3339 time more than five minutes in the future is 422, which the client
+//     logs as clock skew. The kit's daemon sends the time of its start in RFC
+//     3339 at one-second resolution today, so two restarts within one second
+//     send the same value and look like one; a server parses fractional seconds
+//     and compares the whole string, so a later kit may send them.
+//   - A turn that has run for more than 20 minutes with no result is expired: a
+//     GET reports it as failed, and the next write that touches the room stores
+//     that (no timer is needed, and no GET writes).
 type RelayClaimRequest struct {
 	Label          string   `json:"label"`
 	MachineID      string   `json:"machine_id"`

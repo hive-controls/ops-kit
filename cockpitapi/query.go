@@ -10,7 +10,8 @@ const (
 	QueryIncludeRead = "include_read"
 	// QueryToAgent filters bus messages by recipient agent.
 	QueryToAgent = "to_agent"
-	// QueryLimit bounds the number of results on RouteBusMessages and RouteMemorySearch.
+	// QueryLimit bounds the number of results on RouteBusMessages,
+	// RouteMemorySearch and the room messages route (RoomMessagesResponse).
 	QueryLimit = "limit"
 	// QuerySeat filters RouteRooms and RouteRoomsRequests by seat handle.
 	QuerySeat = "seat"
@@ -31,6 +32,11 @@ const (
 	// `opskit bus inbox --cursor` (internal/cockpit Client.ListBusMessagesPage);
 	// BusListParams has no field for it.
 	QueryCursor = "cursor"
+
+	// QuerySinceSeq and QueryBeforeSeq select a page of the room messages route:
+	// the messages with a seq above, or below, the value (RoomMessagesResponse).
+	QuerySinceSeq  = "since_seq"
+	QueryBeforeSeq = "before_seq"
 
 	// QueryTrue is the value sent for boolean parameters such as QueryIncludeRead.
 	QueryTrue = "true"

@@ -1,0 +1,362 @@
+package cockpit_test
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/hive-controls/ops-kit/cockpitapi"
+)
+
+// These are the negative controls of the rooms families: every case is run
+// against the in-memory server of conformance_roomsfake_selftest_test.go with no
+// rule broken (it must pass) and with each of the rules it asserts broken, one at
+// a time (it must fail). A case that cannot fail proves nothing about a server.
+
+// stopCase unwinds a case body after Fatal or Skip, as testing.T does.
+type stopCase struct{}
+
+// recT is a testT that records instead of failing the test that runs it.
+type recT struct {
+	name     string
+	mu       sync.Mutex
+	errs     []string
+	skipped  bool
+	cleanups []func()
+}
+
+func (r *recT) Helper()      {}
+func (r *recT) Name() string { return r.name }
+func (r *recT) Cleanup(f func()) {
+	r.mu.Lock()
+	r.cleanups = append(r.cleanups, f)
+	r.mu.Unlock()
+}
+func (r *recT) Error(a ...any)            { r.fail(fmt.Sprint(a...)) }
+func (r *recT) Errorf(f string, a ...any) { r.fail(fmt.Sprintf(f, a...)) }
+func (r *recT) Log(...any)                {}
+func (r *recT) Logf(string, ...any)       {}
+func (r *recT) Fatal(a ...any)            { r.fail(fmt.Sprint(a...)); panic(stopCase{}) }
+func (r *recT) Fatalf(f string, a ...any) { r.fail(fmt.Sprintf(f, a...)); panic(stopCase{}) }
+func (r *recT) Skip(...any)               { r.skipped = true; panic(stopCase{}) }
+func (r *recT) fail(msg string) {
+	r.mu.Lock()
+	r.errs = append(r.errs, msg)
+	r.mu.Unlock()
+}
+func (r *recT) failed() bool { return len(r.errs) > 0 }
+
+// runRecorded runs one case body to the end or to its first Fatal or Skip.
+func runRecorded(s *suite, c roomCase) *recT {
+	rt := &recT{name: c.name}
+	func() {
+		defer func() {
+			if x := recover(); x != nil {
+				if _, ok := x.(stopCase); !ok {
+					panic(x)
+				}
+			}
+			for i := len(rt.cleanups) - 1; i >= 0; i-- {
+				rt.cleanups[i]()
+			}
+		}()
+		c.run(s, rt)
+	}()
+	return rt
+}
+
+// fakeSuite is a suite wired to a fake server, as loadSuite wires one to a real
+// server, with the capabilities the fake serves.
+func fakeSuite(t *testing.T, f *roomsFake, caps ...string) *suite {
+	t.Helper()
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+	f.origin = srv.URL
+	s := &suite{
+		url: srv.URL, read: fkRead, machine: fkMachine, machineID: fkMachineID, admin: fkAdmin, login: fkLogin,
+		origin: srv.URL, run: "selftest", rec: &recorder{}, caps: map[string]bool{},
+		waitCap: f.waitCap, waitSlack: 300 * time.Millisecond,
+	}
+	for _, c := range caps {
+		s.caps[c] = true
+	}
+	s.raw = &http.Client{Transport: s.rec.transport("raw"), Timeout: 30 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return s
+}
+
+func allRoomCases(s *suite) []roomCase { return append(s.roomCases(), s.roomsOwnerCases()...) }
+
+func TestConformanceRoomsCasesPassAgainstACorrectServer(t *testing.T) {
+	f := newRoomsFake()
+	s := fakeSuite(t, f, cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner)
+	for _, c := range allRoomCases(s) {
+		rt := runRecorded(s, c)
+		if rt.failed() || rt.skipped {
+			t.Errorf("%s: failed=%v skipped=%v against a server that keeps every rule: %s", c.name, rt.failed(), rt.skipped, strings.Join(rt.errs, " | "))
+		}
+	}
+}
+
+// brokenRules maps every rule a fake can break to the case that must then fail.
+var brokenRules = []struct{ rule, caseName string }{
+	{"take-no-resume", "seat-take-resumes-per-session"},
+	{"take-steals-live-handle", "seat-take-resumes-per-session"},
+	{"take-unbound-machine", "seat-take-resumes-per-session"},
+	{"seat-unbound", "seat-routes-refuse-the-wrong-tier-and-machine"},
+	{"post-dup-stores", "post-is-idempotent"},
+	{"post-dup-other-content-ok", "post-is-idempotent"},
+	{"peek-moves-cursor", "only-a-seats-own-read-moves-its-cursor"},
+	{"read-never-moves-cursor", "only-a-seats-own-read-moves-its-cursor"},
+	{"get-moves-cursor", "only-a-seats-own-read-moves-its-cursor"},
+	{"read-no-cap", "a-seat-read-returns-the-newest-unread-and-counts-the-rest"},
+	{"paging-descending", "messages-pages"},
+	{"has-more-before-missing", "messages-pages"},
+	{"since-has-more-before", "messages-pages"},
+	{"limit-uncapped", "messages-pages"},
+	{"both-cursors-ok", "messages-pages"},
+	{"detail-no-budget", "detail-carries-seat-state-and-budget"},
+	{"seat-working-for-queued", "relay-claim-and-done"},
+	{"ask-answered-by-any-owner-message", "an-ask-to-the-owner-is-answered-by-a-mention-or-dismissed"},
+	{"dismiss-noop", "an-ask-to-the-owner-is-answered-by-a-mention-or-dismissed"},
+	{"send-no-id-ok", "owner-arranges-rooms-and-sends"},
+	{"claim-twice", "relay-claim-and-done"},
+	{"claim-poll-seats", "relay-claim-and-done"},
+	{"done-stale-409", "relay-claim-and-done"},
+	{"done-unknown-ok", "relay-claim-and-done"},
+	{"done-no-machine-check", "relay-claim-and-done"},
+	{"epoch-ignored", "relay-claim-epoch-and-skew"},
+	{"skew-422-missing", "relay-claim-epoch-and-skew"},
+	{"epoch-vs-clock", "relay-claim-epoch-and-skew"},
+	{"wait-no-hold", "wait-is-held-and-capped"},
+	{"wait-no-cap", "wait-is-held-and-capped"},
+	{"wait-stale-after-read", "wait-is-held-and-capped"},
+	{"no-size-limits", "size-limits"},
+	{"truncates", "size-limits"},
+	{"bytes-as-chars", "size-limits"},
+	{"owner-accepts-machine", "owner-actions-are-admin-or-human-only"},
+	{"create-dup-ok", "owner-arranges-rooms-and-sends"},
+	{"unknown-action-ok", "owner-arranges-rooms-and-sends"},
+	{"owner-send-dup-stores", "owner-arranges-rooms-and-sends"},
+	{"pause-noop-409", "owner-pause-and-close"},
+	{"post-closed-ok", "owner-pause-and-close"},
+	{"human-no-origin-check", "owner-actions-with-a-human-session"},
+}
+
+func TestConformanceRoomsCasesFailWhenTheirRuleIsBroken(t *testing.T) {
+	for _, b := range brokenRules {
+		t.Run(b.rule, func(t *testing.T) {
+			f := newRoomsFake(b.rule)
+			s := fakeSuite(t, f, cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner)
+			var target *roomCase
+			for _, c := range allRoomCases(s) {
+				if c.name == b.caseName {
+					target = &c
+				}
+			}
+			if target == nil {
+				t.Fatalf("no case named %q", b.caseName)
+			}
+			rt := runRecorded(s, *target)
+			if !rt.failed() {
+				t.Fatalf("%s passed against a server that breaks %q: the case cannot fail on that rule", b.caseName, b.rule)
+			}
+			t.Logf("fails as it should: %s", clipStr(strings.Join(rt.errs, " | ")))
+		})
+	}
+}
+
+// The tier probes of the rooms routes are what refuses the read tier and no
+// credential on the seat routes: they pass against a server that does and fail
+// against one that does not.
+func TestConformanceRoomTierProbesFailWhenATierIsNotChecked(t *testing.T) {
+	run := func(rule string) (failed bool) {
+		f := newRoomsFake(rule)
+		s := fakeSuite(t, f, cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner)
+		for _, p := range roomTierProbes() {
+			rt := &recT{name: p.route}
+			s.checkTierProbe(rt, p)
+			failed = failed || rt.failed()
+		}
+		return failed
+	}
+	if run("") {
+		t.Fatal("the tier probes failed against a server that checks every tier")
+	}
+	for _, rule := range []string{"seat-routes-accept-read", "seat-routes-accept-anonymous"} {
+		if !run(rule) {
+			t.Errorf("the tier probes passed against a server that breaks %q", rule)
+		}
+	}
+	if got := len(roomTierProbes()); got != 9 {
+		t.Errorf("%d rooms probes, want the nine routes a seat or the read tier calls", got)
+	}
+}
+
+// A server that advertises rooms and not rooms.owner passes the whole run (the
+// families, the route-coverage check and the skip summary): the cases that need a
+// room are skipped, as "needs rooms.owner", and no other case is.
+func TestConformanceARoomsOnlyServerRunsGreenAndNamesWhatItSkipped(t *testing.T) {
+	s := fakeSuite(t, newRoomsFake(), cockpitapi.CapabilityRooms)
+	s.runFamilies(t, familiesNamed("tiers", "rooms", "rooms-owner"))
+	skipped := map[string]string{}
+	for _, k := range s.skips {
+		skipped[k.name[strings.LastIndex(k.name, "/")+1:]] = k.reason
+	}
+	for _, c := range s.roomCases() {
+		reason, wasSkipped := skipped[c.name]
+		if needsRoom := len(c.caps) > 1; wasSkipped != needsRoom || wasSkipped && reason != needs(cockpitapi.CapabilityRoomsOwner) {
+			t.Errorf("%s: skipped=%v (%q) on a server with rooms alone, want skipped=%v as %q", c.name, wasSkipped, reason, needsRoom, needs(cockpitapi.CapabilityRoomsOwner))
+		}
+	}
+	if reason := skipped["rooms-owner"]; reason != needs(cockpitapi.CapabilityRoomsOwner) {
+		t.Errorf("the rooms-owner family: skipped for %q, want %q", reason, needs(cockpitapi.CapabilityRoomsOwner))
+	}
+	line, rejected := skipSummary(s.skips)
+	if len(rejected) != 0 || !strings.Contains(line, "needs rooms.owner") {
+		t.Errorf("skip summary %q, rejected %v", line, rejected)
+	}
+}
+
+func TestConformanceAFullRoomsServerRunsGreenAndCleansUp(t *testing.T) {
+	f := newRoomsFake()
+	s := fakeSuite(t, f, cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner)
+	s.runFamilies(t, familiesNamed("tiers", "rooms", "rooms-owner"))
+	s.cleanupRooms()
+	assertNothingLeft(t, f)
+}
+
+// The cleanup does not depend on the cases having finished: a case that stopped
+// with a turn still running leaves nothing behind either.
+func TestConformanceCleanupEndsRunningTurnsAfterAFailedCase(t *testing.T) {
+	f := newRoomsFake()
+	s := fakeSuite(t, f, cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner)
+	rt := &recT{name: "stopped-case"}
+	func() {
+		defer func() { _ = recover() }()
+		seat := s.newSeat(rt, cockpitapi.WakeKindT3)
+		room := s.newRoom(rt, seat)
+		s.say(rt, room, "@"+seat+" go")
+		if turns, err := s.claim(rt, "2026-01-02T03:04:05Z"); err != nil || len(turns) == 0 {
+			t.Fatalf("claim: %v %v", turns, err)
+		}
+		rt.Fatal("the case stops here, with the turn running")
+	}()
+	if !rt.failed() {
+		t.Fatal("the case did not stop")
+	}
+	s.cleanupRooms()
+	assertNothingLeft(t, f)
+}
+
+func assertNothingLeft(t *testing.T, f *roomsFake) {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.seats) != 0 {
+		t.Errorf("%d seat(s) left on the server", len(f.seats))
+	}
+	for id, r := range f.rooms {
+		if r.status != cockpitapi.RoomStatusClosed {
+			t.Errorf("room %s is %q, want closed", id, r.status)
+		}
+	}
+	if len(f.rooms) == 0 {
+		t.Error("the run made no room, so the cleanup was not exercised")
+	}
+}
+
+func familiesNamed(names ...string) []family {
+	var out []family
+	for _, f := range suiteFamilies() {
+		for _, n := range names {
+			if f.name == n {
+				out = append(out, f)
+			}
+		}
+	}
+	return out
+}
+
+// Every case has at least one negative control, so none is a case that cannot fail.
+func TestConformanceEveryRoomsCaseHasANegativeControl(t *testing.T) {
+	controlled := map[string]bool{}
+	for _, b := range brokenRules {
+		controlled[b.caseName] = true
+	}
+	for _, c := range allRoomCases(&suite{}) {
+		if !controlled[c.name] {
+			t.Errorf("case %q has no negative control in brokenRules", c.name)
+		}
+	}
+}
+
+// A server that does not advertise rooms is not asked: every case is skipped, as
+// "needs rooms", through the allowlist. One that advertises rooms alone runs the
+// cases that need no room and skips the rest as "needs rooms.owner".
+func TestConformanceRoomsFamiliesSkipWhatTheServerDoesNotAdvertise(t *testing.T) {
+	cases := func(s *suite, name string) {
+		t.Helper()
+		t.Run(name, func(t *testing.T) {
+			s.runRoomCases(t, allRoomCases(s))
+		})
+	}
+	none := fakeSuite(t, newRoomsFake())
+	cases(none, "none")
+	if len(none.skips) != len(allRoomCases(none)) {
+		t.Fatalf("%d of %d cases skipped on a server with no rooms", len(none.skips), len(allRoomCases(none)))
+	}
+	for _, k := range none.skips {
+		if !skipPermitted(k.reason) || !strings.HasPrefix(k.reason, "needs ") {
+			t.Errorf("%s skipped for %q, which is not a permitted capability skip", k.name, k.reason)
+		}
+	}
+	roomsOnly := fakeSuite(t, newRoomsFake(), cockpitapi.CapabilityRooms)
+	cases(roomsOnly, "rooms-only")
+	skipped := map[string]string{}
+	for _, k := range roomsOnly.skips {
+		skipped[k.name] = k.reason
+	}
+	for _, c := range allRoomCases(roomsOnly) {
+		reason, wasSkipped := skipped["TestConformanceRoomsFamiliesSkipWhatTheServerDoesNotAdvertise/rooms-only/"+c.name]
+		needsRoom := len(c.caps) > 1 || c.caps[0] == cockpitapi.CapabilityRoomsOwner
+		if wasSkipped != needsRoom || wasSkipped && reason != needs(cockpitapi.CapabilityRoomsOwner) {
+			t.Errorf("%s: skipped=%v (%q) on a server with rooms alone, want skipped=%v as %q", c.name, wasSkipped, reason, needsRoom, needs(cockpitapi.CapabilityRoomsOwner))
+		}
+	}
+}
+
+// The real-server run knows rooms and rooms.owner now: a server that advertises
+// either is tested, and requiring either is allowed.
+func TestConformanceRoomsCapabilitiesAreTested(t *testing.T) {
+	adv := append(append([]string(nil), step3Capabilities...), cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner)
+	if p := evalCapabilities(adv, adv); len(p) != 0 {
+		t.Errorf("a server with rooms and rooms.owner has problems: %v", p)
+	}
+	if got, err := parseRequire("bus,rooms,rooms.owner", true); err != nil || len(got) != 3 {
+		t.Errorf("parseRequire = %v, %v", got, err)
+	}
+}
+
+func TestConformanceNormalizesRoomRoutes(t *testing.T) {
+	for in, want := range map[string]string{
+		"/v1/rooms":                         "/v1/rooms",
+		"/v1/rooms/some-room":               "/v1/rooms/{id}",
+		"/v1/rooms/some-room/messages":      "/v1/rooms/{id}/messages",
+		"/v1/rooms/listed":                  "/v1/rooms/listed",
+		"/v1/rooms/seats/take":              "/v1/rooms/seats/take",
+		"/v1/rooms/relay/claim":             "/v1/rooms/relay/claim",
+		"/v1/rooms/owner/send":              "/v1/rooms/owner/{action}",
+		"/v1/rooms/post":                    "/v1/rooms/post",
+		"/v1/bus/messages":                  "/v1/bus/messages",
+		"/v1/rooms/some-room/messages/more": "/v1/rooms/some-room/messages/more",
+	} {
+		if got := normalizeRoute(in); got != want {
+			t.Errorf("normalizeRoute(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

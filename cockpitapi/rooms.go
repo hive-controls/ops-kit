@@ -24,6 +24,19 @@ type WatcherInfo struct {
 }
 
 // TakeSeatRequest registers or refreshes a seat via POST RouteRoomsSeatsTake.
+//
+// A seat belongs to one session, not to a repository. The session key is
+// WakeAddress (the T3 thread id) when WakeKind is WakeKindT3 and SessionID when
+// it is WakeKindPoll; the server keeps at most one seat per MachineID and
+// session key. The same key takes the same seat back (the reply's Created is
+// false). Another key gets a new seat whose handle is free: when the caller
+// names none and the server's default for the repo is held by another session,
+// the reply's Renamed carries that default. A handle the caller names is given
+// when it is free, or when its holder is on the same machine and silent (no
+// contact for 24 hours and no queued or running turn); a handle whose holder is
+// live is 409. Lane and Alias are plain attributes of the seat; Repo and
+// Runtime are kept for display. A MachineID that is not the one the machine
+// token is bound to is 403, as on every machine-tier write.
 type TakeSeatRequest struct {
 	Repo        string `json:"repo"`
 	MachineID   string `json:"machine_id"`
@@ -36,26 +49,56 @@ type TakeSeatRequest struct {
 	Lane        string `json:"lane,omitempty"`
 }
 
-// SeatInfo describes a registered room seat.
+// SeatInfo describes a registered room seat. State, StateDetail, Doing,
+// DoingAt, BusyUntil and WakeKind (contract 1.5) are filled only in the members
+// of RoomDetailResponse; everywhere else they are absent. They are
+// derived, never stored as such: a server computes them when it answers.
+//
+// State is one of the SeatState* values, the first that holds: muted, working
+// (the seat has a RUNNING turn in this room), waking (the seat has a QUEUED turn
+// in this room that waits for its daemon or session to pick it up),
+// unreachable (the seat's latest turn failed and was not dismissed), empty (the
+// seat has no session to wake) or idle. A queued turn is therefore never
+// "working"; it is "waking" until it starts. (The room's own state is different:
+// RoomStateWorking holds while any turn is queued or running.)
+// StateDetail refines waking: SeatDetailDaemonSilent when the seat's machine
+// has not claimed in the last 45 seconds, SeatDetailNotChecking for a poll seat
+// that has not read or waited in that time. Doing is the seat's latest "doing"
+// in this room, DoingAt when it said so (RFC 3339 UTC). BusyUntil is set while
+// the seat is marked busy.
 type SeatInfo struct {
-	Handle    string `json:"handle"`
-	Alias     string `json:"alias,omitempty"`
-	Model     string `json:"model,omitempty"`
-	Repo      string `json:"repo,omitempty"`
-	MachineID string `json:"machine_id,omitempty"`
-	Runtime   string `json:"runtime,omitempty"`
-	Lane      string `json:"lane,omitempty"`
+	Handle      string `json:"handle"`
+	Alias       string `json:"alias,omitempty"`
+	Model       string `json:"model,omitempty"`
+	Repo        string `json:"repo,omitempty"`
+	MachineID   string `json:"machine_id,omitempty"`
+	Runtime     string `json:"runtime,omitempty"`
+	Lane        string `json:"lane,omitempty"`
+	State       string `json:"state,omitempty"`
+	StateDetail string `json:"state_detail,omitempty"`
+	Doing       string `json:"doing,omitempty"`
+	DoingAt     string `json:"doing_at,omitempty"`
+	BusyUntil   string `json:"busy_until,omitempty"`
+	WakeKind    string `json:"wake_kind,omitempty"`
 }
 
 // TakeSeatResponse is the reply to POST RouteRoomsSeatsTake. Created is a
-// pointer so that absent (the server did not say) differs from false.
+// pointer so that absent (the server did not say) differs from false: true for
+// a new seat, false for the seat the session already held. Renamed is the
+// default handle the server could not give (see TakeSeatRequest); the kit shows
+// it as "renamed_from".
 type TakeSeatResponse struct {
 	Seat    SeatInfo `json:"seat"`
 	Created *bool    `json:"created,omitempty"`
 	Renamed string   `json:"renamed,omitempty"`
 }
 
-// RoomSummary describes one room in GET RouteRooms or RouteRoomsListed.
+// RoomSummary describes one room in GET RouteRooms or RouteRoomsListed. State
+// is the room's derived state, one of the RoomState* values (closed, paused,
+// waiting, working or quiet, in that precedence); Status is the stored
+// lifecycle, one of RoomStatusOpen, RoomStatusPaused and RoomStatusClosed. A
+// contract 1.5 server always sends both. A client reads State, and falls back
+// to Status only for a server older than 1.5, which may have sent one of them.
 type RoomSummary struct {
 	ID            string     `json:"id"`
 	Name          string     `json:"name"`
@@ -75,6 +118,14 @@ type RoomListResponse struct {
 // ReadRoomRequest queries unread or peeked messages in one room. SinceSeq is a
 // pointer so that absent differs from 0: a non-nil pointer is always sent,
 // including zero and negative values.
+//
+// A read with neither SinceSeq nor Headers is the seat's own read: it returns
+// the room's brief and the seat's unread messages (at most RoomReadMaxUnread of
+// the newest, with the number left out in the reply's Skipped), and moves that
+// seat's read cursor in that room to the last message returned. It is the only
+// request in this contract that moves a read cursor. A read with SinceSeq or
+// Headers is a peek: it moves nothing. A server also never moves a cursor for a
+// GET, nor for a read of a seat the caller's token is not bound to (403).
 type ReadRoomRequest struct {
 	RoomTarget
 	SinceSeq *int `json:"since_seq,omitempty"`
@@ -90,39 +141,90 @@ type RoomPinLine struct {
 	At     string `json:"at,omitempty"`
 }
 
-// RoomMessageRecord is one structured room message.
+// RoomMessageRecord is one structured room message. Messages are immutable:
+// a server never rewrites one (a turn's progress is a RoomTurn, joined by
+// TurnID). Seq starts at 1 in each room, rises by one for each message and is
+// never reused.
+//
+// Kind (contract 1.5) is who wrote it: MessageKindOwner (a person using the
+// Cockpit), MessageKindSeat or MessageKindSystem (a turn line). Author is the
+// seat handle or, for the owner, OwnerMention. Model is the writer's model when
+// known. Mentions are the handles the message addressed, OwnerMention among
+// them for a seat's ask to the owner. Ask is the state of such an ask, one of
+// the Ask* values (see there), empty for a message that is not one. TurnID joins a message
+// to the turn that started or answered it. Up and Down count its reactions.
 type RoomMessageRecord struct {
-	Seq    int    `json:"seq"`
-	Author string `json:"author,omitempty"`
-	Doing  string `json:"doing,omitempty"`
-	Body   string `json:"body,omitempty"`
-	Text   string `json:"text,omitempty"`
-	At     string `json:"at,omitempty"`
+	Seq      int      `json:"seq"`
+	Author   string   `json:"author,omitempty"`
+	Doing    string   `json:"doing,omitempty"`
+	Body     string   `json:"body,omitempty"`
+	Text     string   `json:"text,omitempty"`
+	At       string   `json:"at,omitempty"`
+	Kind     string   `json:"kind,omitempty"`
+	Model    string   `json:"model,omitempty"`
+	Mentions []string `json:"mentions,omitempty"`
+	Ask      string   `json:"ask,omitempty"`
+	TurnID   int64    `json:"turn_id,omitempty"`
+	Up       int      `json:"up,omitempty"`
+	Down     int      `json:"down,omitempty"`
 }
 
-// RoomBrief is a room's stored briefing object.
+// RoomBrief is a room's stored briefing object. Author is the seat that wrote
+// it, Seq the room's last message at that time, and MessagesSince how many
+// messages came after it (contract 1.5). A closed room keeps its latest brief.
 type RoomBrief struct {
-	Summary   string `json:"summary,omitempty"`
-	UpdatedAt string `json:"updated_at,omitempty"`
+	Summary       string `json:"summary,omitempty"`
+	UpdatedAt     string `json:"updated_at,omitempty"`
+	Author        string `json:"author,omitempty"`
+	Seq           int    `json:"seq,omitempty"`
+	MessagesSince int    `json:"messages_since,omitempty"`
 }
 
 // RoomDetailResponse is the reply to GET RouteRooms + "/<id>".
+//
+// From contract 1.5 it also carries what a person watching the room needs:
+// the members with their derived state (see SeatInfo), TurnBudget (0 to
+// RoomMaxTurnBudget seat-started turns allowed since the owner last spoke) and
+// TurnsUsed, LastSeq (the seq of the newest message, 0 for none), Turns (every
+// turn that is not ended, and the RoomRecentTurns most recently ended) and
+// Prompts (what waits on the owner). The pointers are absent only on a server
+// that does not know the field; 0 is a value. This GET never moves a read
+// cursor or writes anything.
 type RoomDetailResponse struct {
-	Room    RoomSummary `json:"room"`
-	Brief   *RoomBrief  `json:"brief,omitempty"`
-	Members []SeatInfo  `json:"members,omitempty"`
+	Room       RoomSummary  `json:"room"`
+	Brief      *RoomBrief   `json:"brief,omitempty"`
+	Members    []SeatInfo   `json:"members,omitempty"`
+	TurnBudget *int         `json:"turn_budget,omitempty"`
+	TurnsUsed  *int         `json:"turns_used,omitempty"`
+	LastSeq    int          `json:"last_seq,omitempty"`
+	Turns      []RoomTurn   `json:"turns,omitempty"`
+	Prompts    []RoomPrompt `json:"prompts,omitempty"`
 }
 
-// ReadRoomResponse is the reply to POST RouteRoomsRead.
+// ReadRoomResponse is the reply to POST RouteRoomsRead. A contract 1.5 server
+// sends structured Messages and Brief and no Text; a client formats them. Text
+// is what an earlier server sent. Skipped is the number of unread messages left
+// out because there were more than RoomReadMaxUnread.
 type ReadRoomResponse struct {
 	Text     string              `json:"text,omitempty"`
 	Messages []RoomMessageRecord `json:"messages,omitempty"`
 	Pins     []RoomPinLine       `json:"pins,omitempty"`
 	Watcher  *WatcherInfo        `json:"watcher,omitempty"`
+	Brief    *RoomBrief          `json:"brief,omitempty"`
+	Skipped  int                 `json:"skipped,omitempty"`
 }
 
 // PostRoomRequest posts a room message; ID makes the post idempotent. ID, Text
 // and Doing are always sent, so an unset Doing is sent as "doing":"".
+//
+// Idempotency: a post whose ID the room already holds, with the same Text and
+// Doing from the same seat, stores nothing and answers 2xx with the original
+// seq and Duplicate true; it starts no turn and spends no budget. The same ID
+// with other content is 409. The client retries a post once with the same ID
+// when it did not get an answer, so a server must treat the retry as above.
+// Text is at most RoomMaxTextBytes and Doing RoomMaxDoingBytes (413 beyond, and
+// nothing stored); a seat that is muted, removed or not a member is 403, and a
+// closed room is 409.
 type PostRoomRequest struct {
 	RoomTarget
 	ID    string `json:"id"`
@@ -189,7 +291,12 @@ type RequestRoomResponse struct {
 	Watcher   *WatcherInfo       `json:"watcher,omitempty"`
 }
 
-// RoomRequestSummary describes one item in GET RouteRoomsRequests.
+// RoomRequestSummary describes one item in GET RouteRoomsRequests, and the
+// request an owner action decides (RoomOwnerResponse.Request). Status is one of
+// the RequestStatus* values and Kind one of RequestKindJoin and
+// RequestKindCreate. Seat is the handle that asked and Note its note (at most
+// RoomMaxNoteBytes), CreatedAt when it asked (RFC 3339 UTC). A pending request
+// older than 24 hours reads as expired.
 type RoomRequestSummary struct {
 	ID          string `json:"id"`
 	Status      string `json:"status"`
@@ -200,6 +307,9 @@ type RoomRequestSummary struct {
 	ApprovedVia string `json:"approved_via,omitempty"`
 	ResultRoom  string `json:"result_room,omitempty"`
 	Reason      string `json:"reason,omitempty"`
+	Seat        string `json:"seat,omitempty"`
+	Note        string `json:"note,omitempty"`
+	CreatedAt   string `json:"created_at,omitempty"`
 }
 
 // RoomRequestListResponse is the reply to GET RouteRoomsRequests.
@@ -207,7 +317,15 @@ type RoomRequestListResponse struct {
 	Requests []RoomRequestSummary `json:"requests"`
 }
 
-// WaitRoomResponse is the reply to POST RouteRoomsWait.
+// WaitRoomResponse is the reply to POST RouteRoomsWait: Waiting lists the ids
+// of the rooms in which the seat has a turn waiting for it to read. The server
+// answers at once when there is one, and otherwise holds the request until one
+// appears or the wait ends, which is the request's TimeoutSeconds capped at
+// RoomWaitMaxSeconds (a request that names none is held for that long at most),
+// and then answers with an empty Waiting. A wait is level-triggered: a turn that
+// was cancelled before the answer is not reported. The kit treats a non-empty
+// Waiting, or Watcher.PollState "woken", as a wake. A seat that is not bound to
+// the caller's machine is 403.
 type WaitRoomResponse struct {
 	Watcher *WatcherInfo `json:"watcher,omitempty"`
 	Waiting []string     `json:"waiting,omitempty"`

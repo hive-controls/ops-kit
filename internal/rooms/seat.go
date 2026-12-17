@@ -1,0 +1,312 @@
+package rooms
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/hive-controls/ops-kit/cockpitapi"
+	"github.com/hive-controls/ops-kit/internal/formats"
+)
+
+// The seat handlers below are the logic of the MCP tools room_read, room_post and
+// room_manage. Each returns the text the tool answers with, or an error whose
+// text is the tool's error message, prefixed with the tool and action as the tool
+// has always printed it.
+
+// ReadInput is a seat's read of one room. A non-nil SinceSeq or Headers makes it
+// a read-only peek that moves no cursor.
+type ReadInput struct {
+	Room     string `json:"room"`
+	Seat     string `json:"seat"`
+	SinceSeq *int   `json:"since_seq"`
+	Headers  bool   `json:"headers"`
+}
+
+// Read is room_read: POST /v1/rooms/read as this session's seat.
+func (s *Session) Read(ctx context.Context, in ReadInput) (string, error) {
+	if err := formats.SafeID(in.Room); err != nil {
+		return "", fmt.Errorf("room_read: %w", err)
+	}
+	target, err := s.target(ctx, in.Room, in.Seat)
+	if err != nil {
+		return "", fmt.Errorf("room_read: %w", err)
+	}
+	resp, err := s.Client.ReadRoom(ctx, cockpitapi.ReadRoomRequest{
+		RoomTarget: target,
+		SinceSeq:   in.SinceSeq,
+		Headers:    in.Headers,
+	})
+	if err != nil {
+		return "", fmt.Errorf("room_read: %w", err)
+	}
+	var sb strings.Builder
+	if resp.Text != "" {
+		sb.WriteString(SanitizePeerText(resp.Text))
+	} else if len(resp.Messages) > 0 {
+		for _, m := range resp.Messages {
+			sb.WriteString(FormatMessage(m))
+		}
+	} else {
+		sb.WriteString("No new messages in room.")
+	}
+	sb.WriteByte('\n')
+	if in.SinceSeq != nil || in.Headers {
+		fmt.Fprintf(&sb, "NEXT: that was a read-only peek; call room_read(room=%q) to claim/advance cursor if woken.", in.Room)
+	} else {
+		fmt.Fprintf(&sb, "NEXT: room_post(room=%q, text=<reply>, doing=<summary>) or room_manage(action=\"pass\", room=%q)", in.Room, in.Room)
+	}
+	return sb.String(), nil
+}
+
+// PostInput is a seat's message to one room.
+type PostInput struct {
+	Room  string `json:"room"`
+	Text  string `json:"text"`
+	Doing string `json:"doing"`
+	Seat  string `json:"seat"`
+}
+
+// Post is room_post: POST /v1/rooms/post with a fresh client id, so the client's
+// one retry of a lost answer is the same post.
+func (s *Session) Post(ctx context.Context, in PostInput) (string, error) {
+	if err := formats.SafeID(in.Room); err != nil {
+		return "", fmt.Errorf("room_post: %w", err)
+	}
+	if strings.TrimSpace(in.Text) == "" {
+		return "", errors.New("room_post: text is required")
+	}
+	if strings.TrimSpace(in.Doing) == "" {
+		return "", errors.New("room_post: doing is required")
+	}
+	target, err := s.target(ctx, in.Room, in.Seat)
+	if err != nil {
+		return "", fmt.Errorf("room_post: %w", err)
+	}
+	resp, err := s.Client.PostRoom(ctx, cockpitapi.PostRoomRequest{
+		RoomTarget: target,
+		ID:         fmt.Sprintf("rm-%d", s.Now().UnixNano()),
+		Text:       in.Text,
+		Doing:      in.Doing,
+	})
+	if err != nil {
+		return "", fmt.Errorf("room_post: %w", err)
+	}
+	seat := s.seatOrPlaceholder(in.Seat)
+	return fmt.Sprintf("Posted to %s (seq %d).\n%s", in.Room, resp.Seq, s.nextLine(seat, resp.Watcher, true)), nil
+}
+
+// ManageInput is one room_manage call: Action selects what the other fields mean.
+type ManageInput struct {
+	Action    string   `json:"action"`
+	Room      string   `json:"room"`
+	Seat      string   `json:"seat"`
+	Handle    string   `json:"handle"`
+	Alias     string   `json:"alias"`
+	Lane      string   `json:"lane"`
+	Listed    bool     `json:"listed"`
+	Text      string   `json:"text"`
+	Seq       int      `json:"seq"`
+	Strike    int      `json:"strike"`
+	Minutes   int      `json:"minutes"`
+	Clear     bool     `json:"clear"`
+	Reaction  string   `json:"reaction"`
+	Kind      string   `json:"kind"`
+	Name      string   `json:"name"`
+	Purpose   string   `json:"purpose"`
+	Members   []string `json:"members"`
+	Note      string   `json:"note"`
+	Request   string   `json:"request"`
+	RequestID string   `json:"request_id"`
+}
+
+// Manage is room_manage: register, list, join, leave, brief, busy, pass, pin,
+// react, request, list_requests and confirm.
+func (s *Session) Manage(ctx context.Context, in ManageInput) (string, error) {
+	action := strings.ToLower(strings.TrimSpace(in.Action))
+	switch action {
+	case "register":
+		return s.register(ctx, in)
+	case "list":
+		// The joinable list has no seat filter; the client ignores a seat for it.
+		seat := nonEmptyOr(in.Seat, s.Seat())
+		if in.Listed {
+			seat = ""
+		}
+		rooms, err := List(ctx, s.Client, "", ListInput{Seat: seat, Listed: in.Listed})
+		if err != nil {
+			return "", fmt.Errorf("room_manage list: %w", err)
+		}
+		if len(rooms) == 0 {
+			return "No rooms.\n" + s.nextLine(s.seatOrPlaceholder(in.Seat), nil, false), nil
+		}
+		return FormatList(rooms, in.Listed) + s.nextLine(s.seatOrPlaceholder(in.Seat), nil, false), nil
+	case "join", "leave", "pass", "brief", "pin", "react", "busy":
+		return s.act(ctx, action, in)
+	case "request":
+		if strings.TrimSpace(in.Kind) == "" {
+			return "", errors.New("room_manage request: kind is required")
+		}
+		target, err := s.target(ctx, in.Room, in.Seat)
+		if err != nil {
+			return "", fmt.Errorf("room_manage request: %w", err)
+		}
+		resp, err := s.Client.RequestRoom(ctx, cockpitapi.RequestRoomPayload{
+			RoomTarget: target,
+			Kind:       in.Kind,
+			Name:       in.Name,
+			Purpose:    in.Purpose,
+			Members:    in.Members,
+			Note:       in.Note,
+		})
+		if err != nil {
+			return "", fmt.Errorf("room_manage request: %w", err)
+		}
+		seat := s.seatOrPlaceholder(in.Seat)
+		return fmt.Sprintf("Requested room action %s (%s).\n%s",
+			resp.Request.ID, resp.Request.Status, s.nextLine(seat, resp.Watcher, false)), nil
+	case "list_requests":
+		reqs, err := Requests(ctx, s.Client, "", nonEmptyOr(in.Seat, s.Seat()))
+		if err != nil {
+			return "", fmt.Errorf("room_manage list_requests: %w", err)
+		}
+		if len(reqs) == 0 {
+			return "No requests.", nil
+		}
+		return FormatRequests(reqs), nil
+	case "confirm":
+		reqID := nonEmptyOr(in.Request, in.RequestID)
+		if err := formats.SafeID(reqID); err != nil {
+			return "", fmt.Errorf("room_manage confirm: %w", err)
+		}
+		target, err := s.target(ctx, "", in.Seat)
+		if err != nil {
+			return "", fmt.Errorf("room_manage confirm: %w", err)
+		}
+		resp, err := s.Client.ConfirmRoomRequest(ctx, target, reqID)
+		if err != nil {
+			return "", fmt.Errorf("room_manage confirm: %w", err)
+		}
+		seat := s.seatOrPlaceholder(in.Seat)
+		return fmt.Sprintf("Confirmed request %s (room=%s).\n%s",
+			reqID, resp.Room, s.nextLine(seat, resp.Watcher, false)), nil
+	default:
+		return "", fmt.Errorf("room_manage: unknown action %q", in.Action)
+	}
+}
+
+func (s *Session) register(ctx context.Context, in ManageInput) (string, error) {
+	t3ID, _ := s.Env("T3CODE_THREAD_ID")
+	wakeKind, wakeAddr := cockpitapi.WakeKindPoll, ""
+	if strings.TrimSpace(t3ID) != "" {
+		wakeKind, wakeAddr = cockpitapi.WakeKindT3, strings.TrimSpace(t3ID)
+	}
+	repo, err := s.Project(ctx)
+	if err != nil {
+		return "", fmt.Errorf("room_manage register: %w", err)
+	}
+	resp, err := s.Client.TakeSeat(ctx, cockpitapi.TakeSeatRequest{
+		Repo:        repo,
+		MachineID:   s.MachineID,
+		Runtime:     s.Runtime(),
+		SessionID:   s.SessionID(),
+		WakeKind:    wakeKind,
+		WakeAddress: wakeAddr,
+		Handle:      in.Handle,
+		Alias:       in.Alias,
+		Lane:        in.Lane,
+	})
+	if err != nil {
+		return "", fmt.Errorf("room_manage register: %w", err)
+	}
+	if resp.Seat.Handle != "" {
+		s.setSeat(resp.Seat.Handle)
+	}
+	seat := s.seatOrPlaceholder(resp.Seat.Handle)
+	next := s.nextLine(seat, nil, false)
+	if !s.hasT3() {
+		next = fmt.Sprintf("NEXT: start watcher with `opskit wait --seat %s` once added to a room.", seat)
+	}
+	extra := ""
+	if resp.Created != nil {
+		if *resp.Created {
+			extra += ", status=created"
+		} else {
+			extra += ", status=resumed"
+		}
+	}
+	if resp.Renamed != "" {
+		extra += ", renamed_from=" + resp.Renamed
+	}
+	return fmt.Sprintf("Registered room seat @%s (machine=%s, runtime=%s, wake=%s%s)\n%s",
+		seat, nonEmptyOr(resp.Seat.MachineID, s.MachineID), nonEmptyOr(resp.Seat.Runtime, s.Runtime()), wakeKind, extra, next), nil
+}
+
+// act is the seat actions that name a room (and busy, which does not).
+func (s *Session) act(ctx context.Context, action string, in ManageInput) (string, error) {
+	fail := func(err error) (string, error) { return "", fmt.Errorf("room_manage %s: %w", action, err) }
+	if action != "busy" {
+		if err := formats.SafeID(in.Room); err != nil {
+			return fail(err)
+		}
+	}
+	var (
+		resp    cockpitapi.RoomActionResponse
+		err     error
+		summary string
+		after   bool
+	)
+	target, terr := s.target(ctx, in.Room, in.Seat)
+	if terr != nil {
+		return fail(terr)
+	}
+	switch action {
+	case "join":
+		resp, err = s.Client.JoinRoom(ctx, target)
+		summary = fmt.Sprintf("Joined room %s.", in.Room)
+	case "leave":
+		resp, err = s.Client.LeaveRoom(ctx, target)
+		summary = fmt.Sprintf("Left room %s.", in.Room)
+		after = true
+	case "pass":
+		resp, err = s.Client.PassRoom(ctx, target)
+		summary = fmt.Sprintf("Passed turn in %s.", in.Room)
+		after = true
+	case "brief":
+		if strings.TrimSpace(in.Text) == "" {
+			return "", errors.New("room_manage brief: text is required")
+		}
+		resp, err = s.Client.BriefRoom(ctx, target, in.Text)
+		summary = fmt.Sprintf("Briefing saved for %s.", in.Room)
+		after = true
+	case "pin":
+		resp, err = s.Client.PinRoom(ctx, target, in.Text, in.Seq, in.Strike)
+		summary = fmt.Sprintf("Updated pin in %s.", in.Room)
+	case "react":
+		if in.Seq < 1 {
+			return "", errors.New("room_manage react: seq >= 1 is required")
+		}
+		switch in.Reaction {
+		case "+1", "-1", "none":
+		default:
+			return "", errors.New("room_manage react: reaction must be one of +1, -1, none")
+		}
+		resp, err = s.Client.ReactRoom(ctx, target, in.Seq, in.Reaction)
+		summary = fmt.Sprintf("Reaction %s on #%d in %s (+%d -%d).", in.Reaction, in.Seq, in.Room, resp.Up, resp.Down)
+	case "busy":
+		busyTarget := target
+		busyTarget.Room = ""
+		resp, err = s.Client.BusyRoom(ctx, busyTarget, in.Minutes, in.Clear)
+		if resp.BusyUntil == "" {
+			summary = "Busy marker cleared."
+		} else {
+			summary = fmt.Sprintf("Marked busy until %s.", resp.BusyUntil)
+		}
+	}
+	if err != nil {
+		return fail(err)
+	}
+	seat := s.seatOrPlaceholder(in.Seat)
+	return summary + "\n" + s.nextLine(seat, resp.Watcher, after), nil
+}

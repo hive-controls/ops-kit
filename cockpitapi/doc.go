@@ -26,9 +26,12 @@
 //     StreamPingInterval.
 //   - InventoryMaxPushInterval, the longest gap between node inventory pushes.
 //   - The relay turn-id bound (MaxRelayTurnID).
-//   - The shared size limits of bus messages, memory pushes and node pushes
-//     (limits.go): the largest value a client may send and every conforming
-//     server must accept.
+//   - The shared size limits of bus messages, memory pushes, node pushes and
+//     rooms (limits.go): the largest value a client may send and every
+//     conforming server must accept.
+//   - The rooms vocabulary (rooms_state.go): turn, room and seat states and
+//     the transcript response; and the owner actions with their request and
+//     reply (rooms_owner.go).
 //   - The human sign-in request body, SessionRequest (session.go), with the
 //     fixed responses of POST and DELETE RouteSession. The session cookie's
 //     name and attributes are deliberately not part of the contract.
@@ -149,6 +152,19 @@ import "time"
 // FleetMemoryHit.Truncated flag, and corrects comments; no 1.2 request or type
 // changed its JSON.
 //
+// 1.5 adds rooms, all additive: the transcript route (GET RouteRooms + "/<id>" +
+// RoomsMessagesSuffix, RoomMessagesResponse), the owner actions (RouteRoomsOwner,
+// RoomOwnerRequest, RoomOwnerResponse, CapabilityRoomsOwner), the "rooms" wake
+// event (StreamEventRooms), the turn, prompt and state vocabulary (rooms_state.go),
+// the room size limits (limits.go), and optional fields on SeatInfo,
+// RoomMessageRecord, RoomBrief, RoomRequestSummary, RoomDetailResponse and
+// ReadRoomResponse. No 1.4 request or type changed its JSON. It also states the
+// rules a rooms server follows on routes of earlier versions: a seat belongs to
+// one session (TakeSeatRequest), a post is idempotent on its id (PostRoomRequest),
+// only a seat's own read moves a read cursor (ReadRoomRequest), the wait is held
+// for at most RoomWaitMaxSeconds (WaitRoomResponse), and the answers of the relay
+// claim and done (RelayClaimRequest, RelayDonePayload).
+//
 // 1.4 changes no JSON and no route; it changes what a conforming server or
 // client does, in eight places:
 //   - machine_label: the label of a memory hit or entry is the node registry's
@@ -169,7 +185,7 @@ import "time"
 //     hold (RouteMemory, RouteFleetNodes).
 //   - the wake stream's line ends: LF from a server, LF or CRLF accepted by a
 //     consumer, a lone CR is not a line end (stream.go).
-const ContractVersion = "1.4"
+const ContractVersion = "1.5"
 
 // Mode values reported in Meta.Mode.
 const (
@@ -185,8 +201,7 @@ const (
 // first server slice (ADR-0007 delivery step 3 and earlier) are defined here.
 //
 // Capabilities assigned to later steps are not constants yet and are added with
-// their consumer: "rooms.owner" (step 4), "approvals" (step 7) and
-// "artifacts.architecture" (step 6).
+// their consumer: "approvals" (step 7) and "artifacts.architecture" (step 6).
 const (
 	// CapabilityBus: the bus routes.
 	CapabilityBus = "bus"
@@ -200,8 +215,13 @@ const (
 	CapabilityFleetNodes = "fleet.nodes"
 	// CapabilityFleetIndex: RouteFleetIndex.
 	CapabilityFleetIndex = "fleet.index"
-	// CapabilityRooms: the rooms routes. A step-3 server does not advertise it.
+	// CapabilityRooms: the rooms routes, including the transcript route
+	// (RoomsMessagesSuffix) and the rules stated on the rooms types. A step-3
+	// server does not advertise it.
 	CapabilityRooms = "rooms"
+	// CapabilityRoomsOwner: the owner actions (RouteRoomsOwner). A server that
+	// advertises it also advertises CapabilityRooms.
+	CapabilityRoomsOwner = "rooms.owner"
 )
 
 // Meta describes a running Cockpit server and the contract it implements,
@@ -234,7 +254,7 @@ const InventoryMaxPushInterval = time.Hour
 // and routed. The HTTP library's own answer to a request it could not parse (a
 // 400 for a malformed request line or header, a 431 for headers over its limit)
 // is made before any handler runs, is outside the rule, and is not a
-// nonconformance. This clarification keeps ContractVersion at 1.4: it widens what
+// nonconformance. This clarification (made at contract 1.4) widens what
 // conforms, so every server that conformed before still does. A client must still tolerate a missing or
 // non-JSON body, which a legacy server sends: the kit client falls back to a
 // snippet of the raw body when Error is empty.

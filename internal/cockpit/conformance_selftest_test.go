@@ -55,11 +55,12 @@ func TestConformanceCapabilityRuleFailsWhenACapabilityGoesMissingOrUntested(t *t
 	if p := evalCapabilities(append(append([]string(nil), step3...), cockpitapi.CapabilityFleetIndex), step3); len(p) != 0 {
 		t.Errorf("an extra tested capability is a problem: %v", p)
 	}
-	if p := evalCapabilities(append(append([]string(nil), step3...), cockpitapi.CapabilityRooms), step3); len(p) != 1 {
+	const untested = "approvals" // a later step's capability, which the suite has no cases for
+	if p := evalCapabilities(append(append([]string(nil), step3...), untested), step3); len(p) != 1 {
 		t.Errorf("an advertised capability with no cases gave %v, want one problem", p)
 	}
 	// Requiring a capability the suite cannot test fails even when the server has it.
-	if p := evalCapabilities(append(append([]string(nil), step3...), cockpitapi.CapabilityRooms), append(append([]string(nil), step3...), cockpitapi.CapabilityRooms)); len(p) != 2 {
+	if p := evalCapabilities(append(append([]string(nil), step3...), untested), append(append([]string(nil), step3...), untested)); len(p) != 2 {
 		t.Errorf("requiring an untested capability gave %v, want two problems", p)
 	}
 	if p := evalCapabilities(append(append([]string(nil), step3...), "bus"), step3); len(p) != 1 {

@@ -93,6 +93,8 @@ func runWithStdin(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 		return runDaemon(args[1:], stdout, stderr)
 	case "wait":
 		return runWait(args[1:], stdout, stderr)
+	case "room":
+		return runRoom(args[1:], stdout, stderr)
 	case "hook":
 		return runHook(args[1:], stdin, stdout, stderr)
 	case "override":
@@ -138,6 +140,7 @@ Commands:
   context    Build deterministic orientation bundle (delta|full, text or --json)
   daemon     Manage or run background wake relay service (run|install|uninstall|restart|status)
   wait       Block cleanly until a room seat receives a local daemon or Cockpit wake
+  room       Read a Cockpit's rooms as a person watching them (list|read|requests); moves no read cursor
   hook       Evaluate harness hook event from stdin via Go shell AST policy engine
   override   Mint a single-use human-TTY override token for a blocked guardrail rule
   git-gate   Install, trust, or run local git hooks (install|trust|pre-commit|commit-msg|pre-push)
