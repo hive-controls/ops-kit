@@ -21,7 +21,7 @@ It protects three kinds of target. The threat model is in [ADR-0009](docs/adr/00
 
 - **The guard's own files and the commands that grant approvals** (rule `override-tamper`): its override tokens, its trust ledgers and the local daemon's token (limit 9). An agent tool call may not run `opskit override`, `opskit hook trust`, `opskit git-gate trust` or `opskit fleet trust`, however it is wrapped. Asking for their `--help`, and text that only mentions them (`echo`, `grep`, a commit message), are allowed. This rule is permanent: no override and no repository setting releases it. The wrappers it sees through are listed in [commands only a person can run](#details-commands-only-a-person-can-run).
 - **Secret files** such as `.env` files, private keys, cloud credential files and `settings.local.json` (rule `secret-file-access`). This rule is permanent too. For shell commands it covers only a fixed list of reader commands (limit 8).
-- **Destructive operations**, each with its own rule: a recursive delete of a root, home or system directory or of the repository itself (`rm -rf src` is allowed), formatting a disk or writing to a raw device, force pushes, deleting a protected branch, a direct push to a protected branch, skipping git hooks, destructive working-tree commands such as `git reset --hard`, a download piped into a shell or interpreter, and shell text the analyser cannot parse or that starts another shell. A single-use override releases each of these. A repository's own config can ask to switch most of them off; that takes effect only once a human has approved it at a terminal on this machine (limit 7).
+- **Destructive operations**, each with its own rule: a recursive delete of a [protected delete target](#details-protected-delete-targets) such as a root, the home directory, a system folder, the repository itself or its `.git` folder (`rm -rf src` is allowed), formatting a disk or writing to a raw device, force pushes, deleting a protected branch, a direct push to a protected branch, skipping git hooks, destructive working-tree commands such as `git reset --hard`, a download piped into a shell or interpreter, and shell text the analyser cannot parse or that starts another shell. A single-use override releases each of these. A repository's own config can ask to switch most of them off; that takes effect only once a human has approved it at a terminal on this machine (limit 7).
 
 An override is single use and is bound to one rule and one action. It is minted by `opskit override`. That command, `opskit hook trust`, `opskit git-gate trust` and `opskit fleet trust` run only for a person at a terminal. They check that standard input is a terminal, that no known agent program is a parent process, and that the person types `yes`. [Details and what these checks do not cover](#details-commands-only-a-person-can-run).
 
@@ -109,7 +109,7 @@ Rules a repository cannot switch off: `secret-file-access`, `override-tamper` an
 
 ### Details: secret reads (limit 8)
 
-**What is protected.** Secret files: `.env` files, private keys, cloud credential files and `settings.local.json` (rule `secret-file-access`, permanent). A file counts as secret by its name, by `extra_secret_paths`, and by following links to it.
+**What is protected.** Secret files: `.env` files, private keys, cloud credential files and `settings.local.json` (rule `secret-file-access`, permanent). A file counts as secret by its name, by `extra_secret_paths`, and by following links to it. A dot-env file whose last name part is `example`, `sample`, `template`, `dist`, `tmpl` or `tpl` is a template, not a secret: `.env.example`, `.env.local.example` and `.env.dist` can be read; `.env.local` and `.env.example.local` cannot.
 
 **How it decides.**
 
@@ -126,12 +126,12 @@ Rules a repository cannot switch off: `secret-file-access`, `override-tamper` an
 
 **What is read.** Claude Code's PowerShell tool, and Antigravity's `run_command` on Windows, are read as PowerShell. opskit reads the text itself; it never starts PowerShell to do so. It reads:
 
-- statements and pipelines: `;`, `&&`, `||`, `&` (a background job), a pipeline continued on the next line, comments, quoting, backtick escapes, here-strings, the `&` and `.` call operators, aliases, parameter prefixes, `-Name:value`, `--%` and redirections;
+- statements and pipelines: `;`, `&&`, `||`, `&` (a background job), a pipeline continued on the next line, comments, quoting, backtick escapes (a command name with a backtick is judged both as Windows PowerShell 5.1 reads it and as PowerShell 7 does: ``R`emove-Item`` runs on 5.1, where `` `e `` and `` `u `` are plain letters), here-strings, the `&` and `.` call operators, aliases, parameter prefixes, `-Name:value`, `--%` and redirections;
 - the conditions and blocks of `if`, `foreach` (and the pipeline it loops over), `while`, `do`, `switch`, `try`, `trap`, `data`, `function`, `class` and the other keyword statements, also after a loop label (`:outer`); the pipeline after `return`, `throw` and `exit`, and the label of `break` and `continue` with what follows it; and every `$(...)`, `(...)`, `@(...)`, script block, index and hashtable value;
 - the right side of every assignment: to a variable, a member (`$x.y = ...`), an index, a typed variable, several variables (`$a, $b = ...`) or a chain (`$x = $y = ...`);
 - variables set earlier in the same text, `$env:` variables set anywhere in it, and `$HOME`, `$PWD` (also `$PWD.Path` and `(Get-Location)`), `$env:USERPROFILE`, `$env:SystemRoot`, `$env:windir` and `$env:SystemDrive`; a `\\?\` path is the path it names;
 - text that a command runs: `Invoke-Expression` (also a string piped to it), `pwsh -Command`, `-CommandWithArgs`, `-EncodedCommand`, `cmd /c` (with `call` and parentheses), `bash -c` and `Start-Process`. A part of that text whose value is not known stays unknown, and the rest of the text is still judged;
-- what `Get-ChildItem` or `Get-Item` lists, when it is piped to `Remove-Item` or to a reader.
+- what `Get-ChildItem` or `Get-Item` lists, when it is piped to `Remove-Item` or to a reader, or handed to `Remove-Item $_` (or `$_.FullName`, `$PSItem`) in a `ForEach-Object` block. Deleting what `Get-ChildItem C:\Windows` lists is judged as a recursive delete of `C:\Windows\*`.
 
 Each command it reads meets the same rules as a bash command. A download kept in a variable and then run is a download piped into a shell (`pipe-to-shell`): `$c = irm ...; iex $c`, `iex $r.Content`, `bash -c $c`, `cmd /c $c`, `pwsh -c $c` and a script block made from it. Text nested deeper than 32 levels is refused (`indirect-shell-exec`), as bash text is.
 
@@ -150,7 +150,22 @@ Each command it reads meets the same rules as a bash command. A download kept in
 - `Get-ChildItem -File | Remove-Item` without `-Recurse`.
 - A word split across lines by a backtick.
 - Text run through `wsl`, and scripts run with `-File` or `& .\script.ps1` (limit 1).
-- Folders inside system folders (`C:\Windows\System32`), `C:\Program Files` and `.git` folders are not protected from deletion yet, in PowerShell or in bash.
+
+### Details: protected delete targets
+
+**What is protected** (rule `destructive-fs`). The same list holds for bash, PowerShell and `cmd /c` text. A recursive delete (`rm -r`, `Remove-Item -Recurse`, `rd /s`, and a `Get-ChildItem` listing piped on), or `find -delete`, may not reach:
+
+- a drive root, `/`, the home directory and the working directory, however spelled (`.`, `$PWD`, `$(pwd)`, `` `pwd` ``, `%CD%`), and everything in them (`*`); the repository root;
+- the exact folders `/home`, `/Users`, `/root`, `/opt`, `/tmp`, `/Library`, `/Applications` and `C:\Users`;
+- the repository's own `.git` folder or everything in it (`.git/*`). One entry inside it, such as `.git/index.lock` or `.git/rebase-merge`, can be deleted, and so can another repository's `.git` inside the working tree;
+- everything in the operating system's folders: `/usr`, `/bin`, `/sbin`, `/lib`, `/lib32`, `/lib64`, `/libx32`, `/boot`, `/dev`, `/etc`, `/proc`, `/sys`, `/var`, and on macOS `/System`, `/private/etc` and `/private/var`; on Windows the Windows folder (`%SystemRoot%`), `Program Files` and `Program Files (x86)`;
+- for `Remove-Item -Recurse`, anything in the registry hives `HKLM:` and `HKCR:` (also as `Registry::HKEY_LOCAL_MACHINE` and `Registry::HKEY_CLASSES_ROOT`).
+
+What an ordinary user owns under a system folder stays deletable: anything inside `/usr/local`, `/var/tmp`, `/var/folders`, `/var/home`, `/dev/shm`, their `/private/var` forms on macOS, and `C:\Windows\Temp` (the folder itself is protected). `/opt/<name>` and `/tmp/<name>` are not protected either.
+
+**How it decides.** A target is judged as written and as the path resolver resolves it: links, Windows 8.3 short names (`C:\PROGRA~1`), and the MSYS, Cygwin and WSL drive forms (`/c/Windows`) lead to the place they name. Names are compared without regard to case.
+
+**Not covered.** A target whose value is not known (a variable set outside the text, a command's output other than `pwd`), and a delete made by a program or script (limit 1).
 
 ### Details: the guard's files (limit 9)
 

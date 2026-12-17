@@ -116,6 +116,7 @@ type psParser struct {
 	tooDeep bool
 	spans   bool // record unread
 	unread  [][2]int
+	v5      bool // read escapes as Windows PowerShell 5.1 does
 }
 
 // skipped records [from, p.i) as read as residual text, when spans are asked for.
@@ -911,8 +912,7 @@ func (p *psParser) residual(closer rune, pipe, hash bool) (psText, []*psScript) 
 		case c == '`':
 			p.i++
 			if !p.eof() {
-				b.WriteString(psEscape(p.peek(0)))
-				p.i++
+				b.WriteString(p.escape())
 			}
 		case c == '@' && (isPSSingleQuote(p.peek(1)) || isPSDoubleQuote(p.peek(1))) && p.hereStringStart():
 			w := p.hereString()
@@ -1187,8 +1187,7 @@ func (p *psParser) word() *psWord {
 				return w
 			}
 			p.i++
-			lit.WriteString(psEscape(p.peek(0)))
-			p.i++
+			lit.WriteString(p.escape())
 		case isPSSingleQuote(c):
 			lit.WriteString(p.singleQuoted())
 		case isPSDoubleQuote(c):
@@ -1299,6 +1298,29 @@ func psVarName(name string) string {
 		l = strings.TrimPrefix(l, s)
 	}
 	return l
+}
+
+// escape reads the character after a backtick and returns what it stands for. PowerShell 7 reads "`u{hex}" as
+// that character and "`e" as escape; Windows PowerShell 5.1 reads both as the plain letter.
+func (p *psParser) escape() string {
+	c := p.peek(0)
+	p.i++
+	if p.v5 && (c == 'e' || c == 'u') {
+		return string(c)
+	}
+	if c == 'u' && p.peek(0) == '{' {
+		j := p.i + 1
+		for j < len(p.r) && j-p.i <= 6 && strings.ContainsRune("0123456789abcdefABCDEF", p.r[j]) {
+			j++
+		}
+		if j > p.i+1 && j < len(p.r) && p.r[j] == '}' {
+			if v, err := strconv.ParseUint(string(p.r[p.i+1:j]), 16, 32); err == nil && v <= 0x10FFFF {
+				p.i = j + 1
+				return string(rune(v))
+			}
+		}
+	}
+	return psEscape(c)
 }
 
 // psEscape is what PowerShell makes of a backtick followed by c.
@@ -1443,8 +1465,7 @@ func (p *psParser) expandable(end func() (bool, int), dq bool) *psWord {
 		case c == '`':
 			p.i++
 			if !p.eof() {
-				lit.WriteString(psEscape(p.peek(0)))
-				p.i++
+				lit.WriteString(p.escape())
 			}
 		case c == '$' && (p.peek(1) == '(' || p.peek(1) == '{' || isPSNameChar(p.peek(1)) || p.peek(1) == '$' || p.peek(1) == '^'):
 			part, inner := p.variable(true)

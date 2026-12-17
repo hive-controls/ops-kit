@@ -427,6 +427,7 @@ type psListed struct {
 	paths    []string // its literal path operands
 	names    []string // its -Filter and -Include values
 	filtered bool
+	contents bool // listed by Get-ChildItem: what is in the paths, not the paths
 }
 
 func (s *scan) judgePSPipeline(elems []*psElem, env *psEnv, depth int, baseDir string) {
@@ -458,6 +459,11 @@ func (s *scan) judgePSPipeline(elems []*psElem, env *psEnv, depth int, baseDir s
 				s.add(&ruleFinding{RuleID: "pipe-to-shell", Reason: "making a script block from downloaded text is blocked", ActionKey: "pipe-to-shell"})
 			}
 		default:
+			// "| ForEach-Object { Remove-Item $_ }" is "| Remove-Item": $_ in its script block is each listed item.
+			outer := s.psEach
+			if n, known := env.resolve(e.name); known && psCommandName(n) == "foreach-object" {
+				s.psEach = &prev
+			}
 			for _, w := range append([]*psWord{e.name}, e.args...) {
 				if w != nil {
 					s.judgePSNested(w.nested, env, depth, baseDir)
@@ -478,10 +484,24 @@ func (s *scan) judgePSPipeline(elems []*psElem, env *psEnv, depth int, baseDir s
 				}
 				s.checkRedirTarget(baseDir, target, ok, pos)
 			}
+			s.psEach = outer
 			prev = s.judgePSCommand(e, env, prev, depth, baseDir)
 		}
 		upFetch = upFetch || psElemFetches(e)
 	}
+}
+
+// psEachItem reports a word that names the piped item, $_ or $PSItem, or its path ($_.FullName, $_.PSPath).
+func psEachItem(words []*psWord) bool {
+	for _, w := range words {
+		l := strings.ToLower(w.src)
+		for _, v := range []string{"$_", "$psitem"} {
+			if rest, found := strings.CutPrefix(l, v); found && (rest == "" || rest == ".fullname" || rest == ".pspath") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // psSinkElem reports a pipeline element that runs the text it is given: Invoke-Expression, a shell or interpreter,
@@ -606,6 +626,17 @@ func (s *scan) judgePSCommand(e *psElem, env *psEnv, prev psListed, depth int, b
 		s.literalNames(t, baseDir)
 		return psListed{}
 	}
+	// Windows PowerShell 5.1 reads "`e" and "`u" in a name as the letters, PowerShell 7 as escapes
+	// ("R`emove-Item" runs on 5.1): a name with a backtick is judged in both readings.
+	if strings.ContainsRune(e.name.src, '`') {
+		if w := (&psParser{r: []rune(e.name.src), v5: true}).word(); w != nil {
+			if alt, altOK := env.resolve(w); altOK && alt != rawName {
+				e5 := *e
+				e5.name = w
+				s.judgePSCommand(&e5, env, prev, depth, baseDir)
+			}
+		}
+	}
 	name := psCommandName(rawName)
 	args, ok, info := psArgs(name, e.args, env)
 	if !s.disabled["pipe-to-shell"] && psSink(name) && psFetchedText(e.args, env) {
@@ -638,8 +669,20 @@ func (s *scan) judgePSCommand(e *psElem, env *psEnv, prev psListed, depth int, b
 			return psListed{}
 		}
 	case "remove-item":
-		if len(info.operands) == 0 && !prev.filtered {
-			for _, p := range prev.paths {
+		from := prev
+		if s.psEach != nil && psEachItem(e.args) {
+			from = *s.psEach
+		}
+		if len(info.operands) == 0 && !from.filtered {
+			for _, p := range from.paths {
+				// Deleting what Get-ChildItem lists deletes what is in the folder: "C:\Windows" lists C:\Windows\*.
+				if from.contents {
+					if isCatastrophicTarget(p, baseDir, s.scopeRoot) {
+						args, ok = append(args, p), append(ok, true)
+					}
+					p = strings.TrimRight(p, `\/`) + "/*"
+					args, ok = append(args, "-recurse"), append(ok, true)
+				}
 				args, ok = append(args, p), append(ok, true)
 			}
 		}
@@ -688,7 +731,7 @@ func (s *scan) judgePSCommand(e *psElem, env *psEnv, prev psListed, depth int, b
 		s.literalNames(t, baseDir)
 	}
 	if name == "get-childitem" || name == "get-item" {
-		return psListed{paths: info.operands, names: info.names, filtered: info.filtered}
+		return psListed{paths: info.operands, names: info.names, filtered: info.filtered, contents: name == "get-childitem"}
 	}
 	return psListed{}
 }
