@@ -114,7 +114,9 @@ func ReservedHandle(h string) bool {
 // owner caused (TurnTriggerOwner, or a TriggerSeq that is a message of
 // MessageKindOwner; judged before the post ends that turn); and one posted
 // while the lead cannot answer: its SeatInfo.State is muted, unreachable or
-// empty, or it is silent as TakeSeatRequest says. PostRoomResponse.Notes says
+// empty, it is silent as TakeSeatRequest says, or it can be given no turn now
+// (the room is paused, or the lead has no turn queued in the room and the
+// room's budget is spent). PostRoomResponse.Notes says
 // when an ask went to the lead, and when it went to the owner because the lead
 // cannot answer.
 //

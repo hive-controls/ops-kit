@@ -218,8 +218,8 @@ func containsSeq(ms []fkMsg, seq int) bool {
 	return false
 }
 
-// canAnswer: the lead is not muted, unreachable or empty (the fake keeps no
-// contact times, so it never reads a seat as silent).
+// canAnswer: the lead is not muted, unreachable or empty, and can be given a
+// turn (the fake keeps no contact times, so it never reads a seat as silent).
 func (f *roomsFake) canAnswer(room *fkRoom, lead string) bool {
 	s := f.seats[lead]
 	if room.muted[lead] || s == nil || s.key == "" {
@@ -230,6 +230,9 @@ func (f *roomsFake) canAnswer(room *fkRoom, lead string) bool {
 		if t.room == room.id && t.seat == lead {
 			last = t
 		}
+	}
+	if room.status == cockpitapi.RoomStatusPaused || f.queued(room.id, lead) == nil && room.used >= room.budget && !f.brk["ask-waits-on-spent-budget"] {
+		return false
 	}
 	return last == nil || last.status != cockpitapi.TurnFailed || last.dismissed
 }
@@ -322,7 +325,8 @@ func (f *roomsFake) invitesRoute(w http.ResponseWriter, r *http.Request, machine
 			f.fail(w, http.StatusForbidden, "the invite belongs to another machine")
 		default:
 			late := inv.Start == cockpitapi.StartFailed && !inv.reported && inv.Status == cockpitapi.InviteOpen && !f.brk["late-start-result-dropped"]
-			if (inv.Start == cockpitapi.StartStarting || late) && !f.brk["start-result-ignored"] {
+			starting := inv.Start == cockpitapi.StartStarting && (inv.Status != cockpitapi.InviteAccepted || !f.brk["accepted-start-result-dropped"])
+			if (starting || late) && !f.brk["start-result-ignored"] {
 				inv.Start, inv.Reason, inv.ThreadID, inv.reported = cockpitapi.StartStarted, "", in.ThreadID, true
 				if !in.OK {
 					inv.Start, inv.Reason = cockpitapi.StartFailed, nonEmpty(in.Reason, "failed")

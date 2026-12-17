@@ -503,7 +503,8 @@ func (s *suite) caseLeadRouting(t testT) {
 // caseSetLead: set_lead takes a member only, the owner takes the lead with no
 // seat, and a lead that the owner replaces, mutes, removes or deletes, that
 // leaves, or whose turn ends without a post hands its open asks to the owner;
-// an ask posted while the lead is muted goes to the owner at once, with a note.
+// an ask posted while the lead is muted, or can get no turn because the budget
+// is spent, goes to the owner at once, with a note.
 func (s *suite) caseSetLead(t testT) {
 	lead, member, third := s.newSeat(t, cockpitapi.WakeKindPoll), s.newSeat(t, cockpitapi.WakeKindPoll), s.newSeat(t, cockpitapi.WakeKindPoll)
 	room := s.newRoom(t, lead, member)
@@ -557,6 +558,13 @@ func (s *suite) caseSetLead(t testT) {
 		t.Errorf("an ask while the lead is muted is %+v with notes %q, want it at the owner, with a note", m, muted.Notes)
 	}
 	mute(false)
+	zero, normal := 0, cockpitapi.RoomDefaultTurnBudget
+	s.owner(t, cockpitapi.RoomOwnerSetBudget, cockpitapi.RoomOwnerRequest{Room: room, Budget: &zero})
+	spent := s.mustPost(t, room, member, "@"+cockpitapi.OwnerMention+" "+s.uniq("q"), 0)
+	if m := s.record(t, room, spent.Seq); m.AskTo != "" || !s.ownerPrompt(t, room, spent.Seq) || len(spent.Notes) == 0 {
+		t.Errorf("an ask while the budget is spent and the lead has no turn is %+v with notes %q, want it at the owner, with a note", m, spent.Notes)
+	}
+	s.owner(t, cockpitapi.RoomOwnerSetBudget, cockpitapi.RoomOwnerRequest{Room: room, Budget: &normal})
 
 	q = ask(third)
 	if _, err := s.machineClient().PassRoom(s.ctx(t), target(room, third)); err != nil {
@@ -591,7 +599,8 @@ func (s *suite) caseSetLead(t testT) {
 // the seat sees no code while the daemon may start it; the start is handed out
 // once, only to a claim that allows starts; the result is recorded, a failed
 // start leaves the code usable, a restart fails a start in progress, and a
-// result that arrives after that is still recorded.
+// result that arrives after that is still recorded, as is the result of a start
+// whose session accepted first.
 func (s *suite) caseDaemonStart(t testT) {
 	if s.login == "" {
 		t.Fatalf("the server advertises %s, so %s is required: only a signed-in person approves a daemon start", cockpitapi.CapabilityRoomsInvites, confLoginSecret)
@@ -607,11 +616,11 @@ func (s *suite) caseDaemonStart(t testT) {
 		return out
 	}
 	sp := cockpitapi.InviteSpec{Seat: s.uniq("inv"), AutoStart: true, Repo: repo, Provider: "conformance", Model: "conformance-model"}
-	sp2 := sp
-	sp2.Seat = s.uniq("inv")
+	sp2, sp3 := sp, sp
+	sp2.Seat, sp3.Seat = s.uniq("inv"), s.uniq("inv")
 	ask := func() (cockpitapi.RequestRoomResponse, error) {
 		return s.machineClient().RequestRoom(s.ctx(t), cockpitapi.RequestRoomPayload{RoomTarget: cockpitapi.RoomTarget{Seat: lead},
-			Kind: cockpitapi.RequestKindCreate, Name: s.uniq("proposed"), Purpose: "conformance", Invites: []cockpitapi.InviteSpec{sp, sp2}})
+			Kind: cockpitapi.RequestKindCreate, Name: s.uniq("proposed"), Purpose: "conformance", Invites: []cockpitapi.InviteSpec{sp, sp2, sp3}})
 	}
 	claim(false, repo)
 	_, err := ask()
@@ -651,7 +660,7 @@ func (s *suite) caseDaemonStart(t testT) {
 		s.trackRoom(confirmed.Room)
 	}
 	mine := s.seatInvites(t, lead)
-	inv, inv2 := mine[sp.Seat], mine[sp2.Seat]
+	inv, inv2, inv3 := mine[sp.Seat], mine[sp2.Seat], mine[sp3.Seat]
 	if inv.Status != cockpitapi.InviteOpen || inv.Start != cockpitapi.StartWaiting || inv.Code != "" {
 		t.Fatalf("the approved invite is %+v, want open, start waiting, and no code for the seat while the daemon may start it", inv)
 	}
@@ -668,14 +677,15 @@ func (s *suite) caseDaemonStart(t testT) {
 		starts[x.Invite] = x
 	}
 	st, ok := starts[inv.ID]
-	if _, ok2 := starts[inv2.ID]; !ok || !ok2 {
-		t.Fatalf("a claim that allows starts in %s was not handed the starts of %s and %s: %+v", repo, inv.ID, inv2.ID, starts)
+	_, ok2 := starts[inv2.ID]
+	if _, ok3 := starts[inv3.ID]; !ok || !ok2 || !ok3 {
+		t.Fatalf("a claim that allows starts in %s was not handed the starts of %s, %s and %s: %+v", repo, inv.ID, inv2.ID, inv3.ID, starts)
 	}
 	if st.Code != code || st.Repo != repo || st.Seat != sp.Seat || st.Room != confirmed.Room || st.Provider != sp.Provider || st.Model != sp.Model {
 		t.Errorf("the start is %+v, want the invite's code, room, seat, repo, provider and model", st)
 	}
 	for _, x := range claim(true, repo).Starts {
-		if x.Invite == inv.ID || x.Invite == inv2.ID {
+		if x.Invite == inv.ID || x.Invite == inv2.ID || x.Invite == inv3.ID {
 			t.Errorf("start %s was handed out twice", x.Invite)
 		}
 	}
@@ -698,13 +708,26 @@ func (s *suite) caseDaemonStart(t testT) {
 		t.Errorf("accept after a failed start answered seat %q, want %q", acc.Seat.Handle, sp.Seat)
 	}
 
+	code2 := s.owner(t, cockpitapi.RoomOwnerShowInvite, cockpitapi.RoomOwnerRequest{Invite: inv2.ID}).Invites
+	if len(code2) != 1 {
+		t.Fatalf("show_invite of %s answered %+v", inv2.ID, code2)
+	}
+	if r, _ := s.accept(t, code2[0].Code, s.uniq("sess")); !ok2xx(r) {
+		t.Errorf("accept while the start is in progress: status %d: %s", r.Status, clip(r.Body))
+	}
+	wantStatus(t, result(inv2.ID, s.machineID, true), 0, "a start result after the session accepted")
+	if got := s.owner(t, cockpitapi.RoomOwnerShowInvite, cockpitapi.RoomOwnerRequest{Invite: inv2.ID}).Invites; len(got) != 1 ||
+		got[0].Status != cockpitapi.InviteAccepted || got[0].Start != cockpitapi.StartStarted || got[0].ThreadID != "conformance-thread" {
+		t.Errorf("a start result after the session accepted left the invite %+v, want accepted, started, with the thread id", got)
+	}
+
 	epoch = time.Now().UTC().Add(2 * time.Second).Format(time.RFC3339) // the daemon restarted
 	claim(true, repo)
-	if got := s.seatInvites(t, lead)[sp2.Seat]; got.Start != cockpitapi.StartFailed || got.Reason == "" {
+	if got := s.seatInvites(t, lead)[sp3.Seat]; got.Start != cockpitapi.StartFailed || got.Reason == "" {
 		t.Errorf("after its daemon restarted, a start in progress is %+v, want failed with a reason", got)
 	}
-	wantStatus(t, result(inv2.ID, s.machineID, true), 0, "a start result after a restart")
-	if got := s.seatInvites(t, lead)[sp2.Seat]; got.Start != cockpitapi.StartStarted || got.ThreadID != "conformance-thread" {
+	wantStatus(t, result(inv3.ID, s.machineID, true), 0, "a start result after a restart")
+	if got := s.seatInvites(t, lead)[sp3.Seat]; got.Start != cockpitapi.StartStarted || got.ThreadID != "conformance-thread" {
 		t.Errorf("a result that arrived after the start failed left the invite %+v, want it recorded as started", got)
 	}
 }

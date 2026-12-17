@@ -84,7 +84,9 @@ const (
 // 20 minutes ago with no result reads as failed, and one in starting fails at
 // once when its daemon restarts (a claim with a new RelayStartedAt), each with
 // a reason saying so; a result that arrives later is still recorded while the
-// invite is open. A failed start leaves the invite open: its code still works,
+// invite is open. The result of a start in starting is recorded while the
+// invite is open or accepted (a session often accepts before its daemon
+// reports, and the thread id is kept). A failed start leaves the invite open: its code still works,
 // from any session on its machine.
 const (
 	StartWaiting  = "waiting"
@@ -207,7 +209,7 @@ type RelayStart struct {
 // Reason (at most 160 bytes kept) and leaves the invite open. ThreadID is the
 // session the daemon started, when it has one. MachineID and OK are always
 // sent. A server answers 2xx when it recorded the result and also when there
-// is nothing to record (a repeat, or an invite that ended), so the client stops
+// is nothing to record (a repeat, or an invite expired or revoked), so the client stops
 // retrying; 403 for an invite of another machine; 404 for an invite it does
 // not know or whose start it never handed out. Fields are in sorted JSON-key
 // order.
