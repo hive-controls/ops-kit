@@ -102,6 +102,8 @@ const (
 	// RouteRoomsJoin: POST, machine tier. Body RoomTarget, reply RoomActionResponse.
 	RouteRoomsJoin = "/v1/rooms/join"
 	// RouteRoomsLeave: POST, machine tier. Body RoomTarget, reply RoomActionResponse.
+	// Leaving ends the seat's running turn in the room as RoomOwnerRemoveMember
+	// says (contract 1.6).
 	RouteRoomsLeave = "/v1/rooms/leave"
 	// RouteRoomsPass: POST, machine tier. Body RoomTarget, reply RoomActionResponse.
 	RouteRoomsPass = "/v1/rooms/pass"

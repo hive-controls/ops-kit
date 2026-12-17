@@ -34,6 +34,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -99,6 +100,10 @@ func (s *suite) roomsOwnerCases() []roomCase {
 		{"owner-pause-and-close", append([]string{cockpitapi.CapabilityRooms}, owner...), (*suite).caseOwnerPauseClose},
 		{"owner-actions-with-a-human-session", append([]string{cockpitapi.CapabilityRooms}, owner...), (*suite).caseOwnerHuman},
 		{"a-forced-turn-starts-with-nothing-unread", append([]string{cockpitapi.CapabilityRooms}, owner...), (*suite).caseForcedTurn},
+		{"a-closed-room-refuses-owner-actions-but-close-and-dismiss", append([]string{cockpitapi.CapabilityRooms}, owner...), (*suite).caseClosedRoomRefuses},
+		{"close-remove-and-leave-end-a-running-turn", append([]string{cockpitapi.CapabilityRooms}, owner...), (*suite).caseEndsRunningTurn},
+		{"confirming-a-create-skips-seats-deleted-since", append([]string{cockpitapi.CapabilityRooms}, owner...), (*suite).caseConfirmSkipsDeletedSeats},
+		{"deleting-a-seat-denies-its-pending-requests", append([]string{cockpitapi.CapabilityRooms}, owner...), (*suite).caseDeleteSeatDeniesRequests},
 	}
 }
 
@@ -1537,4 +1542,140 @@ func (s *suite) caseForcedTurn(t testT) {
 	if got, ok := turnOf(s.detail(t, room), pf.TurnID); !ok || got.Status != cockpitapi.TurnRunning {
 		t.Errorf("after the poll seat's read forced turn %d is %+v (found %v), want running", pf.TurnID, got, ok)
 	}
+}
+
+// caseClosedRoomRefuses is contract 1.6: a closed room refuses every owner
+// action on it with 409, except close (already in effect) and dismiss.
+func (s *suite) caseClosedRoomRefuses(t testT) {
+	seat, other := s.newSeat(t, cockpitapi.WakeKindPoll), s.newSeat(t, cockpitapi.WakeKindPoll)
+	room := s.newRoom(t, seat)
+	ask, err := s.machineClient().PostRoom(s.ctx(t), cockpitapi.PostRoomRequest{RoomTarget: target(room, seat), ID: s.uniq("ask"),
+		Text: "@" + cockpitapi.OwnerMention + " may I? " + s.uniq("q"), Doing: "asking"})
+	if err != nil {
+		t.Fatalf("PostRoom: %v", err)
+	}
+	s.owner(t, cockpitapi.RoomOwnerClose, cockpitapi.RoomOwnerRequest{Room: room})
+	on, budget := true, 3
+	for _, a := range []struct {
+		action string
+		req    cockpitapi.RoomOwnerRequest
+	}{
+		{cockpitapi.RoomOwnerAddMember, cockpitapi.RoomOwnerRequest{Room: room, Seat: other}},
+		{cockpitapi.RoomOwnerRemoveMember, cockpitapi.RoomOwnerRequest{Room: room, Seat: seat}},
+		{cockpitapi.RoomOwnerSend, cockpitapi.RoomOwnerRequest{Room: room, ID: s.uniq("late"), Text: "late"}},
+		{cockpitapi.RoomOwnerForceTurn, cockpitapi.RoomOwnerRequest{Room: room, Seat: seat}},
+		{cockpitapi.RoomOwnerPause, cockpitapi.RoomOwnerRequest{Room: room, On: &on}},
+		{cockpitapi.RoomOwnerMute, cockpitapi.RoomOwnerRequest{Room: room, Seat: seat, On: &on}},
+		{cockpitapi.RoomOwnerSetBudget, cockpitapi.RoomOwnerRequest{Room: room, Budget: &budget}},
+	} {
+		if r := s.ownerRaw(t, s.admin, a.action, a.req, nil); r.Status != http.StatusConflict {
+			t.Errorf("%s on a closed room: status %d, want 409: %s", a.action, r.Status, clip(r.Body))
+		}
+	}
+	s.owner(t, cockpitapi.RoomOwnerClose, cockpitapi.RoomOwnerRequest{Room: room})
+	s.owner(t, cockpitapi.RoomOwnerDismiss, cockpitapi.RoomOwnerRequest{Room: room, Seq: ask.Seq})
+}
+
+// caseEndsRunningTurn is contract 1.6: removing a member, the seat leaving and
+// closing the room end the seat's running turn in the room: replied when the
+// seat posted in the room since the turn started, else silent.
+func (s *suite) caseEndsRunningTurn(t testT) {
+	removed, left, closed := s.newSeat(t, cockpitapi.WakeKindT3), s.newSeat(t, cockpitapi.WakeKindT3), s.newSeat(t, cockpitapi.WakeKindT3)
+	shared, alone := s.newRoom(t, removed, left), s.newRoom(t, closed)
+	epoch := time.Now().UTC().Format(time.RFC3339)
+	force := func(room, seat string) int64 {
+		return s.owner(t, cockpitapi.RoomOwnerForceTurn, cockpitapi.RoomOwnerRequest{Room: room, Seat: seat}).TurnID
+	}
+	ids := map[string]int64{removed: force(shared, removed), left: force(shared, left), closed: force(alone, closed)}
+	turns, err := s.claim(t, epoch)
+	if err != nil {
+		t.Fatalf("RelayClaim: %v", err)
+	}
+	for seat, room := range map[string]string{removed: shared, left: shared, closed: alone} {
+		if _, ok := turnFor(turns, room, seat); !ok {
+			t.Fatalf("the claim did not hand out the forced turn of %s: %+v", seat, turns)
+		}
+	}
+	c := s.machineClient()
+	post := func(room, seat string) {
+		t.Helper()
+		if _, err := c.PostRoom(s.ctx(t), cockpitapi.PostRoomRequest{RoomTarget: target(room, seat), ID: s.uniq("reply"), Text: "done " + s.uniq("r"), Doing: "d"}); err != nil {
+			t.Fatalf("PostRoom %s: %v", seat, err)
+		}
+	}
+	post(shared, removed)
+	s.owner(t, cockpitapi.RoomOwnerRemoveMember, cockpitapi.RoomOwnerRequest{Room: shared, Seat: removed})
+	if _, err := c.LeaveRoom(s.ctx(t), target(shared, left)); err != nil {
+		t.Fatalf("LeaveRoom: %v", err)
+	}
+	post(alone, closed)
+	s.owner(t, cockpitapi.RoomOwnerClose, cockpitapi.RoomOwnerRequest{Room: alone})
+	for _, w := range []struct{ room, seat, by, want string }{
+		{shared, removed, "removing the member, who had posted,", cockpitapi.TurnReplied},
+		{shared, left, "the seat leaving without a post", cockpitapi.TurnSilent},
+		{alone, closed, "closing the room, the seat having posted,", cockpitapi.TurnReplied},
+	} {
+		if got, ok := turnOf(s.detail(t, w.room), ids[w.seat]); !ok || got.Status != w.want {
+			t.Errorf("after %s turn %d is %+v (found %v), want %q", w.by, ids[w.seat], got, ok, w.want)
+		}
+	}
+}
+
+// caseConfirmSkipsDeletedSeats is contract 1.6: confirming a create request
+// makes the room with the requester and the proposed seats that still exist; a
+// proposed seat deleted since is skipped, not an error.
+func (s *suite) caseConfirmSkipsDeletedSeats(t testT) {
+	asker, kept, gone := s.newSeat(t, cockpitapi.WakeKindPoll), s.newSeat(t, cockpitapi.WakeKindPoll), s.newSeat(t, cockpitapi.WakeKindPoll)
+	resp, err := s.machineClient().RequestRoom(s.ctx(t), cockpitapi.RequestRoomPayload{
+		RoomTarget: cockpitapi.RoomTarget{Seat: asker}, Kind: cockpitapi.RequestKindCreate,
+		Name: s.uniq("proposed"), Purpose: "conformance", Members: []string{kept, gone},
+	})
+	if err != nil {
+		t.Fatalf("RequestRoom: %v", err)
+	}
+	s.owner(t, cockpitapi.RoomOwnerDeleteSeat, cockpitapi.RoomOwnerRequest{Seat: gone})
+	out := s.owner(t, cockpitapi.RoomOwnerConfirmRequest, cockpitapi.RoomOwnerRequest{Request: resp.Request.ID})
+	if out.Room == "" {
+		t.Fatalf("confirm_request of a create answered no room: %+v", out)
+	}
+	s.trackRoom(out.Room)
+	if out.Request == nil || out.Request.Status != cockpitapi.RequestStatusApproved {
+		t.Errorf("confirm_request answered request %+v, want it approved", out.Request)
+	}
+	var members []string
+	for _, m := range s.detail(t, out.Room).Members {
+		members = append(members, m.Handle)
+	}
+	slices.Sort(members)
+	want := []string{asker, kept}
+	slices.Sort(want)
+	if !sameStrings(members, want) {
+		t.Errorf("the confirmed room has members %v, want %v: the deleted seat skipped", members, want)
+	}
+}
+
+// caseDeleteSeatDeniesRequests is contract 1.6: deleting a seat denies its
+// pending requests.
+func (s *suite) caseDeleteSeatDeniesRequests(t testT) {
+	seat := s.newSeat(t, cockpitapi.WakeKindPoll)
+	resp, err := s.machineClient().RequestRoom(s.ctx(t), cockpitapi.RequestRoomPayload{
+		RoomTarget: cockpitapi.RoomTarget{Seat: seat}, Kind: cockpitapi.RequestKindCreate, Name: s.uniq("proposed"),
+	})
+	if err != nil {
+		t.Fatalf("RequestRoom: %v", err)
+	}
+	s.owner(t, cockpitapi.RoomOwnerDeleteSeat, cockpitapi.RoomOwnerRequest{Seat: seat})
+	reqs, err := s.readClient().ListRoomRequests(s.ctx(t), "")
+	if err != nil {
+		t.Fatalf("ListRoomRequests: %v", err)
+	}
+	for _, r := range reqs {
+		if r.ID == resp.Request.ID {
+			if r.Status != cockpitapi.RequestStatusDenied {
+				t.Errorf("the request of a deleted seat is %q, want %q", r.Status, cockpitapi.RequestStatusDenied)
+			}
+			return
+		}
+	}
+	t.Errorf("request %s is not listed after its seat was deleted", resp.Request.ID)
 }

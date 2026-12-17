@@ -158,6 +158,12 @@ var brokenRules = []struct{ rule, caseName string }{
 	{"pause-noop-409", "owner-pause-and-close"},
 	{"post-closed-ok", "owner-pause-and-close"},
 	{"human-no-origin-check", "owner-actions-with-a-human-session"},
+	{"closed-room-owner-ok", "a-closed-room-refuses-owner-actions-but-close-and-dismiss"},
+	{"closed-room-dismiss-409", "a-closed-room-refuses-owner-actions-but-close-and-dismiss"},
+	{"end-keeps-running", "close-remove-and-leave-end-a-running-turn"},
+	{"end-always-silent", "close-remove-and-leave-end-a-running-turn"},
+	{"confirm-create-needs-every-seat", "confirming-a-create-skips-seats-deleted-since"},
+	{"delete-seat-keeps-requests", "deleting-a-seat-denies-its-pending-requests"},
 }
 
 func TestConformanceRoomsCasesFailWhenTheirRuleIsBroken(t *testing.T) {

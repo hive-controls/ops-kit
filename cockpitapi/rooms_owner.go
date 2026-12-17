@@ -17,6 +17,9 @@ package cockpitapi
 // (pause of a paused room, mute of a muted seat, close of a closed room), so a
 // repeat is harmless; RoomOwnerSend is idempotent on its ID. Every committed
 // action publishes a StreamEventRooms wake with the room's id.
+//
+// A closed room refuses every owner action on it with 409 except
+// RoomOwnerClose (already in effect) and RoomOwnerDismiss (contract 1.6).
 const (
 	// RoomOwnerCreate: Name (required, at most RoomMaxNameBytes), Purpose (at
 	// most RoomMaxPurposeBytes), Members (seat handles, at most RoomMaxMembers),
@@ -32,7 +35,10 @@ const (
 	// the seat is already a member, or the room is closed or at RoomMaxMembers.
 	RoomOwnerAddMember = "add_member"
 	// RoomOwnerRemoveMember: Room, Seat. The seat cannot rejoin by itself; its
-	// queued turn in the room is cancelled.
+	// queued turn in the room is cancelled, and its running turn there ends
+	// (contract 1.6): TurnReplied when the seat posted in the room since the
+	// turn started, else TurnSilent. Closing the room and leaving it
+	// (RouteRoomsLeave) end a running turn the same way.
 	RoomOwnerRemoveMember = "remove_member"
 	// RoomOwnerSend: Room, Text (required, at most RoomMaxTextBytes) and ID
 	// (required, 400 without it: the idempotency key; a repeat with the same ID
@@ -54,14 +60,15 @@ const (
 	// resuming starts nothing.
 	RoomOwnerPause = "pause"
 	// RoomOwnerClose: Room. The room becomes closed for good, its queued turns
-	// are cancelled, and its transcript and latest brief stay readable.
+	// are cancelled, its running turns end as RoomOwnerRemoveMember says
+	// (contract 1.6), and its transcript and latest brief stay readable.
 	RoomOwnerClose = "close"
 	// RoomOwnerMute: Room, Seat, On (required). A muted seat gets no turn and
 	// cannot post; muting cancels its queued turn in the room.
 	RoomOwnerMute = "mute"
 	// RoomOwnerDeleteSeat: Seat. Removes the seat and its memberships; its
 	// messages and turns stay, they hold the handle as text. 409 while the seat
-	// has a running turn.
+	// has a running turn. Its pending requests are denied (contract 1.6).
 	RoomOwnerDeleteSeat = "delete_seat"
 	// RoomOwnerSetBudget: Room, Budget (0 to RoomMaxTurnBudget). Also resets the
 	// turns used and the budget refusal.
@@ -72,8 +79,10 @@ const (
 	RoomOwnerDismiss = "dismiss"
 	// RoomOwnerConfirmRequest: Request. Approves a pending request: a join adds
 	// the seat as a member, a create makes the room with the requester and the
-	// members it proposed. The reply's Request is the decided request and Room
-	// the room it joined or made. 409 unless the request is pending.
+	// members it proposed that still exist: a proposed seat deleted since is
+	// skipped, not an error (contract 1.6). The reply's Request is the decided
+	// request and Room the room it joined or made. 409 unless the request is
+	// pending.
 	RoomOwnerConfirmRequest = "confirm_request"
 	// RoomOwnerDenyRequest: Request, Reason (optional, at most RoomMaxNoteBytes).
 	// 409 unless the request is pending.

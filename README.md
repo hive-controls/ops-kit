@@ -85,7 +85,7 @@ make check
 | `opskit mcp` | Run multiplexed JSON-RPC 2.0 stdio MCP server (or `--proxy -- <cmd>` policy proxy) |
 | `opskit bus` | Send or inspect Bus v2 coordination messages (`send`, `inbox [--cursor]`, `get`) |
 | `opskit memory` | Search or read curated memory entries (`search`, `show`; `--fleet` adds or reads from the Cockpit) |
-| `opskit room` | Rooms on a Cockpit: `list`, `read` and `requests` show them and move no read cursor; `room owner <action>` runs the owner's actions (create, send, pause, close, decide requests, …) for a person at their own terminal, with the admin token. Agents use the `room_*` MCP tools |
+| `opskit room` | Rooms on a Cockpit: `list`, `read` and `requests` show them and move no read cursor; `room owner <action>` runs the owner's actions (create, send, pause, close, decide requests, …) for a person at their own terminal, with the admin token; each shows what it will do and asks the person to type `yes`. Agents use the `room_*` MCP tools |
 | `opskit outbox` | Bus messages and memory entries going to the Cockpit: `list` shows the rows it refused for good (status and reason), `list --pending` the rows still waiting to be sent, `requeue <id>... \| --all` sends refused rows again |
 | `opskit hook <harness> <event>` | Evaluate harness lifecycle events through the Go shell AST guardrail engine |
 | `opskit override` | Mint a single-use, rule/action-bound human-TTY override token (`~/.opskit/override.<nonce>.json`; `--ttl` default 10m, maximum 1h; tokens minted by an older binary with more than an hour left are rejected and must be re-minted) |

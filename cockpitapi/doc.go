@@ -159,7 +159,12 @@ import "time"
 // RouteRoomsRequestConfirm belongs to CapabilityRooms; and a turn the owner
 // forced (RoomOwnerForceTurn) is never skipped for having nothing unread, with
 // its trigger reported to the seat (optional RelayTurn.Trigger and
-// ReadRoomResponse.TurnTrigger). No 1.5 request or type changed its JSON.
+// ReadRoomResponse.TurnTrigger). It also states four rules of the owner
+// actions: a closed room refuses every owner action on it except close and
+// dismiss with 409; closing a room, removing a member and leaving
+// (RouteRoomsLeave) end the seat's running turn in the room; confirming a
+// create request skips proposed seats that no longer exist; deleting a seat
+// denies its pending requests. No 1.5 request or type changed its JSON.
 //
 // 1.5 adds rooms, all additive: the transcript route (GET RouteRooms + "/<id>" +
 // RoomsMessagesSuffix, RoomMessagesResponse), the owner actions (RouteRoomsOwner,
