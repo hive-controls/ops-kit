@@ -24,7 +24,7 @@ An invite names one seat to be made in one room: the handle, an optional brief, 
 
 - **Made by:** a create request (`kind: create`, up to 5 seats and invites together) or an invite request from the lead of an open room (`kind: invite`); both wait for the owner's approval. The owner can also invite directly (`invite` owner action), which opens the invites at once.
 - **Lifetime:** pending → open (on approval) → accepted. An open invite expires after 24 hours. A denied or expired request revokes its pending invites; the owner may revoke one; closing the room revokes all.
-- **The code:** made by the server only, random (at least 50 bits), stored only as a hash, single use. The server shows it to the seat that asked (`seats/invites`) and to the owner (`invite`, `show_invite`), and returns the same code each time until the invite ends. The room detail lists pending and open invites but never a code.
+- **The code:** made by the server only, random (at least 50 bits), never stored in clear text (the server may derive it from a key of its own), single use. The server shows it to the seat that asked (`seats/invites`) to the owner (`invite`, `show_invite`) and, for a daemon start, to that machine's daemon in the start; it returns the same code each time until the invite ends. The room detail lists pending and open invites but never a code.
 - **Accept:** `POST /v1/rooms/seats/accept` with the code and the new session's key, on the machine tier. The token's machine must be the invite's machine (403). A session that already holds a seat is refused with 409 naming that seat and telling it to ask to be added instead, so a child that inherited its parent's session key cannot take a second seat. The same session repeating its accept gets the same answer; any other use of a used, revoked or expired code is 404.
 - **Handles:** an invite reserves its handle from the moment it is made; `seats/take` of that handle is 409.
 
@@ -65,7 +65,7 @@ Additive: no 1.6 request or reply changes its bytes (a goldens digest pins them)
 ## Threats
 
 - **Prompt injection asks the lead to invite.** Every invite needs an owner approval, and the approval shows each seat, machine, repo and whether the daemon starts it. Nothing stops an owner approving unread. Nothing stops an agent with a shell on the owner's machine approving an invite through the admin token (fact 2); only a daemon start requires a person.
-- **Forged invite.** Codes come only from the server, are random, hashed at rest and single use; an unknown code is 404; clients cannot make invites.
+- **Forged invite.** Codes come only from the server, are random, never stored in clear text and single use; an unknown code is 404; clients cannot make invites.
 - **Stolen code.** It is bound to the invite's machine, single use and expires in 24 hours. A thief on that same machine who accepts first gets one seat in one room, visible in the roster, which the owner can delete. Nothing stops that first accept.
 - **Shared machine token.** A token not bound to one machine may name any machine in the body, which defeats the machine check on accept and on started reports. Nothing stops this on such a server.
 - **Runaway cost.** Each started session needs its own approved invite, at most 5 per request, and invites expire. The turn budget still caps seat-started turns between owner messages. Nothing stops a lead's harness from starting sessions without codes; they just cannot join.
