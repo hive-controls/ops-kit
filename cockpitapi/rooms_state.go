@@ -123,24 +123,27 @@ func ReservedHandle(h string) bool {
 //     against it. PostRoomResponse.Notes says when an ask went to the lead, and
 //     when it went to the owner because the lead cannot answer.
 //  2. An ask to the lead is no prompt. It starts a turn for the lead as a
-//     mention would (the same rules, the same budget), and is answered by a
-//     later message of the lead or of the owner that mentions the asker, or
-//     dismissed by the owner.
+//     mention would (the same rules, the same budget).
 //  3. Nobody left to act. An open ask to the lead becomes the owner's (AskTo
 //     empty) as soon as no turn is queued or running in the room, and at once
 //     when the lead is muted or stops being the lead; while a turn is queued or
 //     running, it waits. The change is stored with the write that ends the last
 //     turn; when a time limit ends it, a read already shows the ask as the
-//     owner's. An ask that is the owner's stays the owner's; the lead may still
-//     answer it.
-//  4. Forwards (PostRoomRequest.Forward). A forward is an ask to the owner and
-//     answers nothing: not the ask it forwards, even when it mentions the asker,
-//     nor the asks of other seats it mentions. An ask with an open forward is
-//     never a prompt itself. The two end together: the owner's answer that
-//     mentions the lead or the asker ends both and gives the asker a turn, and
-//     dismissing either ends both. One exception: when the forward's author is
-//     deleted, the forward is dismissed and the ask it forwards becomes the
-//     owner's.
+//     owner's. An ask that is the owner's stays the owner's.
+//  4. Forwards (PostRoomRequest.Forward). A forward is an ask to the owner. An
+//     ask with an open forward is never a prompt itself. The two end together:
+//     the owner's answer that mentions the lead or the asker ends both and gives
+//     the asker a turn, and dismissing either ends both. One exception: when
+//     the forward's author is deleted, the forward is dismissed and the ask it
+//     forwards becomes the owner's.
+//  5. Who answers. A post of the lead that mentions a seat answers that seat's
+//     open asks only if they went to that lead (AskTo was the lead when posted,
+//     also if handed back to the owner since) and have no open forward. It
+//     never answers an ask that went straight to the owner, nor a forward, and
+//     a post that is itself a forward answers nothing. Once an ask is
+//     forwarded, only the owner's answer or dismissal settles it, or the end of
+//     its forward. The owner may answer (by mentioning the asker) or dismiss an
+//     ask that is still with the lead.
 //
 // Failed turns and a spent budget still wait on the owner.
 const (

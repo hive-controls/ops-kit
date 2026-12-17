@@ -134,4 +134,5 @@ RoomOwnerRequestInvite	{"invites":[{"machine_id":"m","seat":"s"}],"room":"r"}
 RoomOwnerRequestRevokeInvite	{"invite":"inv-1"}
 RoomOwnerRequestSetLead	{"room":"r","seat":"lead"}
 ReadRoomResponseAsks	{"asks":[{"id":4,"author":"a","seq":4,"text":"t","at":"2026-01-02T03:04:05Z"}]}
+ReadRoomResponseLead	{"lead":"lead"}
 RoomOwnerResponseInvites	{"room":"r","invites":[{"id":"inv-1","status":"open","code":"c0de","machine_id":"m","seat":"s"}]}

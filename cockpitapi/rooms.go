@@ -233,7 +233,10 @@ type RoomDetailResponse struct {
 // room's lead, oldest first, at most 20, in every read while they are open,
 // whether or not their message is in Messages: ID and Seq are the message's
 // seq, Author the asker, At its time, Text at most its first 200 bytes, cut on
-// a rune boundary. Absent for any other seat and when there are none.
+// a rune boundary. Absent for any other seat and when there are none. Lead
+// (contract 1.7, optional) is the handle of the room's lead in every read of
+// every member, a peek and a read with nothing new included; absent when no
+// seat leads.
 type ReadRoomResponse struct {
 	Text     string              `json:"text,omitempty"`
 	Messages []RoomMessageRecord `json:"messages,omitempty"`
@@ -244,6 +247,7 @@ type ReadRoomResponse struct {
 	// TurnTrigger: see the type comment.
 	TurnTrigger string        `json:"turn_trigger,omitempty"`
 	Asks        []RoomPinLine `json:"asks,omitempty"`
+	Lead        string        `json:"lead,omitempty"`
 }
 
 // PostRoomRequest posts a room message; ID makes the post idempotent. ID, Text

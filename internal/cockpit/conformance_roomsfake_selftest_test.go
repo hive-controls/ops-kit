@@ -446,8 +446,10 @@ func (f *roomsFake) append(room *fkRoom, m fkMsg) int {
 			if q.forward != 0 && !f.brk["forward-no-asker-turn"] {
 				reached = append(reached, room.msgs[q.forward-1].author)
 			}
-		case m.kind == cockpitapi.MessageKindSeat && contains(m.mentions, q.author) &&
-			(q.askTo == m.author || q.wentTo == m.author && room.lead == m.author && !f.brk["handed-ask-not-answerable-by-lead"]):
+		case m.kind == cockpitapi.MessageKindSeat && contains(m.mentions, q.author) && q.forward == 0 &&
+			(!room.forwarded(q.seq) || f.brk["lead-answers-forwarded"]) &&
+			(q.askTo == m.author || q.wentTo == m.author && room.lead == m.author && !f.brk["handed-ask-not-answerable-by-lead"] ||
+				room.lead == m.author && f.brk["lead-answers-owner-asks"]):
 			f.endAsk(room, q, cockpitapi.AskAnswered)
 		}
 	}
@@ -621,7 +623,10 @@ func (f *roomsFake) seatRead(w http.ResponseWriter, seat *fkSeat, in cockpitapi.
 	if !peek && !f.brk["read-never-moves-cursor"] || peek && f.brk["peek-moves-cursor"] {
 		room.read[seat.handle] = room.last()
 	}
-	resp := cockpitapi.ReadRoomResponse{Messages: records(out), Skipped: skipped, Asks: f.leadAsks(room, seat.handle, out)}
+	resp := cockpitapi.ReadRoomResponse{Messages: records(out), Skipped: skipped, Asks: f.leadAsks(room, seat.handle, out), Lead: room.lead}
+	if f.brk["read-lead-only-to-lead"] && seat.handle != room.lead || f.brk["read-lead-only-with-news"] && len(out) == 0 {
+		resp.Lead = ""
+	}
 	if !peek && !f.brk["wait-stale-after-read"] && seat.wake == cockpitapi.WakeKindPoll {
 		for _, t := range f.turns {
 			if t.room == room.id && t.seat == seat.handle && t.status == cockpitapi.TurnQueued && f.start(t, unread, "read-skips-forced") && !f.brk["read-no-trigger"] {
