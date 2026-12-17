@@ -20,7 +20,7 @@ Three facts from the code shape the design:
 
 ### 1. The invite
 
-An invite names one seat to be made in one room: the handle, an optional brief, the machine, an optional repo and, only for a daemon start, `auto_start` with optional `provider` and `model`. Every name field follows the safe-id rule. An invite **never carries a command, a path, a flag or an environment**; what runs is decided by the machine that starts it.
+An invite names one seat to be made in one room: the handle, an optional brief, the machine, an optional repo and, only for a daemon start, `auto_start` with optional `provider` and `model`, both or neither. Every name field follows the safe-id rule. An invite **never carries a command, a path, a flag or an environment**; what runs is decided by the machine that starts it.
 
 - **Made by:** a create request (`kind: create`, up to 5 seats and invites together) or an invite request from the lead of an open room (`kind: invite`); both wait for the owner's approval. Only the owner approves: the seat route `request/confirm` is 403. A request never changes after it is made; a repeat is a duplicate only with equal invites, else 409 naming the pending request. The owner can also invite directly (`invite` owner action), which opens the invites at once.
 - **Lifetime:** pending → open (on approval) → accepted. An open invite expires after 24 hours. A denied or expired request revokes its pending invites; the owner may revoke one; closing the room revokes all; deleting the seat that asked revokes its invites (a session that takes over a silent seat keeps them). `show_invite` and `revoke_invite` still work on a closed room.
