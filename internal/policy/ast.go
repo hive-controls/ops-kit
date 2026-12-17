@@ -48,6 +48,16 @@ type scan struct {
 	canons    map[string]*paths.Canonicalizer
 	cwdMoved  bool // a cd or pushd ran earlier in the call: later relative paths have no known place
 
+	// psNames: the call's text is PowerShell, so its cmdlet names join the rule tables (psSecretReaders and the
+	// like); a bash call never sees them. work is what reading PowerShell has spent of psBudget.
+	psNames    bool
+	work       int
+	overBudget bool
+	noBraces   bool // the command being judged was run by PowerShell or cmd.exe, which do not expand braces
+
+	memo        *paths.Memo // file-system answers for this decision, shared by every path it resolves
+	memoCharged int         // the memo's lookups already charged to work
+
 	findings []ruleFinding
 	seen     map[string]bool
 }
@@ -165,29 +175,32 @@ func (s *scan) walkStmt(stmt *syntax.Stmt, env map[string]string, depth int, bas
 			continue
 		}
 		if redir.Word != nil {
-			// A word that cannot be resolved is judged by its literal text, as an argument is.
 			target, ok := resolveWord(redir.Word, env)
-			if what, hit := s.guardFile(baseDir, target, redirPosition(redir.Op)); hit {
-				s.add(&ruleFinding{
-					RuleID:    ruleOverrideTamper,
-					Reason:    fmt.Sprintf("shell redirection targets %s %q", what, target),
-					ActionKey: "override-tamper:redir",
-					Guidance:  guardGuidance,
-				})
-			}
-			if ok {
-				if isSecretTarget(baseDir, target, s.pol.ExtraSecretPaths) {
-					s.add(&ruleFinding{
-						RuleID:    ruleSecretFileAccess,
-						Reason:    fmt.Sprintf("shell redirection references protected secret file %q", target),
-						ActionKey: "secret:redir:" + target,
-					})
-				}
-			}
+			s.checkRedirTarget(baseDir, target, ok, redirPosition(redir.Op))
 		}
 	}
 
 	s.walkCmd(stmt.Cmd, env, depth+1, baseDir)
+}
+
+// checkRedirTarget judges the target of a redirection. A word that cannot be resolved is judged by its literal
+// text for the guard's files, as an argument is; a secret file only when it resolved.
+func (s *scan) checkRedirTarget(baseDir, target string, ok bool, pos guardPosition) {
+	if what, hit := s.guardFile(baseDir, target, pos); hit {
+		s.add(&ruleFinding{
+			RuleID:    ruleOverrideTamper,
+			Reason:    fmt.Sprintf("shell redirection targets %s %q", what, target),
+			ActionKey: "override-tamper:redir",
+			Guidance:  guardGuidance,
+		})
+	}
+	if ok && isSecretTargetMemo(s.lookups(), baseDir, target, s.pol.ExtraSecretPaths) {
+		s.add(&ruleFinding{
+			RuleID:    ruleSecretFileAccess,
+			Reason:    fmt.Sprintf("shell redirection references protected secret file %q", target),
+			ActionKey: "secret:redir:" + target,
+		})
+	}
 }
 
 func (s *scan) walkCmd(cmd syntax.Command, env map[string]string, depth int, baseDir string) {

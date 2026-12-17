@@ -677,15 +677,15 @@ var claudeHookEvents = []string{"SessionStart", "PreToolUse", "PostToolUse", "St
 // `opskit doctor` both read it. Claude Code runs a PreToolUse command hook that times out, crashes
 // or cannot start as "continue" unless the hook carries "onFailure": "block" (vendor hooks
 // reference, ADR-0009 C15), so the projection writes it on opskit's PreToolUse hook only.
-// Its PowerShell tool is not in the matcher.
+// Its PowerShell tool is hooked and its text read as PowerShell (internal/hookrt's dialect table).
 var claudeHookFloor = harness.HookFloor{
 	Tools: []harness.ToolFloor{
 		{Tool: "Bash", Hooked: true},
+		{Tool: "PowerShell", Hooked: true},
 		{Tool: "Read", Hooked: true},
 		{Tool: "Edit", Hooked: true},
 		{Tool: "Write", Hooked: true},
 		{Tool: "MultiEdit", Hooked: true},
-		{Tool: "PowerShell", Hooked: false},
 		{Tool: harness.AnyOtherTool, Hooked: false},
 	},
 	OnCrash:         harness.FailureBlocks,

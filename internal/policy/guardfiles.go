@@ -115,9 +115,26 @@ func guardNameOf(base string) (string, bool) {
 	return "", false
 }
 
-// expandBraces expands shell brace alternatives ("{a,b}") in s, up to limit results; a word without them is
-// returned as it is.
+// maxGlobBytes is the longest word expand matches against the file system.
+const maxGlobBytes = 4096
+
+// braceWork bounds the characters one brace expansion may scan, however many alternatives the word holds: past it
+// the alternatives found so far are returned, as past limit results (an expansion of JSON text, which is full of
+// braces and commas, would otherwise grow with the product of its groups).
+const braceWork = 1 << 18
+
+// expandBraces expands shell brace alternatives ("{a,b}") in s, up to limit results and braceWork characters
+// scanned; a word without them is returned as it is.
 func expandBraces(s string, limit int) []string {
+	work := braceWork
+	return expandBracesWork(s, limit, &work)
+}
+
+func expandBracesWork(s string, limit int, work *int) []string {
+	*work -= len(s) + 1
+	if *work < 0 {
+		return []string{s}
+	}
 	open := strings.IndexByte(s, '{')
 	if open < 0 {
 		return []string{s}
@@ -138,7 +155,7 @@ func expandBraces(s string, limit int) []string {
 			if depth == 0 {
 				if alts == nil { // "{x}" is not an expansion: keep it, expand what follows
 					var out []string
-					for _, r := range expandBraces(s[i+1:], limit) {
+					for _, r := range expandBracesWork(s[i+1:], limit, work) {
 						out = append(out, s[:i+1]+r)
 					}
 					return out
@@ -146,7 +163,10 @@ func expandBraces(s string, limit int) []string {
 				alts = append(alts, s[start:i])
 				var out []string
 				for _, a := range alts {
-					for _, r := range expandBraces(s[:open]+a+s[i+1:], limit) {
+					if *work < 0 {
+						return out
+					}
+					for _, r := range expandBracesWork(s[:open]+a+s[i+1:], limit, work) {
 						if len(out) >= limit {
 							return out
 						}
@@ -173,7 +193,7 @@ func (s *scan) canon(baseDir string) *paths.Canonicalizer {
 		cwd = abs
 	}
 	home, _ := os.UserHomeDir()
-	c := paths.NewCanonicalizer(paths.Options{Cwd: cwd, Home: home, Deadline: time.Now().Add(paths.DefaultTimeout)})
+	c := paths.NewCanonicalizer(paths.Options{Cwd: cwd, Home: home, Deadline: time.Now().Add(paths.DefaultTimeout), Memo: s.lookups()})
 	s.canons[baseDir] = c
 	return c
 }
@@ -354,12 +374,30 @@ func (s *scan) guardFile(baseDir, p string, pos guardPosition) (string, bool) {
 	return "", false
 }
 
+// globDir is the directory part of a glob pattern before its first wildcard, "." when there is none.
+func globDir(pattern string) string {
+	i := strings.IndexAny(pattern, "*?[")
+	j := strings.LastIndexAny(pattern[:max(i, 0)], `/\`)
+	if j < 0 {
+		return "."
+	}
+	if j == 0 || j == 1 && (pattern[0] == '/' || pattern[0] == '\\') {
+		return pattern[:j+1]
+	}
+	return pattern[:j]
+}
+
 // expand returns the names a word stands for once the shell expanded its braces and, where the place is known,
 // its glob against the working directory. A glob that matches nothing stays as written, as the shell leaves it.
 func (s *scan) expand(baseDir, word string) []string {
 	var out []string
-	for _, alt := range expandBraces(word, 64) {
-		if !strings.ContainsAny(alt, "*?[") || !s.placeKnown(alt) {
+	alts := []string{word}
+	if !s.noBraces { // PowerShell and cmd.exe have no brace expansion
+		alts = expandBraces(word, 64)
+	}
+	for _, alt := range alts {
+		// No path is longer than maxGlobBytes, so a longer word (JSON text, say) is never globbed.
+		if !strings.ContainsAny(alt, "*?[") || len(alt) > maxGlobBytes || !s.placeKnown(alt) {
 			out = append(out, alt)
 			continue
 		}
@@ -369,6 +407,12 @@ func (s *scan) expand(baseDir, word string) []string {
 			pattern = home + pattern[1:]
 		} else if !isAbsAnyOS(pattern) && baseDir != "" {
 			pattern = filepath.Join(baseDir, pattern)
+		}
+		// A glob is never listed on the network (a UNC path, a network drive or mount): the resolver's rule, so
+		// that text cannot make the hook wait on, or send credentials to, another host.
+		if s.canon(baseDir).Canonicalize(globDir(pattern)).Reason == paths.ReasonNetwork {
+			out = append(out, alt)
+			continue
 		}
 		matches, err := filepath.Glob(pattern)
 		if err != nil || len(matches) == 0 {
@@ -404,6 +448,9 @@ func topNames(baseDir, dir string) ([]string, bool) {
 // Invoke-WebRequest -OutFile, and the directory tar -C and unzip -d extract into. Every other argument is read at
 // most. Only these writers are known (SECURITY.md limit 9).
 func (s *scan) writes(norm string, args []string, baseDir string) []written {
+	if s.psNames && norm == "tee-object" {
+		norm = "tee"
+	}
 	var out []written
 	add := func(word string, creates bool) {
 		for _, p := range s.expand(baseDir, word) {

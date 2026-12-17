@@ -6,6 +6,7 @@ import (
 	"path"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -50,6 +51,51 @@ type Options struct {
 	// Deadline is when the decision must be made; zero means none. A path whose lookups are not done by then is
 	// not understood, and the Canonicalizer makes no more lookups.
 	Deadline time.Time
+	// Memo, when set, holds the answers of lookups across Canonicalizers of one decision, so the same component is
+	// looked at once per decision rather than once per path. Each Canonicalizer still has its own cap and
+	// deadline, charged for the lookups it makes itself.
+	Memo *Memo
+}
+
+// Memo remembers file-system answers for the Canonicalizers of one decision (Options.Memo). It is safe for the
+// concurrent use an abandoned lookup can make of it.
+type Memo struct {
+	mu     sync.Mutex
+	lstats map[string]lstatMemo
+	links  map[string]linkMemo
+	longs  map[string]linkMemo
+	drives map[string]bool
+	misses int
+
+	defaults map[string][2]string // NewDefaultCanonicalizer's absolute working directory and home, by its argument
+}
+
+// NewMemo returns an empty Memo.
+func NewMemo() *Memo {
+	return &Memo{lstats: map[string]lstatMemo{}, links: map[string]linkMemo{}, longs: map[string]linkMemo{}, drives: map[string]bool{}, defaults: map[string][2]string{}}
+}
+
+// Lookups is how many file-system lookups were made through the Memo (answers from memory are not counted).
+func (m *Memo) Lookups() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.misses
+}
+
+func memoGet[V any](m *Memo, table map[string]V, k string) (V, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v, ok := table[k]
+	return v, ok
+}
+
+func memoPut[V any](m *Memo, table map[string]V, k string, v V, lookup bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	table[k] = v
+	if lookup {
+		m.misses++
+	}
 }
 
 // Resolution is the answer for one path: either it is resolved, or it is not understood and says why.
@@ -112,15 +158,13 @@ type Canonicalizer struct {
 
 	lookups atomic.Int64 // distinct lookups charged
 
-	// Caches, touched only by the goroutine running a resolution (an abandoned one is never followed by another,
-	// because a call after the deadline answers before it starts one).
+	// Caches: the mount table, touched only by the goroutine running a resolution (an abandoned one is never
+	// followed by another, because a call after the deadline answers before it starts one), and the lookups'
+	// answers, which may be shared by the Canonicalizers of one decision (Options.Memo).
 	mounts       []mountEntry
 	mountsErr    error
 	mountsLoaded bool
-	drives       map[string]bool
-	lstats       map[string]lstatMemo
-	links        map[string]linkMemo
-	longs        map[string]linkMemo
+	memo         *Memo
 }
 
 type lstatMemo struct {
@@ -137,7 +181,10 @@ type linkMemo struct {
 func NewCanonicalizer(o Options) *Canonicalizer { return newCanonicalizer(o, nativeFS()) }
 
 func newCanonicalizer(o Options, ops fsOps) *Canonicalizer {
-	c := &Canonicalizer{goos: o.GOOS, home: o.Home, limit: o.MaxLookups, deadline: o.Deadline, fs: ops}
+	c := &Canonicalizer{goos: o.GOOS, home: o.Home, limit: o.MaxLookups, deadline: o.Deadline, fs: ops, memo: o.Memo}
+	if c.memo == nil {
+		c.memo = NewMemo()
+	}
 	if c.goos == "" {
 		c.goos = hostGOOS
 	}
@@ -288,14 +335,11 @@ func (c *Canonicalizer) remote(vol string) bool {
 		return false
 	}
 	key := strings.ToLower(vol)
-	if v, ok := c.drives[key]; ok {
+	if v, ok := memoGet(c.memo, c.memo.drives, key); ok {
 		return v
 	}
-	if c.drives == nil {
-		c.drives = map[string]bool{}
-	}
 	v := c.fs.remoteDrive(key)
-	c.drives[key] = v
+	memoPut(c.memo, c.memo.drives, key, v, false)
 	return v
 }
 
@@ -353,49 +397,40 @@ func (c *Canonicalizer) spend() (Reason, string) {
 
 // lstat is the file system's Lstat of lp, made once per Canonicalizer.
 func (c *Canonicalizer) lstat(lp string) (fs.FileInfo, error, Reason, string) {
-	if m, ok := c.lstats[lp]; ok {
+	if m, ok := memoGet(c.memo, c.memo.lstats, lp); ok {
 		return m.info, m.err, ReasonNone, ""
 	}
 	if r, d := c.spend(); r != ReasonNone {
 		return nil, nil, r, d
 	}
 	info, err := c.fs.lstat(lp)
-	if c.lstats == nil {
-		c.lstats = map[string]lstatMemo{}
-	}
-	c.lstats[lp] = lstatMemo{info, err}
+	memoPut(c.memo, c.memo.lstats, lp, lstatMemo{info, err}, true)
 	return info, err, ReasonNone, ""
 }
 
 // readlink is the file system's Readlink of lp, made once per Canonicalizer.
 func (c *Canonicalizer) readlink(lp string) (string, error, Reason, string) {
-	if m, ok := c.links[lp]; ok {
+	if m, ok := memoGet(c.memo, c.memo.links, lp); ok {
 		return m.target, m.err, ReasonNone, ""
 	}
 	if r, d := c.spend(); r != ReasonNone {
 		return "", nil, r, d
 	}
 	target, err := c.fs.readlink(lp)
-	if c.links == nil {
-		c.links = map[string]linkMemo{}
-	}
-	c.links[lp] = linkMemo{target, err}
+	memoPut(c.memo, c.memo.links, lp, linkMemo{target, err}, true)
 	return target, err, ReasonNone, ""
 }
 
 // longName is the file system's long form of the 8.3 path lp, made once per Canonicalizer.
 func (c *Canonicalizer) longName(lp string) (string, error, Reason, string) {
-	if m, ok := c.longs[lp]; ok {
+	if m, ok := memoGet(c.memo, c.memo.longs, lp); ok {
 		return m.target, m.err, ReasonNone, ""
 	}
 	if r, d := c.spend(); r != ReasonNone {
 		return "", nil, r, d
 	}
 	long, err := c.fs.longName(lp)
-	if c.longs == nil {
-		c.longs = map[string]linkMemo{}
-	}
-	c.longs[lp] = linkMemo{long, err}
+	memoPut(c.memo, c.memo.longs, lp, linkMemo{long, err}, true)
 	return long, err, ReasonNone, ""
 }
 

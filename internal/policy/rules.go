@@ -25,7 +25,7 @@ func (s *scan) toolPaths(toolName string, ps []string, baseDir string) {
 				Guidance:  guardGuidance,
 			})
 		}
-		if isSecretTarget(baseDir, p, s.pol.ExtraSecretPaths) {
+		if isSecretTargetMemo(s.lookups(), baseDir, p, s.pol.ExtraSecretPaths) {
 			guidance := "reference secrets via equip.yaml secret refs instead of reading credential files directly"
 			if isSettingsLocalPath(p) {
 				guidance = "use 'opskit adopt --dry-run' or inspect settings.local.json directly as a human; direct agent reads are blocked because local settings may hold tokens"
@@ -46,10 +46,22 @@ func isSettingsLocalPath(p string) bool {
 }
 
 func isSecretTarget(baseDir, candidate string, extraSecrets []string) bool {
-	if paths.IsSecretPathResolved(baseDir, candidate) {
+	return isSecretTargetMemo(nil, baseDir, candidate, extraSecrets)
+}
+
+func isSecretTargetMemo(m *paths.Memo, baseDir, candidate string, extraSecrets []string) bool {
+	if paths.IsSecretPathResolvedMemo(m, baseDir, candidate) {
 		return true
 	}
 	return matchesExtraSecret(candidate, extraSecrets)
+}
+
+// lookups is the decision's memo of file-system answers, made on first use.
+func (s *scan) lookups() *paths.Memo {
+	if s.memo == nil {
+		s.memo = paths.NewMemo()
+	}
+	return s.memo
 }
 
 func matchesExtraSecret(candidate string, extraSecrets []string) bool {
@@ -99,7 +111,7 @@ secretLoop:
 			continue
 		}
 		for _, candidate := range extractPathCandidates(arg) {
-			if isSecretTarget(baseDir, candidate, s.pol.ExtraSecretPaths) && isSecretAccessCommand(norm, arg) {
+			if isSecretTargetMemo(s.lookups(), baseDir, candidate, s.pol.ExtraSecretPaths) && (isSecretAccessCommand(norm, arg) || s.psNames && psSecretReaders[norm]) {
 				guidance := "use 'opskit exec-env' or safe template files (.env.example) instead of reading plaintext secrets"
 				if isSettingsLocalPath(candidate) {
 					guidance = "use 'opskit adopt --dry-run' or inspect settings.local.json directly as a human; direct agent reads are blocked because local settings may hold tokens"
@@ -125,6 +137,9 @@ secretLoop:
 	// Check destructive filesystem removal or formatting.
 	if !s.disabled["destructive-fs"] {
 		s.addAll(evaluateDestructiveFS(norm, args, baseDir, s.scopeRoot))
+		if s.psNames && psFormatCommands[norm] {
+			s.add(formattingFinding(norm))
+		}
 	}
 
 	// Check git bypass / destructive push operations.
@@ -286,7 +301,7 @@ func (s *scan) interpreterSnippet(norm, snippet, baseDir string) {
 			ActionKey: norm + ":rmtree",
 		})
 	}
-	if hit, ok := findInlineSecretReference(norm, snippet, baseDir, s.pol.ExtraSecretPaths); ok {
+	if hit, ok := findInlineSecretReference(s.lookups(), norm, snippet, baseDir, s.pol.ExtraSecretPaths); ok {
 		s.add(&ruleFinding{
 			RuleID:    ruleSecretFileAccess,
 			Reason:    fmt.Sprintf("%s inline script references secret material (%s)", norm, hit),
@@ -302,53 +317,71 @@ type inlineToken struct {
 	precededByExpr bool
 }
 
-func findInlineSecretReference(norm, snippet, baseDir string, extraSecrets []string) (string, bool) {
+func findInlineSecretReference(m *paths.Memo, norm, snippet, baseDir string, extraSecrets []string) (string, bool) {
+	isSecret := func(c string) bool { return isInlineSecretTarget(m, baseDir, c, extraSecrets) }
 	for _, tok := range scanInlineSnippetTokens(norm, snippet) {
-		if tok.quoted {
-			trimmed := strings.TrimSpace(tok.text)
-			if trimmed == "" {
-				continue
-			}
-			if isInlineSecretTarget(baseDir, trimmed, extraSecrets) {
-				return trimmed, true
-			}
-			if stripped := strings.TrimLeft(trimmed, "<>+|"); stripped != trimmed && stripped != "" {
-				if isInlineSecretTarget(baseDir, stripped, extraSecrets) {
-					return stripped, true
-				}
-			}
-			for _, sub := range splitInlineSubTokens(trimmed) {
-				if isInlineSecretTarget(baseDir, sub, extraSecrets) {
-					return sub, true
-				}
-			}
-			continue
-		}
-		t := strings.TrimSpace(tok.text)
-		if t == "" {
-			continue
-		}
-		if matchesExtraSecret(t, extraSecrets) {
-			return t, true
-		}
-		if tok.precededByExpr && strings.HasPrefix(t, ".") {
-			continue
-		}
-		if looksLikeUnquotedPath(t) && isInlineSecretTarget(baseDir, t, extraSecrets) {
-			return t, true
+		if hit, ok := inlineSecretToken(tok, isSecret, extraSecrets); ok {
+			return hit, true
 		}
 	}
 	return "", false
 }
 
-func isInlineSecretTarget(baseDir, candidate string, extraSecrets []string) bool {
+// inlineSecretToken reports the secret file one token of inline code names, if any, by isSecret.
+func inlineSecretToken(tok inlineToken, isSecret func(string) bool, extraSecrets []string) (string, bool) {
+	if tok.quoted {
+		trimmed := strings.TrimSpace(tok.text)
+		if trimmed == "" {
+			return "", false
+		}
+		if isSecret(trimmed) {
+			return trimmed, true
+		}
+		if stripped := strings.TrimLeft(trimmed, "<>+|"); stripped != trimmed && stripped != "" {
+			if isSecret(stripped) {
+				return stripped, true
+			}
+		}
+		for _, sub := range splitInlineSubTokens(trimmed) {
+			if isSecret(sub) {
+				return sub, true
+			}
+		}
+		return "", false
+	}
+	t := strings.TrimSpace(tok.text)
+	if t == "" {
+		return "", false
+	}
+	if matchesExtraSecret(t, extraSecrets) {
+		return t, true
+	}
+	if tok.precededByExpr && strings.HasPrefix(t, ".") {
+		return "", false
+	}
+	if looksLikeUnquotedPath(t) && isSecret(t) {
+		return t, true
+	}
+	return "", false
+}
+
+func isInlineSecretTarget(m *paths.Memo, baseDir, candidate string, extraSecrets []string) bool {
 	if matchesExtraSecret(candidate, extraSecrets) {
 		return true
 	}
 	if isExemptEnvTemplate(baseDir, candidate) {
 		return false
 	}
-	return paths.IsSecretPathResolved(baseDir, candidate)
+	return paths.IsSecretPathResolvedMemo(m, baseDir, candidate)
+}
+
+// isNamedSecret is isInlineSecretTarget by the name alone, with no file-system lookup: the literal-name scan
+// judges names, not where links lead.
+func isNamedSecret(baseDir, candidate string, extraSecrets []string) bool {
+	if matchesExtraSecret(candidate, extraSecrets) {
+		return true
+	}
+	return !isExemptEnvTemplate(baseDir, candidate) && paths.IsSecretPath(candidate)
 }
 
 func isExemptEnvTemplate(baseDir, candidate string) bool {
@@ -402,6 +435,8 @@ func interpreterCommentSyntax(norm string) (hashComments, slashComments bool) {
 		return false, true
 	case "php":
 		return true, true
+	case "powershell":
+		return false, false
 	default:
 		return true, true
 	}
@@ -547,15 +582,19 @@ func splitInlineSubTokens(s string) []string {
 	return out
 }
 
+func formattingFinding(norm string) *ruleFinding {
+	return &ruleFinding{
+		RuleID:    "destructive-fs",
+		Reason:    fmt.Sprintf("filesystem formatting command %q is blocked", norm),
+		ActionKey: norm,
+	}
+}
+
 func evaluateDestructiveFS(norm string, args []string, baseDir, scopeRoot string) []*ruleFinding {
 	var out []*ruleFinding
 	switch norm {
 	case "mkfs", "mkfs.ext4", "mkfs.xfs", "mkfs.vfat", "format":
-		out = append(out, &ruleFinding{
-			RuleID:    "destructive-fs",
-			Reason:    fmt.Sprintf("filesystem formatting command %q is blocked", norm),
-			ActionKey: norm,
-		})
+		out = append(out, formattingFinding(norm))
 	case "dd":
 		for _, a := range args {
 			if strings.HasPrefix(strings.ToLower(a), "of=/dev/") {
@@ -651,16 +690,21 @@ func isCatastrophicTarget(target, baseDir, scopeRoot string) bool {
 		return false
 	}
 	cleaned := path.Clean(t)
+	if isDriveRoot(cleaned) && !strings.HasPrefix(t, ".") {
+		return true
+	}
 	if cleaned == "/" || cleaned == "/*" || cleaned == "*" || cleaned == "." || cleaned == ".." ||
 		cleaned == "~" || strings.HasPrefix(cleaned, "~/") && path.Clean(cleaned) == "~" ||
 		cleaned == "$HOME" || cleaned == "${HOME}" || strings.HasSuffix(strings.ToLower(cleaned), ":/") ||
 		cleaned == "$USERPROFILE" || cleaned == "%USERPROFILE%" {
 		return true
 	}
-	if strings.HasPrefix(t, "$HOME") || strings.HasPrefix(t, "${HOME}") || t == "~" || t == "~/" {
-		rest := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(t, "${HOME}"), "$HOME"), "~"), "/")
-		if rest == "" || rest == "*" {
-			return true
+	for _, home := range []string{"${HOME}", "$HOME", "${USERPROFILE}", "$USERPROFILE", "~"} {
+		if rest, ok := strings.CutPrefix(t, home); ok {
+			if rest = strings.TrimPrefix(rest, "/"); rest == "" || rest == "*" {
+				return true
+			}
+			break
 		}
 	}
 	sysRoots := map[string]bool{
@@ -680,6 +724,12 @@ func isCatastrophicTarget(target, baseDir, scopeRoot string) bool {
 		}
 	}
 	return false
+}
+
+// isDriveRoot reports a Windows drive root, or everything in it, as path.Clean leaves it ("C:", "C:/*").
+func isDriveRoot(cleaned string) bool {
+	l := strings.TrimSuffix(strings.ToLower(cleaned), "/*")
+	return len(l) == 2 && l[1] == ':' && l[0] >= 'a' && l[0] <= 'z'
 }
 
 // gitRunsHooks are the git subcommands that run git-gate's hooks.
