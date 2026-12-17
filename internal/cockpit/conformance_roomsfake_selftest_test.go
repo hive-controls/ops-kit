@@ -617,7 +617,7 @@ func (f *roomsFake) seatRead(w http.ResponseWriter, seat *fkSeat, in cockpitapi.
 	if !peek && !f.brk["read-never-moves-cursor"] || peek && f.brk["peek-moves-cursor"] {
 		room.read[seat.handle] = room.last()
 	}
-	resp := cockpitapi.ReadRoomResponse{Messages: records(out), Skipped: skipped}
+	resp := cockpitapi.ReadRoomResponse{Messages: records(out), Skipped: skipped, Asks: f.leadAsks(room, seat.handle, out)}
 	if !peek && !f.brk["wait-stale-after-read"] && seat.wake == cockpitapi.WakeKindPoll {
 		for _, t := range f.turns {
 			if t.room == room.id && t.seat == seat.handle && t.status == cockpitapi.TurnQueued && f.start(t, unread, "read-skips-forced") && !f.brk["read-no-trigger"] {

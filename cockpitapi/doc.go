@@ -160,7 +160,8 @@ import "time"
 // (RouteRoomsAccept, AcceptInviteRequest, AcceptInviteResponse) and the seat's
 // own invites (RouteRoomsSeatInvites, InviteListResponse); the room lead
 // (RoomSummary.Lead, the lead rules on the Ask* states, RoomMessageRecord.AskTo
-// and .Forward, PostRoomRequest.Forward); daemon starts
+// and .Forward, PostRoomRequest.Forward, and ReadRoomResponse.Asks, the lead's
+// open asks in every read); daemon starts
 // (RelayClaimRequest.StartSessions, RelayClaimResponse.Starts, RelayStart,
 // RouteRoomsRelayStarted, RelayStartResult); the owner actions invite,
 // show_invite, revoke_invite and set_lead; only the owner approves (the seat
