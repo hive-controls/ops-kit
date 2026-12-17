@@ -1,6 +1,6 @@
 # ADR-0009: Policy Floor Shell Analysis — One Refusing Walk over a Real Syntax Tree
 
-- **Status:** Accepted. Open row of Decision 3: Gemini CLI (not probed, documented only); it stays `unknown` (ask), see Maintainer Decisions, item 7
+- **Status:** Accepted; amended 2026-12-17: the full refusing walk is dropped, see [Amendment](#amendment-2026-12-17-step-4-outcome), which overrides the text above it where they differ. Open row of Decision 3: Gemini CLI (not probed, documented only); it stays `unknown` (ask), see Maintainer Decisions, item 7
 - **Date:** 2026-12-16 (proposed 2026-12-15)
 - **Scope:** How `internal/policy` decides whether a shell command an agent wants to run may touch protected paths or run destructive commands: the threat model, the rule ("refuse what is not understood"), one front-end per shell, the command table, the path model, the time budget, the usability cost, and the migration from today's analyser and from the draft.
 - **Relates to:** [ADR-0003](0003-phase3-ast-hooks-gitgate-proxy-migrate.md) Decision 1 (pure-Go shell AST engine), which this replaces in substance; [ADR-0008](0008-remote-approval-queue.md) (override tokens, hardening steps 1b/1c), whose override mechanism this reuses unchanged.
@@ -217,7 +217,7 @@ Five steps, about 7,000 lines including tests. **Order of work:** step 2 and ste
 
 ## Amendment (2026-12-17): Step 4 Outcome
 
-**Status of this amendment: Proposed, waiting for the maintainer.** It records what was measured; the maintainer has not decided yet.
+**Status of this amendment: Accepted by the maintainer, 2026-12-17.** It records what was measured and what was decided from it.
 
 **Three designs were built and measured** against one corpus of about 60,000 bash commands from real agent sessions (replayed privately, then deleted; none of it is in this repository):
 
@@ -249,4 +249,4 @@ Five steps, about 7,000 lines including tests. **Order of work:** step 2 and ste
 
 An owner who needs more than this should run the agent in a sandbox or a container with least-privilege credentials, as SECURITY.md advises.
 
-**Step 4 ends with these fixes.** If the maintainer accepts this amendment, Decision 2's walk, Decision 7's ask budget and Decision 9's step 4 row are withdrawn; `ast.go`, `unparsed-shell` and `indirect-shell-exec` stay; step 5b (cmd front-end) is unchanged.
+**Step 4 ends with these fixes.** Decision 2's walk, Decision 7's ask budget and Decision 9's step 4 row are withdrawn, and with them the rule `not-understood`; `ast.go`, `unparsed-shell` and `indirect-shell-exec` stay; step 5b (cmd front-end) is unchanged.
