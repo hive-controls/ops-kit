@@ -56,7 +56,6 @@ type ServerDeps struct {
 	mu                 sync.Mutex
 	registeredAgent    string
 	synthSessionID     string
-	roomSeatHandle     string
 	initRepoRoot       string
 	cachedSlugRoot     string
 	cachedSlugVal      string

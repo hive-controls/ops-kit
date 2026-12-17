@@ -1,0 +1,304 @@
+package rooms
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"regexp"
+	"strings"
+
+	"github.com/hive-controls/ops-kit/cockpitapi"
+	"github.com/hive-controls/ops-kit/internal/cockpit"
+)
+
+// ErrConflictingFilters: more than one of Seat, Listed and Closed was given; each
+// selects a different list.
+var ErrConflictingFilters = errors.New("--seat, --listed and --closed select different lists: give at most one")
+
+// ListInput selects which rooms List reads: the rooms of a seat (Seat, or all
+// rooms when empty), the joinable ones (Listed), or the closed ones (Closed).
+type ListInput struct {
+	Seat   string
+	Listed bool
+	Closed bool
+}
+
+func (in ListInput) check() error {
+	n := 0
+	for _, on := range []bool{strings.TrimSpace(in.Seat) != "", in.Listed, in.Closed} {
+		if on {
+			n++
+		}
+	}
+	if n > 1 {
+		return ErrConflictingFilters
+	}
+	return nil
+}
+
+// gate refuses a call the cached handshake proves the Cockpit cannot serve. With
+// no data directory there is no handshake cache and the client's own gate (which
+// reads the same cache) is the only one, as it has always been for the MCP tools.
+func gate(ctx context.Context, client *cockpit.Client, dataDir string, probe bool) (*cockpit.Gate, error) {
+	if strings.TrimSpace(dataDir) == "" {
+		if client == nil || !client.Configured() {
+			return nil, cockpit.ErrUnconfigured
+		}
+		return nil, nil
+	}
+	return cockpit.NewGate(ctx, client, dataDir, cockpitapi.CapabilityRooms, probe)
+}
+
+func interpret(ctx context.Context, g *cockpit.Gate, err error, item string) error {
+	if g == nil {
+		return err
+	}
+	return g.Interpret(ctx, err, item)
+}
+
+// List reads rooms: GET /v1/rooms (with the seat filter), /v1/rooms/listed, or
+// /v1/rooms?status=closed. With a dataDir the cached handshake gates the call and
+// a 404 reads as "not served"; the MCP tool passes none.
+func List(ctx context.Context, client *cockpit.Client, dataDir string, in ListInput) ([]cockpitapi.RoomSummary, error) {
+	if err := in.check(); err != nil {
+		return nil, err
+	}
+	g, err := gate(ctx, client, dataDir, false)
+	if err != nil {
+		return nil, err
+	}
+	var rooms []cockpitapi.RoomSummary
+	if in.Closed {
+		rooms, err = client.ListClosedRooms(ctx)
+	} else {
+		rooms, err = client.ListRooms(ctx, in.Seat, in.Listed)
+	}
+	if err != nil {
+		return nil, interpret(ctx, g, err, "")
+	}
+	if rooms == nil {
+		rooms = []cockpitapi.RoomSummary{}
+	}
+	return rooms, nil
+}
+
+// Requests reads GET /v1/rooms/requests?status=all for a seat ("" for every seat).
+func Requests(ctx context.Context, client *cockpit.Client, dataDir, seat string) ([]cockpitapi.RoomRequestSummary, error) {
+	g, err := gate(ctx, client, dataDir, false)
+	if err != nil {
+		return nil, err
+	}
+	reqs, err := client.ListRoomRequests(ctx, seat)
+	if err != nil {
+		return nil, interpret(ctx, g, err, "")
+	}
+	if reqs == nil {
+		reqs = []cockpitapi.RoomRequestSummary{}
+	}
+	return reqs, nil
+}
+
+// TranscriptInput selects a page of one room's transcript. A non-nil SinceSeq or
+// BeforeSeq is sent as given; Limit is sent when positive.
+type TranscriptInput struct {
+	Room      string
+	SinceSeq  *int
+	BeforeSeq *int
+	Limit     int
+}
+
+// Transcript is what a person watching a room reads: the room as GET
+// /v1/rooms/{id} describes it, and a page of its messages. Reading it moves no
+// seat's read cursor and writes nothing.
+type Transcript struct {
+	Room cockpitapi.RoomDetailResponse   `json:"room"`
+	Page cockpitapi.RoomMessagesResponse `json:"transcript"`
+}
+
+// ErrNeedsTranscriptRoute is wrapped by the error of a Cockpit that serves the
+// room but not its transcript: one older than contract 1.5.
+var ErrNeedsTranscriptRoute = errors.New("this Cockpit has the room but does not serve its transcript (GET /v1/rooms/{id}/messages needs cockpit contract 1.5 or later)")
+
+// ReadTranscript reads a room and a page of its transcript. The room is read first:
+// a 404 there is "no such room" (or "not served", as cockpit.Gate decides), so a
+// 404 on the transcript that follows can only be a Cockpit that does not serve
+// that route, and is reported as ErrNeedsTranscriptRoute inside a
+// *cockpit.NotServedError.
+func ReadTranscript(ctx context.Context, client *cockpit.Client, dataDir string, in TranscriptInput) (Transcript, error) {
+	room := strings.TrimSpace(in.Room)
+	if room == "" {
+		return Transcript{}, errors.New("a room id is required")
+	}
+	if in.SinceSeq != nil && in.BeforeSeq != nil {
+		return Transcript{}, errors.New("--since-seq and --before-seq are mutually exclusive")
+	}
+	g, err := gate(ctx, client, dataDir, true)
+	if err != nil {
+		return Transcript{}, err
+	}
+	detail, err := client.GetRoom(ctx, room)
+	if err != nil {
+		return Transcript{}, interpret(ctx, g, err, "room "+room)
+	}
+	page, err := client.GetRoomMessages(ctx, room, cockpit.RoomMessagesQuery{SinceSeq: in.SinceSeq, BeforeSeq: in.BeforeSeq, Limit: in.Limit})
+	if err != nil {
+		var apiErr *cockpit.APIError
+		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
+			return Transcript{}, &cockpit.NotServedError{Capability: cockpitapi.CapabilityRooms, Reason: ErrNeedsTranscriptRoute.Error()}
+		}
+		return Transcript{}, err
+	}
+	if page.Messages == nil {
+		page.Messages = []cockpitapi.RoomMessageRecord{}
+	}
+	return Transcript{Room: detail, Page: page}, nil
+}
+
+// ---- text ------------------------------------------------------------------
+
+var reCol0Next = regexp.MustCompile(`(?i)^next:`)
+
+// SanitizePeerText neutralizes text another agent wrote before it is shown to an
+// agent or a person: a line that begins with "NEXT:" is indented behind a
+// prefix, so a peer cannot forge the next-step line the tools print themselves.
+func SanitizePeerText(raw string) string {
+	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	for i, ln := range lines {
+		if reCol0Next.MatchString(strings.TrimSpace(ln)) {
+			lines[i] = "  | " + ln
+		}
+	}
+	return strings.TrimRight(strings.Join(lines, "\n"), "\n")
+}
+
+// FormatMessage is one message as one entry of a read: "#seq author (doing): text",
+// with every line after the first indented behind "  | ".
+func FormatMessage(m cockpitapi.RoomMessageRecord) string {
+	bodyText := SanitizePeerText(nonEmptyOr(m.Body, m.Text))
+	author := SanitizePeerText(nonEmptyOr(m.Author, "?"))
+	doing := SanitizePeerText(m.Doing)
+	return fmt.Sprintf("#%d %s (%s): %s\n", m.Seq, author, doing, strings.ReplaceAll(bodyText, "\n", "\n  | "))
+}
+
+// FormatList is one line per room, each ending in a newline.
+func FormatList(rooms []cockpitapi.RoomSummary, listed bool) string {
+	var sb strings.Builder
+	for _, rm := range rooms {
+		if listed && len(rm.Members) == 0 {
+			fmt.Fprintf(&sb, "- %s  %s [%s] members=%d", rm.ID, rm.Name, nonEmptyOr(rm.State, rm.Status), rm.MemberCount)
+			if rm.Purpose != "" {
+				fmt.Fprintf(&sb, " — %s", rm.Purpose)
+			}
+			sb.WriteByte('\n')
+			continue
+		}
+		var handles []string
+		for _, m := range rm.Members {
+			handles = append(handles, m.Handle)
+		}
+		fmt.Fprintf(&sb, "- %s  %s [%s] members: %s\n", rm.ID, rm.Name, nonEmptyOr(rm.State, rm.Status), strings.Join(handles, ", "))
+	}
+	return sb.String()
+}
+
+// FormatRequests is one line per request, with no trailing newline.
+func FormatRequests(reqs []cockpitapi.RoomRequestSummary) string {
+	var sb strings.Builder
+	for _, r := range reqs {
+		fmt.Fprintf(&sb, "- %s [%s] %s\n", r.ID, r.Status, nonEmptyOr(r.RoomName, nonEmptyOr(r.Name, r.Room)))
+	}
+	return strings.TrimRight(sb.String(), "\n")
+}
+
+// FormatTranscript renders a Transcript for a person: the room, who is in it and
+// what each seat is doing, what waits on the owner, the turns, then the messages.
+func FormatTranscript(t Transcript) string {
+	var sb strings.Builder
+	d := t.Room
+	fmt.Fprintf(&sb, "Room %s  %s [%s]", d.Room.ID, d.Room.Name, nonEmptyOr(d.Room.State, d.Room.Status))
+	if d.TurnBudget != nil && d.TurnsUsed != nil {
+		fmt.Fprintf(&sb, "  turns %d of %d used", *d.TurnsUsed, *d.TurnBudget)
+	}
+	if d.LastSeq > 0 {
+		fmt.Fprintf(&sb, "  last #%d", d.LastSeq)
+	}
+	sb.WriteByte('\n')
+	if d.Room.Purpose != "" {
+		fmt.Fprintf(&sb, "Purpose: %s\n", SanitizePeerText(d.Room.Purpose))
+	}
+	if d.Brief != nil && d.Brief.Summary != "" {
+		by := ""
+		if d.Brief.Author != "" {
+			by = " by " + d.Brief.Author
+		}
+		fmt.Fprintf(&sb, "Briefing%s (%d message(s) since): %s\n", by, d.Brief.MessagesSince, strings.ReplaceAll(SanitizePeerText(d.Brief.Summary), "\n", "\n  | "))
+	}
+	members := d.Members
+	if len(members) == 0 {
+		members = d.Room.Members
+	}
+	if len(members) > 0 {
+		sb.WriteString("Members:\n")
+		for _, m := range members {
+			fmt.Fprintf(&sb, "  - %s", m.Handle)
+			if m.State != "" {
+				fmt.Fprintf(&sb, " [%s", m.State)
+				if m.StateDetail != "" {
+					fmt.Fprintf(&sb, ": %s", m.StateDetail)
+				}
+				sb.WriteByte(']')
+			}
+			if m.BusyUntil != "" {
+				fmt.Fprintf(&sb, " busy until %s", m.BusyUntil)
+			}
+			if m.Doing != "" {
+				fmt.Fprintf(&sb, " — %s", SanitizePeerText(m.Doing))
+			}
+			sb.WriteByte('\n')
+		}
+	}
+	if len(d.Prompts) > 0 {
+		sb.WriteString("Waiting on the owner:\n")
+		for _, p := range d.Prompts {
+			switch p.Kind {
+			case cockpitapi.PromptAsk:
+				fmt.Fprintf(&sb, "  - %s asked at #%d\n", p.Seat, p.Seq)
+			case cockpitapi.PromptFailed:
+				fmt.Fprintf(&sb, "  - a turn of %s failed (turn %d)\n", p.Seat, p.TurnID)
+			case cockpitapi.PromptBudget:
+				sb.WriteString("  - the turn budget is spent\n")
+			default:
+				fmt.Fprintf(&sb, "  - %s\n", p.Kind)
+			}
+		}
+	}
+	var open []cockpitapi.RoomTurn
+	for _, tu := range d.Turns {
+		if tu.Status == cockpitapi.TurnQueued || tu.Status == cockpitapi.TurnRunning || tu.Status == cockpitapi.TurnFailed {
+			open = append(open, tu)
+		}
+	}
+	if len(open) > 0 {
+		sb.WriteString("Turns:\n")
+		for _, tu := range open {
+			fmt.Fprintf(&sb, "  - #%d %s %s", tu.ID, tu.Seat, tu.Status)
+			if tu.Reason != "" {
+				fmt.Fprintf(&sb, " (%s)", SanitizePeerText(tu.Reason))
+			}
+			sb.WriteByte('\n')
+		}
+	}
+	more := ""
+	if t.Page.HasMoreBefore {
+		more = ", older ones exist"
+	}
+	fmt.Fprintf(&sb, "Messages (%d shown%s):\n", len(t.Page.Messages), more)
+	if len(t.Page.Messages) == 0 {
+		sb.WriteString("  (none)\n")
+	}
+	for _, m := range t.Page.Messages {
+		sb.WriteString(FormatMessage(m))
+	}
+	return strings.TrimRight(sb.String(), "\n")
+}
