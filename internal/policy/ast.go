@@ -56,7 +56,7 @@ type scan struct {
 	work    int
 	// psUnreadRefused: pwsh was started from bash, where text run that cannot be read in advance is refused.
 	psUnreadRefused bool
-	opaque          map[string]bool // arguments bash resolved with a part that left no trace (opaqueWord)
+	pipeStages      int // pipeline stages read for pipe-to-shell: once each, however long the pipeline
 	overBudget      bool
 	noBraces        bool      // the command being judged was run by PowerShell or cmd.exe, which do not expand braces
 	psEach          *psListed // inside a ForEach-Object script block: what $_ stands for
@@ -69,7 +69,7 @@ type scan struct {
 }
 
 func newScan(pol formats.PolicyConfig, disabled map[string]bool, scopeRoot string) *scan {
-	return &scan{pol: pol, disabled: disabled, scopeRoot: scopeRoot, seen: map[string]bool{}, opaque: map[string]bool{}}
+	return &scan{pol: pol, disabled: disabled, scopeRoot: scopeRoot, seen: map[string]bool{}}
 }
 
 // add records a finding once per (rule, action key): one override token covers exactly that pair.
@@ -217,19 +217,30 @@ func (s *scan) walkCmd(cmd syntax.Command, env map[string]string, depth int, bas
 	case *syntax.CallExpr:
 		s.evalCallExpr(c, env, depth, baseDir)
 	case *syntax.BinaryCmd:
-		if (c.Op == syntax.Pipe || c.Op == syntax.PipeAll) && !s.disabled["pipe-to-shell"] {
-			if isPipeToShell(c.X, c.Y, env) {
-				s.add(&ruleFinding{
-					RuleID:    "pipe-to-shell",
-					Reason:    "piping network or encoded payload directly into a shell/interpreter is blocked",
-					ActionKey: "pipe-to-shell",
-				})
+		// The parts of a list or pipeline are statements of the same level: a long a && b && c chain is not
+		// nesting (the parser builds it as one).
+		stages := []*syntax.Stmt{c.X, c.Y}
+		if c.Op == syntax.Pipe || c.Op == syntax.PipeAll {
+			// A pipeline is read once, at its outermost |: its stages left to right. A download in one stage flows
+			// on to every later stage, so a later shell runs it.
+			stages = pipeStages(c)
+			fetched := false
+			for _, st := range stages {
+				s.pipeStages++
+				name, ok := firstStmtCommandName(st, env)
+				if fetched && ok && shellSinkCommands[name] && !s.disabled["pipe-to-shell"] {
+					s.add(&ruleFinding{
+						RuleID:    "pipe-to-shell",
+						Reason:    "piping network or encoded payload directly into a shell/interpreter is blocked",
+						ActionKey: "pipe-to-shell",
+					})
+				}
+				fetched = fetched || ok && networkFetchCommands[name]
 			}
 		}
-		// The two sides of a list or pipeline are statements of the same level: a long a && b && c chain is not
-		// nesting (the parser builds it as one).
-		s.walkStmt(c.X, env, depth-1, baseDir)
-		s.walkStmt(c.Y, env, depth-1, baseDir)
+		for _, st := range stages {
+			s.walkStmt(st, env, depth-1, baseDir)
+		}
 	case *syntax.Subshell:
 		for _, st := range c.Stmts {
 			s.walkStmt(st, copyEnv(env), depth+1, baseDir)
@@ -335,9 +346,6 @@ func (s *scan) evalCallExpr(call *syntax.CallExpr, env map[string]string, depth 
 	argOK := make([]bool, len(call.Args))
 	for i, w := range call.Args {
 		resolvedArgs[i], argOK[i] = resolveWord(w, env)
-		if !argOK[i] && opaqueWord(w, env) {
-			s.opaque[resolvedArgs[i]] = true
-		}
 	}
 
 	if !argOK[0] {
@@ -473,22 +481,7 @@ func (s *scan) programVar(a *syntax.Assign, env map[string]string, depth int, ba
 			v, ok = resolveWord(p.Exp.Word, env)
 		}
 	}
-	s.runsProgram(a.Name.Value, v, ok, opaqueWord(a.Value, env), env, depth, baseDir)
-}
-
-// opaqueWord reports a word with a part bash cannot read in advance that leaves no trace in the resolved text (a
-// command substitution), where an unknown variable stays visible as $NAME.
-func opaqueWord(w *syntax.Word, env map[string]string) bool {
-	for _, p := range w.Parts {
-		if dq, isDQ := p.(*syntax.DblQuoted); isDQ {
-			if opaqueWord(&syntax.Word{Parts: dq.Parts}, env) {
-				return true
-			}
-		} else if v, ok := resolveWordPart(p, env); !ok && v == "" {
-			return true
-		}
-	}
-	return false
+	s.runsProgram(a.Name.Value, v, ok, env, depth, baseDir)
 }
 
 func (s *scan) evalEnvSplitStrings(args []string, ok []bool, env map[string]string, depth int, baseDir string) {
@@ -667,18 +660,23 @@ func extractSubshellInline(norm string, args []string, ok []bool) (string, bool,
 	return "", false, false
 }
 
-func isPipeToShell(left, right *syntax.Stmt, env map[string]string) bool {
-	rightCmd, okR := firstStmtCommandName(right, env)
-	return okR && shellSinkCommands[rightCmd] && pipeFetches(left, env)
-}
-
-// pipeFetches reports a network fetch in any stage of a pipeline: what it prints flows on to the stages after it.
-func pipeFetches(st *syntax.Stmt, env map[string]string) bool {
-	if b, ok := st.Cmd.(*syntax.BinaryCmd); ok && (b.Op == syntax.Pipe || b.Op == syntax.PipeAll) {
-		return pipeFetches(b.X, env) || pipeFetches(b.Y, env)
+// pipeStages lists a pipeline's stages left to right. The parser nests a | b | c as (a | b) | c; an inner
+// pipeline is unfolded unless its statement carries something of its own (a redirection, !, &).
+func pipeStages(c *syntax.BinaryCmd) []*syntax.Stmt {
+	var rev []*syntax.Stmt
+	for {
+		rev = append(rev, c.Y)
+		inner, ok := c.X.Cmd.(*syntax.BinaryCmd)
+		if !ok || inner.Op != syntax.Pipe && inner.Op != syntax.PipeAll || len(c.X.Redirs) > 0 || c.X.Negated || c.X.Background {
+			rev = append(rev, c.X)
+			break
+		}
+		c = inner
 	}
-	name, ok := firstStmtCommandName(st, env)
-	return ok && networkFetchCommands[name]
+	for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
+		rev[i], rev[j] = rev[j], rev[i]
+	}
+	return rev
 }
 
 func firstStmtCommandName(stmt *syntax.Stmt, env map[string]string) (string, bool) {

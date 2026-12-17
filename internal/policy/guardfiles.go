@@ -121,28 +121,6 @@ func guardNameOf(base string) (string, bool) {
 	return "", false
 }
 
-// mayBeDataDir reports whether the directory of a path whose place is not known can be the data directory: one
-// written out under another name cannot (a link to it is limit 9 of SECURITY.md); ".", "..", a variable or a
-// wildcard can. The name is compared as guardBase spells it on disk; a backslash is a separator to PowerShell and
-// an escape to bash, so for bash both readings are tried, and either one that can be the data directory says yes.
-func (s *scan) mayBeDataDir(p string) bool {
-	if s.dataDir == "" {
-		return true
-	}
-	p = strings.NewReplacer(`'`, "", `"`, "").Replace(p)
-	views := []string{strings.ReplaceAll(p, `\`, "/")}
-	if !s.psNames {
-		views = append(views, strings.ReplaceAll(p, `\`, ""))
-	}
-	for _, q := range views {
-		dir := path.Dir(path.Clean(strings.TrimSpace(q)))
-		if dir == "." || path.Base(dir) == ".." || strings.ContainsAny(dir, "$%*?[~") || guardBase(dir) == guardBase(s.dataDir) {
-			return true
-		}
-	}
-	return false
-}
-
 // maxGlobBytes is the longest word expand matches against the file system.
 const maxGlobBytes = 4096
 
@@ -334,8 +312,7 @@ func (s *scan) judgeWrite(baseDir string, w written) (string, bool) {
 		if s.namesDataDir(p) {
 			return "data directory", true
 		}
-		// A wildcard matches a guard file only in the data directory; a plain guard name counts anywhere.
-		if what, ok := guardNameOf(guardBase(p)); ok && !w.into && (!strings.ContainsAny(guardBase(p), "*?[") || s.mayBeDataDir(p)) {
+		if what, ok := guardNameOf(guardBase(p)); ok && !w.into {
 			return "protected " + what, true
 		}
 		return "", false

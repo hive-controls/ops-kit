@@ -158,24 +158,21 @@ secretLoop:
 				})
 			case gitShellKey(g.name, g.value):
 				known := g.at >= len(argOK) || argOK[g.at] // git runs the value as a command line
-				s.runsProgram(g.name, strings.TrimPrefix(g.value, "!"), known, s.opaque[args[g.at]], nil, 0, baseDir)
+				s.runsProgram(g.name, strings.TrimPrefix(g.value, "!"), known, nil, 0, baseDir)
 			}
 		}
 	}
 }
 
-// runsProgram judges a value a program runs as a command line (sh -c). Its program's name must be readable in
-// advance; an argument that is not known (a variable set outside the text) stays unknown, as in any command.
-// opaque: a part of the value that bash could not read left no trace in it (a command substitution).
-func (s *scan) runsProgram(name, v string, known, opaque bool, env map[string]string, depth int, baseDir string) {
-	text := strings.TrimLeft(v, "| ") // LESSOPEN may start with a pipe
-	prog, _, _ := strings.Cut(text, " ")
-	if known || !opaque && prog != "" && !strings.ContainsAny(prog, "$`") {
-		s.evalShell(text, copyEnv(env), depth+1, baseDir)
+// runsProgram judges a value a program hands to a shell (sh -c) as that shell text. A value that cannot be read in
+// advance is refused: any part of it can hold further commands.
+func (s *scan) runsProgram(name, v string, known bool, env map[string]string, depth int, baseDir string) {
+	if known {
+		s.evalShell(strings.TrimLeft(v, "| "), copyEnv(env), depth+1, baseDir) // LESSOPEN may start with a pipe
 	} else if !s.disabled["indirect-shell-exec"] {
 		s.add(&ruleFinding{
 			RuleID:    "indirect-shell-exec",
-			Reason:    fmt.Sprintf("%s is set to a program whose name cannot be read in advance", name),
+			Reason:    fmt.Sprintf("%s is set to a command that cannot be read in advance", name),
 			ActionKey: "indirect-shell-exec:" + name,
 		})
 	}

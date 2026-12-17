@@ -124,7 +124,7 @@ Rules a repository cannot switch off: `secret-file-access`, `override-tamper` an
 
 ### Details: PowerShell (limit 6)
 
-**What is read.** Claude Code's PowerShell tool, and Antigravity's `run_command` on Windows, are read as PowerShell. So is what `pwsh` or `powershell` runs when a bash command starts it (`-Command`, `-EncodedCommand`, `powershell`'s positional text). opskit reads the text itself; it never starts PowerShell to do so. It reads:
+**What is read.** Claude Code's PowerShell tool, and Antigravity's `run_command` on Windows, are read as PowerShell. So is what `pwsh` or `powershell` runs when a bash command starts it (`-Command`, `-EncodedCommand`, `powershell`'s positional text); there a word whose value bash cannot know in advance refuses the call (`indirect-shell-exec`). opskit reads the text itself; it never starts PowerShell to do so. It reads:
 
 - statements and pipelines: `;`, `&&`, `||`, `&` (a background job), a pipeline continued on the next line, comments, quoting, backtick escapes (a command name with a backtick is judged both as Windows PowerShell 5.1 reads it and as PowerShell 7 does: ``R`emove-Item`` runs on 5.1, where `` `e `` and `` `u `` are plain letters), here-strings, the `&` and `.` call operators, aliases, parameter prefixes, `-Name:value`, `--%` and redirections;
 - the conditions and blocks of `if`, `foreach` (and the pipeline it loops over), `while`, `do`, `switch`, `try`, `trap`, `data`, `function`, `class` and the other keyword statements, also after a loop label (`:outer`); the pipeline after `return`, `throw` and `exit`, and the label of `break` and `continue` with what follows it; and every `$(...)`, `(...)`, `@(...)`, script block, index and hashtable value;
@@ -197,7 +197,7 @@ The same file names anywhere else, such as a test fixture, are allowed.
 
 A write is denied when the place is not known (a path behind a variable the hook cannot resolve, or a relative path after `cd` or `pushd` earlier in the same command) and:
 
-- its name is one of these names or a short name, or it is a glob that can match one, unless the glob is in a named directory other than the data directory's own name; or
+- its name is one of these names, a short name, or a glob that can match one; or
 - its text names the data directory: its last two path names, or a variable that leads to it, such as `$OPSKIT_DATA_DIR` or `$XDG_DATA_HOME/ops-kit`.
 
 Reading is denied only for these files in the data directory, also through a glob there that can match one.
