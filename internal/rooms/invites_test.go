@@ -244,8 +244,9 @@ func TestInvitesListGivesStartLines(t *testing.T) {
 	}
 }
 
-// A lead's first read of a room gives its start lines; a read shows the open
-// asks to the lead with the seq to forward; on a 1.6 Cockpit the read is as before.
+// A lead's first read of a room gives its start lines; every read shows the open
+// asks the server lists for the lead, with the seq to forward, and only those;
+// on a 1.6 Cockpit the read is as before.
 func TestReadShowsTheLeadItsAsksAndStartLines(t *testing.T) {
 	f := &inviteCockpit{
 		invites: []cockpitapi.RoomInvite{{ID: "i1", Room: "auth", Status: cockpitapi.InviteOpen, Code: "code-1", InviteSpec: cockpitapi.InviteSpec{Seat: "impl-a"}}},
@@ -254,6 +255,10 @@ func TestReadShowsTheLeadItsAsksAndStartLines(t *testing.T) {
 		read: cockpitapi.ReadRoomResponse{Messages: []cockpitapi.RoomMessageRecord{
 			{Seq: 4, Author: "impl-b", Body: "@owner which db?", Ask: cockpitapi.AskOpen, AskTo: "planner"},
 			{Seq: 5, Author: "planner", Body: "@owner which db?", Ask: cockpitapi.AskOpen, Forward: 4},
+			{Seq: 6, Author: "impl-c", Body: "@owner which port?", Ask: cockpitapi.AskOpen, AskTo: "planner"},
+		}, Asks: []cockpitapi.RoomPinLine{
+			{ID: 2, Seq: 2, Author: "impl-a", Text: "@owner which\nbranch?"},
+			{ID: 4, Seq: 4, Author: "impl-b", Text: "@owner which db?"},
 		}},
 	}
 	s := inviteSession(t, f, false, v17...)
@@ -266,7 +271,8 @@ func TestReadShowsTheLeadItsAsksAndStartLines(t *testing.T) {
 		"Invited:\n  - @impl-a open on machine m-1, asked by @planner",
 		"#4 impl-b [ask to @planner]: @owner which db?",
 		"#5 planner [passes #4 to the owner]: @owner which db?",
-		`Asks to you as the lead: #4 from @impl-b. Answer one by mentioning the asker, or pass it to the owner with room_post(room="auth", forward=<seq>`,
+		"Waiting for your answer:\n  - #2 @impl-a: @owner which branch?\n  - #4 @impl-b: @owner which db?\n",
+		`Answer one with a post that mentions the asker, or pass it to the owner with room_post(room="auth", forward=<seq>`,
 		`start line: Join room auth as @impl-a: call room_manage(action="accept", code="code-1")`,
 		"\nNEXT: room_post(",
 	} {
@@ -274,9 +280,18 @@ func TestReadShowsTheLeadItsAsksAndStartLines(t *testing.T) {
 			t.Errorf("read answered\n%s\nwithout %q", out, want)
 		}
 	}
-	// A second read, not caused by the owner, does not ask for the invites again.
-	if _, err := s.Read(context.Background(), rooms.ReadInput{Room: "auth", Seat: "planner"}); err != nil {
-		t.Fatal(err)
+	// The server's list is the one source: an open ask in the messages that it
+	// does not list is not shown as waiting.
+	if strings.Contains(out, "#6 @impl-c") {
+		t.Errorf("read derived an ask the server did not list:\n%s", out)
+	}
+	// A second read, not caused by the owner, does not ask for the invites again,
+	// but still shows the asks; so does a peek.
+	if out, err := s.Read(context.Background(), rooms.ReadInput{Room: "auth", Seat: "planner"}); err != nil || !strings.Contains(out, "Waiting for your answer:") {
+		t.Fatalf("a later read lost the asks (%v):\n%s", err, out)
+	}
+	if out, err := s.Read(context.Background(), rooms.ReadInput{Room: "auth", Seat: "planner", Headers: true}); err != nil || !strings.Contains(out, "Waiting for your answer:") {
+		t.Fatalf("a peek lost the asks (%v):\n%s", err, out)
 	}
 	if n := len(f.sent(cockpitapi.RouteRoomsSeatInvites)); n != 1 {
 		t.Errorf("seats/invites was asked %d times, want once (first read only)", n)
@@ -293,7 +308,7 @@ func TestReadShowsTheLeadItsAsksAndStartLines(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(out, "Asks to you") || strings.Contains(out, "start line:") || len(old.sent(cockpitapi.RouteRoomsSeatInvites)) != 0 {
+	if strings.Contains(out, "Waiting for your answer") || strings.Contains(out, "start line:") || len(old.sent(cockpitapi.RouteRoomsSeatInvites)) != 0 {
 		t.Errorf("a read on a 1.6 Cockpit added 1.7 parts:\n%s", out)
 	}
 }

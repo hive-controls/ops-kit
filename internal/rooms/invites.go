@@ -259,22 +259,20 @@ func formatInviteSpecs(specs []cockpitapi.InviteSpec) string {
 	return sb.String()
 }
 
-// asksToLead is what a lead's read adds: the open asks to it among the messages
-// read, with the seq to forward. "" when there are none.
-func asksToLead(msgs []cockpitapi.RoomMessageRecord, lead, room string) string {
-	if strings.TrimSpace(lead) == "" {
-		return ""
-	}
-	var asks []string
-	for _, m := range msgs {
-		if m.Ask == cockpitapi.AskOpen && strings.EqualFold(m.AskTo, lead) {
-			asks = append(asks, fmt.Sprintf("#%d from @%s", m.Seq, redact.OneLine(nonEmptyOr(m.Author, "?"))))
-		}
-	}
+// leadAsks is what a lead's read adds: the open asks to it, as the server lists
+// them (ReadRoomResponse.Asks), with how to answer or forward one. "" when
+// there are none.
+func leadAsks(asks []cockpitapi.RoomPinLine, room string) string {
 	if len(asks) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("Asks to you as the lead: %s. Answer one by mentioning the asker, or pass it to the owner with room_post(room=%q, forward=<seq>, text=..., doing=...).\n", strings.Join(asks, ", "), room)
+	var sb strings.Builder
+	sb.WriteString("Waiting for your answer:\n")
+	for _, a := range asks {
+		fmt.Fprintf(&sb, "  - #%d @%s: %s\n", a.Seq, redact.OneLine(nonEmptyOr(a.Author, "?")), redact.OneLine(SanitizePeerText(a.Text)))
+	}
+	fmt.Fprintf(&sb, "Answer one with a post that mentions the asker, or pass it to the owner with room_post(room=%q, forward=<seq>, text=..., doing=...).\n", room)
+	return sb.String()
 }
 
 // leadInvites is what a read adds for the seat that asked for invites in this

@@ -62,8 +62,8 @@ func (s *Session) Read(ctx context.Context, in ReadInput) (string, error) {
 			sb.WriteString(FormatMessage(m))
 		}
 	}
-	if in.SinceSeq == nil && !in.Headers && s.invitesKnown() {
-		if extras := s.readExtras(ctx, target, resp, first); extras != "" {
+	if s.invitesKnown() {
+		if extras := s.readExtras(ctx, target, resp, first, in.SinceSeq != nil || in.Headers); extras != "" {
 			if !strings.HasSuffix(sb.String(), "\n") {
 				sb.WriteByte('\n')
 			}
@@ -87,12 +87,13 @@ func (s *Session) wasIntroduced(room string) bool {
 }
 
 // readExtras is what a read adds with contract 1.7: the open asks to the reader
-// when it leads the room, and, on the first read of the room in this session or
-// a turn the owner caused (an approval is one), the invites the reader asked
-// for with their start lines.
-func (s *Session) readExtras(ctx context.Context, target cockpitapi.RoomTarget, resp cockpitapi.ReadRoomResponse, first bool) string {
-	out := asksToLead(resp.Messages, nonEmptyOr(target.Seat, s.Seat()), target.Room)
-	if first || resp.TurnTrigger == cockpitapi.TurnTriggerOwner {
+// when it leads the room, in every read while there are any, and, on the first
+// read of the room in this session or a turn the owner caused (an approval is
+// one), the invites the reader asked for with their start lines. A peek does
+// not ask for the invites.
+func (s *Session) readExtras(ctx context.Context, target cockpitapi.RoomTarget, resp cockpitapi.ReadRoomResponse, first, peek bool) string {
+	out := leadAsks(resp.Asks, target.Room)
+	if !peek && (first || resp.TurnTrigger == cockpitapi.TurnTriggerOwner) {
 		out += s.leadInvites(ctx, target)
 	}
 	return out
