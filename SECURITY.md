@@ -45,8 +45,7 @@ If you find a command that gets past the floor, please report it privately as ab
 
 ## Details of limits 7, 8 and 9 and of the human-approval checks
 
-Each part below says what is protected, how the check decides, and what is not covered. "Not covered" is a list of its own.
-
+Each part below says what is protected, how the check decides, and what is not covered.
 ### Details: commands only a person can run
 
 **What is protected.** Four commands grant what the floor withholds: `opskit override`, `opskit hook trust`, `opskit git-gate trust` (including `--policy`) and `opskit fleet trust`. An override they mint is single use and bound to one rule and one action.
@@ -59,7 +58,7 @@ Each part below says what is protected, how the check decides, and what is not c
 The commands themselves run only for a person. All three checks must pass:
 
 1. **Terminal.** Standard input must be a terminal: a console, a terminal device, or a Git Bash terminal. The null device, a file or a pipe is not one.
-2. **No agent parent.** No known agent program, or one of its helper processes, may be among the parent processes. The Windows sandbox service that Codex runs commands through is one such helper. A terminal built into an agent app (T3 Code's, for example) is refused. Run these commands from a terminal that no agent app started, such as Windows Terminal, Terminal.app or a Linux terminal emulator.
+2. **No agent parent.** No known agent program, or one of its helper processes, may be among the parent processes. The Windows sandbox service that Codex runs commands through is one such helper. A terminal built into an agent app (T3 Code's, for example) is refused. Run these commands from a terminal that no agent app started, such as Windows Terminal, Terminal.app or a Linux terminal emulator. If the parent processes cannot be checked, the command is refused.
 3. **Typed `yes`.** After showing what it grants, the command asks the person to type `yes`. Anything else, an empty line or the end of input grants nothing. No flag or environment variable skips the question.
 
 The third check is what stops a program that opens a console of its own, such as a hidden `Start-Process` window or a process whose agent parent has exited. That console passes the first two checks, but nobody is there to type.
@@ -114,7 +113,7 @@ Rules a repository cannot switch off: `secret-file-access` and `override-tamper`
 
 **How it decides.**
 
-- **Shell commands.** The rule checks the arguments of readers such as `cat`, `head`, `tail`, `grep`, `sed`, `awk`, `jq`, `base64`, `xxd`, `cp`, `curl`, `tar` and the common interpreters. It also checks any `<` redirection from a secret file. `cat .env` is denied.
+- **Shell commands.** The rule checks the arguments of readers such as `cat`, `head`, `tail`, `grep`, `sed`, `awk`, `jq`, `base64`, `xxd`, `cp`, `curl`, `tar` and the common interpreters. For every command, it also checks any `<` redirection from a secret file, and an argument that names a file as `@file`, `name=@file` or `file://...`. `cat .env` is denied.
 - **Harness tools.** A tool that is given a file path (a read or write tool) is checked for every path.
 
 **Not covered.**
