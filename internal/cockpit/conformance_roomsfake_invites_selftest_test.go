@@ -77,7 +77,8 @@ func (f *roomsFake) checkSpecs(w http.ResponseWriter, specs []cockpitapi.InviteS
 			f.fail(w, http.StatusBadRequest, "that handle is reserved")
 		case f.seats[sp.Seat] != nil || f.inviteHolds(sp.Seat):
 			f.fail(w, http.StatusConflict, "that handle is taken")
-		case !sp.AutoStart && (sp.Provider != "" || sp.Model != ""), sp.AutoStart && sp.Repo == "" && !f.brk["auto-start-no-repo-ok"]:
+		case !sp.AutoStart && (sp.Provider != "" || sp.Model != ""), sp.AutoStart && sp.Repo == "" && !f.brk["auto-start-no-repo-ok"],
+			(sp.Provider == "") != (sp.Model == "") && !f.brk["provider-without-model-ok"]:
 			f.fail(w, http.StatusBadRequest, "provider and model go with auto_start, which needs a repo")
 		case sp.AutoStart && !claim.starts && !f.brk["auto-start-unchecked"]:
 			f.fail(w, http.StatusConflict, "machine "+sp.MachineID+" does not allow daemon starts")

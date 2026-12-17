@@ -41,7 +41,9 @@ package cockpitapi
 //   - MachineID is the machine the session must run on. In a seat's request it
 //     defaults to the asking seat's machine; in RoomOwnerInvite it is required
 //     (400).
-//   - Provider and Model are allowed only with AutoStart (400). AutoStart needs
+//   - Provider and Model are allowed only with AutoStart, and only together:
+//     one without the other is 400 (a harness refuses one alone, so the
+//     server refuses it before anyone approves). AutoStart needs
 //     Repo (400), and needs the invite's machine to allow daemon starts and to
 //     list Repo: the machine's latest relay claim (RelayClaimRequest) sent
 //     StartSessions true and named Repo among its Repos. Otherwise 409, with an

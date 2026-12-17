@@ -229,6 +229,7 @@ var brokenRules = []struct{ rule, caseName string }{
 	{"asks-stay-after-answer", "every-read-of-the-lead-carries-its-open-asks"},
 	{"asks-uncut", "every-read-of-the-lead-carries-its-open-asks"},
 	{"asks-newest-first", "every-read-of-the-lead-carries-its-open-asks"},
+	{"provider-without-model-ok", "a-daemon-start-is-checked-approved-by-a-person-handed-out-once-and-reported"},
 	{"late-start-result-dropped", "a-daemon-start-is-checked-approved-by-a-person-handed-out-once-and-reported"},
 }
 

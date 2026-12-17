@@ -587,7 +587,7 @@ func (s *suite) caseSetLead(t testT) {
 
 // caseDaemonStart: an invite with auto_start is refused for a machine that does
 // not allow starts or does not list the repo, saying which, as the latest claim
-// says; only a signed-in person approves it, never the admin tier or a seat;
+// says, and a provider without a model is 400; only a signed-in person approves it, never the admin tier or a seat;
 // the seat sees no code while the daemon may start it; the start is handed out
 // once, only to a claim that allows starts; the result is recorded, a failed
 // start leaves the code usable, a restart fails a start in progress, and a
@@ -624,6 +624,11 @@ func (s *suite) caseDaemonStart(t testT) {
 		t.Errorf("the refusal for a repo the machine does not list does not name it: %q", ae.ErrMsg)
 	}
 	claim(true, repo)
+	half := sp
+	half.Model = ""
+	_, err = s.machineClient().RequestRoom(s.ctx(t), cockpitapi.RequestRoomPayload{RoomTarget: cockpitapi.RoomTarget{Seat: lead},
+		Kind: cockpitapi.RequestKindCreate, Name: s.uniq("proposed"), Purpose: "conformance", Invites: []cockpitapi.InviteSpec{half}})
+	refusedWith(t, err, http.StatusBadRequest)
 	resp, err := ask()
 	if err != nil {
 		t.Fatalf("a request with a daemon start the machine allows: %v", err)
