@@ -201,7 +201,7 @@ type sessionState struct {
 // server's own origin (a state-changing request). The first caller makes the
 // assertions about the sign-in itself. A run with no login secret skips; a rate
 // limited sign-in skips (the contract fixes no threshold).
-func (s *suite) signedIn(t *testing.T) (cookieOnly, withOrigin map[string]string) {
+func (s *suite) signedIn(t testT) (cookieOnly, withOrigin map[string]string) {
 	t.Helper()
 	if s.login == "" {
 		s.skip(t, skipNoLoginSecret)
@@ -266,7 +266,7 @@ func (s *suite) sessionEndFamily(t *testing.T) {
 
 // checkRateLimited holds a 429 to the contract: Retry-After in seconds and an
 // error body.
-func (s *suite) checkRateLimited(t *testing.T, r rawResp) {
+func (s *suite) checkRateLimited(t testT, r rawResp) {
 	t.Helper()
 	ra := r.Header.Get("Retry-After")
 	if n, err := strconv.Atoi(ra); err != nil || n <= 0 {

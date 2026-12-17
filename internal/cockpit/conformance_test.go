@@ -65,9 +65,12 @@ package cockpit_test
 //	                                   without the run requiring it is still tested;
 //	                                   one it advertises that the suite has no cases
 //	                                   for also fails the run (it would otherwise be
-//	                                   green and untested). Step 4 adds "rooms" and
-//	                                   "rooms.owner" here and a rooms family in the
-//	                                   families table.
+//	                                   green and untested). "rooms" and "rooms.owner"
+//	                                   have families (conformance_rooms_test.go); the
+//	                                   room cases arrange their rooms with the owner
+//	                                   actions, so against a server that advertises
+//	                                   rooms alone they are skipped as "needs
+//	                                   rooms.owner" and only the seat cases run.
 //
 // Run it locally against a server built from the sibling repository:
 //
@@ -122,7 +125,21 @@ package cockpit_test
 //	                               the daemon runs)
 //	GET    RouteFleetIndex         GetFleetIndex              fleet-index/* (only when fleet.index is
 //	                                                          advertised; a 404 is a recorded skip)
-//	rooms (RouteRooms*, relay)     not served by a step-3 server; no cases (step 4)
+//	POST   RouteRoomsSeatsTake     TakeSeat                   rooms/seat-take-*, rooms/seat-routes-*, tiers/rooms-*
+//	POST   RouteRoomsPost          PostRoom                   rooms/post-*, rooms/size-limits
+//	POST   RouteRoomsRead          ReadRoom                   rooms/only-a-seats-own-read-*, rooms/a-seat-read-*, rooms/wait-*
+//	POST   RouteRoomsBrief         BriefRoom                  rooms/size-limits
+//	POST   RouteRoomsBusy          BusyRoom                   rooms/seat-routes-*
+//	POST   RouteRoomsWait          WaitRoom                   rooms/wait-*, rooms/seat-routes-*
+//	POST   RouteRoomsRelayClaim    RelayClaim                 rooms/relay-*
+//	POST   RouteRoomsRelayDone     RelayDone                  rooms/relay-claim-and-done
+//	GET    RouteRooms              ListRooms, ListClosedRooms rooms/*, rooms-owner/*
+//	GET    RouteRooms/{id}         GetRoom                    rooms/detail-*, rooms/only-a-seats-own-read-*
+//	GET    RouteRooms/{id}/messages GetRoomMessages           rooms/messages-pages, rooms/size-limits
+//	POST   RouteRoomsOwner/{action} (raw: no client method)  rooms-owner/*, and the arrangement of every room case
+//	rooms routes not exercised: RouteRoomsListed, RouteRoomsJoin, RouteRoomsLeave, RouteRoomsPass, RouteRoomsPin,
+//	                               RouteRoomsRequest, RouteRoomsRequests, RouteRoomsRequestConfirm, RouteRoomsReact
+//	                               (see conformance_rooms_test.go for what the rooms families leave out)
 //	RouteEvents                    the client never calls it; not part of the contract
 //
 // Every case starts through suite.sub and every skip goes through suite.skip: the run ends with one line listing each
@@ -205,10 +222,6 @@ var step3Capabilities = []string{
 	cockpitapi.CapabilityFleetNodes,
 }
 
-// capabilityRoomsOwner is a step-4 capability that cockpitapi has no constant
-// for yet (doc.go: added with its consumer).
-const capabilityRoomsOwner = "rooms.owner"
-
 // knownCapabilities is every capability string a run may name in REQUIRE.
 var knownCapabilities = map[string]bool{
 	cockpitapi.CapabilityBus:             true,
@@ -218,12 +231,11 @@ var knownCapabilities = map[string]bool{
 	cockpitapi.CapabilityFleetNodes:      true,
 	cockpitapi.CapabilityFleetIndex:      true,
 	cockpitapi.CapabilityRooms:           true,
-	capabilityRoomsOwner:                 true,
+	cockpitapi.CapabilityRoomsOwner:      true,
 }
 
-// testedCapabilities is the capabilities this suite has cases for. rooms and
-// rooms.owner are known but not tested yet (step 4): requiring one fails the
-// run, and so does a server advertising one, until a rooms family is added.
+// testedCapabilities is the capabilities this suite has cases for. A capability
+// not in it fails the run when it is required, and when a server advertises it.
 var testedCapabilities = map[string]bool{
 	cockpitapi.CapabilityBus:             true,
 	cockpitapi.CapabilityMemory:          true,
@@ -231,6 +243,8 @@ var testedCapabilities = map[string]bool{
 	cockpitapi.CapabilityStreamTyped:     true,
 	cockpitapi.CapabilityFleetNodes:      true,
 	cockpitapi.CapabilityFleetIndex:      true,
+	cockpitapi.CapabilityRooms:           true,
+	cockpitapi.CapabilityRoomsOwner:      true,
 }
 
 // parseRequire reads OPSKIT_CONFORMANCE_REQUIRE. set says whether the variable
@@ -357,9 +371,32 @@ type suite struct {
 
 	families []family
 
+	// waitCap is the longest a held room wait may take; zero is the contract's
+	// cockpitapi.RoomWaitMaxSeconds. Only the negative controls set it, so a
+	// server that ignores the cap fails in under a second.
+	waitCap   time.Duration
+	waitSlack time.Duration
+
 	sessMu   sync.Mutex
 	sessDone bool
 	sess     sessionState
+}
+
+// testT is what a case body needs of *testing.T. A case written against it can
+// be run by the negative controls (conformance_rooms_selftest_test.go) against a
+// server that breaks one rule, and observed to fail, without failing the test
+// that runs the control.
+type testT interface {
+	Helper()
+	Name() string
+	Cleanup(func())
+	Error(args ...any)
+	Errorf(format string, args ...any)
+	Fatal(args ...any)
+	Fatalf(format string, args ...any)
+	Log(args ...any)
+	Logf(format string, args ...any)
+	Skip(args ...any)
 }
 
 // skipRecord is one skipped case and why.
@@ -398,7 +435,7 @@ var permittedSkips = func() map[string]bool {
 func skipPermitted(reason string) bool { return permittedSkips[reason] }
 
 // skip records the case and the reason, then skips.
-func (s *suite) skip(t *testing.T, reason string) {
+func (s *suite) skip(t testT, reason string) {
 	t.Helper()
 	s.skipMu.Lock()
 	s.skips = append(s.skips, skipRecord{name: t.Name(), reason: reason})
@@ -477,8 +514,6 @@ func (s *suite) checkSkips(t *testing.T) {
 // know about it: the capabilities that gate it, the routes those capabilities
 // imply (the final route-coverage check), the typed wake events a server with
 // them publishes (the stale-cursor answer), and the tier probes of its routes.
-// A rooms family (step 4) is one more entry in suiteFamilies with its cases, and
-// its capability moves into testedCapabilities.
 type family struct {
 	name       string
 	caps       []string                // advertised, or the family is skipped; nil: always runs
@@ -554,6 +589,30 @@ func suiteFamilies() []family {
 			routes: []string{http.MethodGet + " " + cockpitapi.RouteFleetEventsStream},
 			run:    (*suite).streamFamily},
 		{name: "fleet-index", caps: []string{cockpitapi.CapabilityFleetIndex}, routes: nil, run: (*suite).fleetIndexFamily},
+		{name: "rooms", caps: []string{cockpitapi.CapabilityRooms},
+			routes: []string{
+				http.MethodPost + " " + cockpitapi.RouteRoomsSeatsTake,
+				http.MethodPost + " " + cockpitapi.RouteRoomsPost,
+				http.MethodPost + " " + cockpitapi.RouteRoomsRead,
+				http.MethodPost + " " + cockpitapi.RouteRoomsBrief,
+				http.MethodPost + " " + cockpitapi.RouteRoomsBusy,
+				http.MethodPost + " " + cockpitapi.RouteRoomsWait,
+				http.MethodPost + " " + cockpitapi.RouteRoomsRelayClaim,
+				http.MethodPost + " " + cockpitapi.RouteRoomsRelayDone,
+				http.MethodGet + " " + cockpitapi.RouteRooms,
+			},
+			events:  []string{cockpitapi.StreamEventRooms, cockpitapi.StreamEventRelay},
+			tierOps: (*suite).roomsTierOps,
+			tierProbes: []tierProbe{
+				{http.MethodGet, cockpitapi.RouteRooms, nil, false},
+				{http.MethodPost, cockpitapi.RouteRoomsSeatsTake, []byte(`{}`), true},
+				{http.MethodPost, cockpitapi.RouteRoomsPost, []byte(`{}`), true},
+				{http.MethodPost, cockpitapi.RouteRoomsRelayClaim, []byte(`{}`), true},
+			},
+			run: (*suite).roomsFamily},
+		{name: "rooms-owner", caps: []string{cockpitapi.CapabilityRoomsOwner},
+			routes: []string{http.MethodPost + " " + cockpitapi.RouteRoomsOwner + "/{action}"},
+			run:    (*suite).roomsOwnerFamily},
 		{name: "session-end", run: (*suite).sessionEndFamily},
 	}
 }
@@ -664,7 +723,7 @@ func (s *suite) term(prefix string) string {
 	return fmt.Sprintf("cfq%s%s%d", s.run, prefix, s.seq.Add(1))
 }
 
-func (s *suite) ctx(t *testing.T) context.Context {
+func (s *suite) ctx(t testT) context.Context {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
@@ -680,6 +739,9 @@ type clientSpec struct {
 	admin     string
 	machineID string
 	label     string
+	// wrap, when set, wraps the recording transport (a case that needs the network
+	// to misbehave).
+	wrap func(http.RoundTripper) http.RoundTripper
 }
 
 func (s *suite) client(spec clientSpec) *cockpit.Client {
@@ -707,7 +769,11 @@ func (s *suite) client(spec clientSpec) *cockpit.Client {
 	if tag == "" {
 		tag = "client"
 	}
-	cfg.HTTPClient = &http.Client{Transport: s.rec.transport(tag), Timeout: 30 * time.Second}
+	var rt http.RoundTripper = s.rec.transport(tag)
+	if spec.wrap != nil {
+		rt = spec.wrap(rt)
+	}
+	cfg.HTTPClient = &http.Client{Transport: rt, Timeout: 30 * time.Second}
 	return cockpit.NewClient(cfg)
 }
 
@@ -760,6 +826,14 @@ func (rt *recTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, err
 }
 
+// roomStaticSegments are the first path segments under RouteRooms that are routes
+// of their own, never room ids (the reserved ids of RouteRooms).
+var roomStaticSegments = map[string]bool{
+	"listed": true, "requests": true, "seats": true, "relay": true, "owner": true, "read": true, "post": true,
+	"brief": true, "join": true, "leave": true, "pass": true, "busy": true, "pin": true, "request": true,
+	"react": true, "wait": true,
+}
+
 // normalizeRoute maps a request path to the route constant it belongs to.
 func normalizeRoute(path string) string {
 	switch {
@@ -769,6 +843,20 @@ func normalizeRoute(path string) string {
 		return cockpitapi.RouteMemory + "/{id}"
 	case strings.HasPrefix(path, cockpitapi.RouteFleetNodes+"/"):
 		return cockpitapi.RouteFleetNodes + "/{machine_id}"
+	case strings.HasPrefix(path, cockpitapi.RouteRoomsOwner+"/"):
+		return cockpitapi.RouteRoomsOwner + "/{action}"
+	case strings.HasPrefix(path, cockpitapi.RouteRooms+"/"):
+		rest := strings.TrimPrefix(path, cockpitapi.RouteRooms+"/")
+		first, tail, _ := strings.Cut(rest, "/")
+		if roomStaticSegments[first] {
+			return path
+		}
+		if tail == "" {
+			return cockpitapi.RouteRooms + "/{id}"
+		}
+		if "/"+tail == cockpitapi.RoomsMessagesSuffix {
+			return cockpitapi.RouteRooms + "/{id}" + cockpitapi.RoomsMessagesSuffix
+		}
 	}
 	return path
 }
@@ -839,7 +927,7 @@ type rawResp struct {
 
 // doRaw sends one request that no client method can: token "" sends no
 // Authorization header, and hdr adds headers. body nil sends none.
-func (s *suite) doRaw(t *testing.T, token, method, route string, body []byte, hdr map[string]string) rawResp {
+func (s *suite) doRaw(t testT, token, method, route string, body []byte, hdr map[string]string) rawResp {
 	t.Helper()
 	target := s.url + route
 	if err := requireLoopback(target); err != nil {
@@ -874,7 +962,7 @@ func (s *suite) doRaw(t *testing.T, token, method, route string, body []byte, hd
 	return rawResp{Status: resp.StatusCode, Header: resp.Header, Body: raw}
 }
 
-func mustJSON(t *testing.T, v any) []byte {
+func mustJSON(t testT, v any) []byte {
 	t.Helper()
 	b, err := json.Marshal(v)
 	if err != nil {
@@ -888,7 +976,7 @@ func mustJSON(t *testing.T, v any) []byte {
 // application/json, a JSON object with a non-empty "error"; "hint" is optional;
 // unknown keys are ignored) and that the bearer is never echoed. It returns the
 // body. secrets are values that must not appear in it.
-func (s *suite) errorBody(t *testing.T, r rawResp, secrets ...string) cockpitapi.ErrorBody {
+func (s *suite) errorBody(t testT, r rawResp, secrets ...string) cockpitapi.ErrorBody {
 	t.Helper()
 	problems, eb := errorBodyProblems(r.Status, r.Header.Get("Content-Type"), r.Body, secrets...)
 	for _, p := range problems {
@@ -928,7 +1016,7 @@ func clip(b []byte) string {
 }
 
 // apiErr requires err to be a Cockpit refusal with status and returns it.
-func refusedWith(t *testing.T, err error, status int) *cockpit.APIError {
+func refusedWith(t testT, err error, status int) *cockpit.APIError {
 	t.Helper()
 	var ae *cockpit.APIError
 	if !errors.As(err, &ae) {
@@ -945,7 +1033,7 @@ func refusedWith(t *testing.T, err error, status int) *cockpit.APIError {
 
 // classified asserts how the client reads a refusal: the disposition of the
 // status (Classify), and what a row queue does with it (ClassifyRow).
-func classified(t *testing.T, err error, disp cockpit.Disposition, verdict cockpit.Verdict) {
+func classified(t testT, err error, disp cockpit.Disposition, verdict cockpit.Verdict) {
 	t.Helper()
 	gotDisp, status := cockpit.DispositionOf(err)
 	if gotDisp != disp {
@@ -958,7 +1046,7 @@ func classified(t *testing.T, err error, disp cockpit.Disposition, verdict cockp
 
 // dispositionOnly asserts only the disposition, for a refusal whose exact
 // status the contract leaves open.
-func dispositionOnly(t *testing.T, err error, disp cockpit.Disposition) {
+func dispositionOnly(t testT, err error, disp cockpit.Disposition) {
 	t.Helper()
 	if got, status := cockpit.DispositionOf(err); got != disp {
 		t.Errorf("DispositionOf(status %d) = %q, want %q", status, got, disp)
@@ -974,7 +1062,7 @@ func sameInstant(a, b string) bool {
 
 func nowUTC() string { return time.Now().UTC().Format(time.RFC3339) }
 
-func mustUnmarshal(t *testing.T, raw []byte, v any) {
+func mustUnmarshal(t testT, raw []byte, v any) {
 	t.Helper()
 	if err := json.Unmarshal(raw, v); err != nil {
 		t.Fatalf("decode %q: %v", clip(raw), err)

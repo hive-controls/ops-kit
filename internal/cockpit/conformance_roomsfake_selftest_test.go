@@ -1,0 +1,806 @@
+package cockpit_test
+
+// A small in-memory rooms server for the negative controls of the rooms
+// families. It implements only the rules those cases assert, in the way the
+// contract (package cockpitapi) states them, and each rule can be broken by a
+// named switch, so a case is shown to fail when its rule does not hold. It is a
+// test double of the suite, not a model of a Cockpit.
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/hive-controls/ops-kit/cockpitapi"
+)
+
+const (
+	fkRead      = "fake-read-token"
+	fkMachine   = "fake-machine-token"
+	fkAdmin     = "fake-admin-token"
+	fkMachineID = "fake-machine-1"
+	fkLogin     = "fake-login-secret"
+	fkCookie    = "fakesid=ok"
+)
+
+type fkSeat struct {
+	handle, repo, runtime, machine, key, wake string
+}
+
+type fkMsg struct {
+	seq                       int
+	kind, author, text, doing string
+	id                        string
+}
+
+type fkRoom struct {
+	id, name, status string
+	budget, used     int
+	members          []string
+	read             map[string]int
+	msgs             []fkMsg
+	brief            string
+}
+
+type fkTurn struct {
+	id                 int64
+	room, seat, status string
+	reason             string
+	startedAt          int // the room's last seq when it started
+}
+
+type roomsFake struct {
+	mu      sync.Mutex
+	brk     map[string]bool
+	origin  string
+	waitCap time.Duration
+	hold    time.Duration // how long a wait-no-cap server holds
+	seats   map[string]*fkSeat
+	rooms   map[string]*fkRoom
+	turns   []*fkTurn
+	epochs  map[string]string
+}
+
+func newRoomsFake(broken ...string) *roomsFake {
+	f := &roomsFake{brk: map[string]bool{}, seats: map[string]*fkSeat{}, rooms: map[string]*fkRoom{}, epochs: map[string]string{},
+		waitCap: 400 * time.Millisecond, hold: 2 * time.Second}
+	for _, b := range broken {
+		f.brk[b] = true
+	}
+	return f
+}
+
+type fkWho int
+
+const (
+	whoNone fkWho = iota
+	whoRead
+	whoMachine
+	whoAdmin
+	whoHuman
+)
+
+func (f *roomsFake) who(r *http.Request) fkWho {
+	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
+		switch strings.TrimPrefix(h, "Bearer ") {
+		case fkRead:
+			return whoRead
+		case fkMachine:
+			return whoMachine
+		case fkAdmin:
+			return whoAdmin
+		}
+		return whoNone
+	}
+	if strings.Contains(r.Header.Get("Cookie"), fkCookie) {
+		return whoHuman
+	}
+	return whoNone
+}
+
+func (f *roomsFake) reply(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if v != nil {
+		_ = json.NewEncoder(w).Encode(v)
+	}
+}
+
+func (f *roomsFake) fail(w http.ResponseWriter, status int, msg string) {
+	f.reply(w, status, cockpitapi.ErrorBody{Error: msg, Hint: "fake"})
+}
+
+var mentionRE = regexp.MustCompile(`@([a-z0-9-]{2,40})`)
+
+func (f *roomsFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	who, p := f.who(r), r.URL.Path
+	switch {
+	case p == cockpitapi.RouteSession && r.Method == http.MethodPost:
+		var in cockpitapi.SessionRequest
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		if in.LoginSecret != fkLogin {
+			f.fail(w, http.StatusUnauthorized, "wrong secret")
+			return
+		}
+		http.SetCookie(w, &http.Cookie{Name: "fakesid", Value: "ok", Path: "/"})
+		w.WriteHeader(http.StatusNoContent)
+	case strings.HasPrefix(p, cockpitapi.RouteRoomsOwner+"/") && r.Method == http.MethodPost:
+		f.owner(w, r, who, strings.TrimPrefix(p, cockpitapi.RouteRoomsOwner+"/"))
+	case r.Method == http.MethodGet && (p == cockpitapi.RouteRooms || strings.HasPrefix(p, cockpitapi.RouteRooms+"/")):
+		f.get(w, r, who)
+	case r.Method == http.MethodPost && strings.HasPrefix(p, cockpitapi.RouteRooms+"/"):
+		f.seatRoute(w, r, who, p)
+	default:
+		f.fail(w, http.StatusNotFound, "no such route")
+	}
+}
+
+// seatAuth is the tier of every seat route: the machine tier, or the admin tier.
+// It returns the machine id the caller acts as ("" for admin: any machine).
+func (f *roomsFake) seatAuth(w http.ResponseWriter, who fkWho) (machine string, ok bool) {
+	switch {
+	case who == whoNone:
+		f.fail(w, http.StatusUnauthorized, "credential required")
+	case who == whoMachine || (who == whoRead && f.brk["seat-routes-accept-read"]):
+		return fkMachineID, true
+	case who == whoAdmin:
+		return "", true
+	default:
+		f.fail(w, http.StatusForbidden, "this route needs the machine tier")
+	}
+	return "", false
+}
+
+// boundSeat finds the seat the caller may act as.
+func (f *roomsFake) boundSeat(w http.ResponseWriter, machine, handle string) *fkSeat {
+	s := f.seats[handle]
+	if s == nil {
+		f.fail(w, http.StatusNotFound, "no such seat")
+		return nil
+	}
+	if machine != "" && s.machine != machine && !f.brk["seat-unbound"] {
+		f.fail(w, http.StatusForbidden, "that seat belongs to another machine")
+		return nil
+	}
+	return s
+}
+
+func (f *roomsFake) textLimit(s string, limit int) bool {
+	if f.brk["no-size-limits"] {
+		return true
+	}
+	n := len(s)
+	if f.brk["bytes-as-chars"] {
+		n = utf8.RuneCountInString(s)
+	}
+	return n <= limit
+}
+
+func (f *roomsFake) seatRoute(w http.ResponseWriter, r *http.Request, who fkWho, p string) {
+	machine, ok := f.seatAuth(w, who)
+	if !ok {
+		return
+	}
+	switch p {
+	case cockpitapi.RouteRoomsSeatsTake:
+		f.take(w, r, machine)
+	case cockpitapi.RouteRoomsPost:
+		var in cockpitapi.PostRoomRequest
+		if json.NewDecoder(r.Body).Decode(&in) != nil {
+			f.fail(w, http.StatusBadRequest, "bad body")
+			return
+		}
+		seat := f.boundSeat(w, machine, in.Seat)
+		if seat == nil {
+			return
+		}
+		f.post(w, seat, in)
+	case cockpitapi.RouteRoomsRead:
+		var in cockpitapi.ReadRoomRequest
+		if json.NewDecoder(r.Body).Decode(&in) != nil {
+			f.fail(w, http.StatusBadRequest, "bad body")
+			return
+		}
+		if seat := f.boundSeat(w, machine, in.Seat); seat != nil {
+			f.seatRead(w, seat, in)
+		}
+	case cockpitapi.RouteRoomsBrief:
+		var in cockpitapi.BriefRoomRequest
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		seat, room := f.boundSeat(w, machine, in.Seat), f.rooms[in.Room]
+		if seat == nil {
+			return
+		}
+		if room == nil {
+			f.fail(w, http.StatusNotFound, "no such room")
+			return
+		}
+		if !f.textLimit(in.Text, cockpitapi.RoomMaxBriefBytes) {
+			f.fail(w, http.StatusRequestEntityTooLarge, "brief too large")
+			return
+		}
+		room.brief = in.Text
+		f.reply(w, http.StatusOK, cockpitapi.RoomActionResponse{})
+	case cockpitapi.RouteRoomsBusy:
+		var in cockpitapi.BusyRoomRequest
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		if f.boundSeat(w, machine, in.Seat) != nil {
+			f.reply(w, http.StatusOK, cockpitapi.RoomActionResponse{})
+		}
+	case cockpitapi.RouteRoomsWait:
+		var in cockpitapi.WaitRoomRequest
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		seat := f.boundSeat(w, machine, in.Seat)
+		if seat == nil {
+			return
+		}
+		f.wait(w, seat, in.TimeoutSeconds)
+	case cockpitapi.RouteRoomsRelayClaim:
+		var in cockpitapi.RelayClaimRequest
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		f.claim(w, machine, in)
+	case cockpitapi.RouteRoomsRelayDone:
+		var in cockpitapi.RelayDonePayload
+		if json.NewDecoder(r.Body).Decode(&in) != nil {
+			f.fail(w, http.StatusBadRequest, "bad body")
+			return
+		}
+		f.done(w, machine, in)
+	default:
+		f.fail(w, http.StatusNotFound, "no such route")
+	}
+}
+
+func slug(s string) string {
+	s = strings.ToLower(s)
+	return strings.Trim(regexp.MustCompile(`[^a-z0-9]+`).ReplaceAllString(s, "-"), "-")
+}
+
+func (f *roomsFake) take(w http.ResponseWriter, r *http.Request, machine string) {
+	var in cockpitapi.TakeSeatRequest
+	if json.NewDecoder(r.Body).Decode(&in) != nil {
+		f.fail(w, http.StatusBadRequest, "bad body")
+		return
+	}
+	if machine != "" && in.MachineID != machine && !f.brk["take-unbound-machine"] {
+		f.fail(w, http.StatusForbidden, "machine id is not the token's")
+		return
+	}
+	key := in.SessionID
+	if in.WakeKind == cockpitapi.WakeKindT3 {
+		key = in.WakeAddress
+	}
+	if !f.brk["take-no-resume"] {
+		for _, s := range f.seats {
+			if s.machine == in.MachineID && s.key == key {
+				f.reply(w, http.StatusOK, cockpitapi.TakeSeatResponse{Seat: cockpitapi.SeatInfo{Handle: s.handle}, Created: ptr(false)})
+				return
+			}
+		}
+	}
+	handle, renamed := in.Handle, ""
+	if handle != "" {
+		if _, held := f.seats[handle]; held && !f.brk["take-steals-live-handle"] {
+			f.fail(w, http.StatusConflict, "that handle is held by a live session")
+			return
+		}
+	} else {
+		base := slug(in.Repo)
+		handle = base
+		for n := 2; f.seats[handle] != nil; n++ {
+			renamed = base
+			handle = base + "-" + strconv.Itoa(n)
+		}
+	}
+	f.seats[handle] = &fkSeat{handle: handle, repo: in.Repo, runtime: in.Runtime, machine: in.MachineID, key: key, wake: in.WakeKind}
+	f.reply(w, http.StatusOK, cockpitapi.TakeSeatResponse{Seat: cockpitapi.SeatInfo{Handle: handle}, Created: ptr(true), Renamed: renamed})
+}
+
+func (room *fkRoom) last() int {
+	if len(room.msgs) == 0 {
+		return 0
+	}
+	return room.msgs[len(room.msgs)-1].seq
+}
+
+func (room *fkRoom) member(h string) bool {
+	for _, m := range room.members {
+		if m == h {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *roomsFake) append(room *fkRoom, m fkMsg) int {
+	m.seq = room.last() + 1
+	room.msgs = append(room.msgs, m)
+	for _, mm := range mentionRE.FindAllStringSubmatch(m.text, -1) {
+		h := mm[1]
+		if h == m.author || !room.member(h) || f.queued(room.id, h) != nil || room.status != cockpitapi.RoomStatusOpen {
+			continue
+		}
+		f.turns = append(f.turns, &fkTurn{id: int64(len(f.turns) + 1), room: room.id, seat: h, status: cockpitapi.TurnQueued})
+	}
+	return m.seq
+}
+
+func (f *roomsFake) queued(room, seat string) *fkTurn {
+	for _, t := range f.turns {
+		if t.room == room && t.seat == seat && t.status == cockpitapi.TurnQueued {
+			return t
+		}
+	}
+	return nil
+}
+
+func (f *roomsFake) post(w http.ResponseWriter, seat *fkSeat, in cockpitapi.PostRoomRequest) {
+	room := f.rooms[in.Room]
+	switch {
+	case room == nil:
+		f.fail(w, http.StatusNotFound, "no such room")
+		return
+	case !room.member(seat.handle):
+		f.fail(w, http.StatusForbidden, "not a member")
+		return
+	case room.status == cockpitapi.RoomStatusClosed && !f.brk["post-closed-ok"]:
+		f.fail(w, http.StatusConflict, "room is closed")
+		return
+	}
+	text, doing := in.Text, in.Doing
+	if f.brk["truncates"] && len(text) > cockpitapi.RoomMaxTextBytes {
+		text = text[:cockpitapi.RoomMaxTextBytes]
+	}
+	if !f.brk["truncates"] && !f.textLimit(text, cockpitapi.RoomMaxTextBytes) || !f.textLimit(doing, cockpitapi.RoomMaxDoingBytes) {
+		f.fail(w, http.StatusRequestEntityTooLarge, "too large")
+		return
+	}
+	for _, m := range room.msgs {
+		if m.id == in.ID && m.author == seat.handle {
+			if m.text != text && !f.brk["post-dup-other-content-ok"] {
+				f.fail(w, http.StatusConflict, "that id holds other content")
+				return
+			}
+			if !f.brk["post-dup-stores"] {
+				f.reply(w, http.StatusOK, cockpitapi.PostRoomResponse{Seq: m.seq, Duplicate: true})
+				return
+			}
+		}
+	}
+	seq := f.append(room, fkMsg{kind: cockpitapi.MessageKindSeat, author: seat.handle, text: text, doing: doing, id: in.ID})
+	f.reply(w, http.StatusOK, cockpitapi.PostRoomResponse{Seq: seq})
+}
+
+func records(ms []fkMsg) []cockpitapi.RoomMessageRecord {
+	out := make([]cockpitapi.RoomMessageRecord, 0, len(ms))
+	for _, m := range ms {
+		out = append(out, cockpitapi.RoomMessageRecord{Seq: m.seq, Author: m.author, Doing: m.doing, Body: m.text, Kind: m.kind})
+	}
+	return out
+}
+
+func (f *roomsFake) seatRead(w http.ResponseWriter, seat *fkSeat, in cockpitapi.ReadRoomRequest) {
+	room := f.rooms[in.Room]
+	if room == nil {
+		f.fail(w, http.StatusNotFound, "no such room")
+		return
+	}
+	if !room.member(seat.handle) {
+		f.fail(w, http.StatusForbidden, "not a member")
+		return
+	}
+	peek := in.SinceSeq != nil || in.Headers
+	from := room.read[seat.handle]
+	if in.SinceSeq != nil {
+		from = *in.SinceSeq
+	} else if in.Headers {
+		from = 0
+	}
+	var out []fkMsg
+	for _, m := range room.msgs {
+		if m.seq > from {
+			out = append(out, m)
+		}
+	}
+	skipped := 0
+	if !peek && len(out) > cockpitapi.RoomReadMaxUnread && !f.brk["read-no-cap"] {
+		skipped = len(out) - cockpitapi.RoomReadMaxUnread
+		out = out[skipped:]
+	}
+	if !peek && !f.brk["read-never-moves-cursor"] || peek && f.brk["peek-moves-cursor"] {
+		room.read[seat.handle] = room.last()
+	}
+	if !peek && !f.brk["wait-stale-after-read"] {
+		for _, t := range f.turns {
+			if t.room == room.id && t.seat == seat.handle && t.status == cockpitapi.TurnQueued {
+				t.status, t.startedAt = cockpitapi.TurnRunning, room.last()
+			}
+		}
+	}
+	f.reply(w, http.StatusOK, cockpitapi.ReadRoomResponse{Messages: records(out), Skipped: skipped})
+}
+
+func (f *roomsFake) waiting(seat string) []string {
+	var out []string
+	for _, t := range f.turns {
+		if t.seat == seat && t.status == cockpitapi.TurnQueued {
+			out = append(out, t.room)
+		}
+	}
+	return out
+}
+
+// wait holds the request with the lock released, as a real server must.
+func (f *roomsFake) wait(w http.ResponseWriter, seat *fkSeat, timeoutSeconds int) {
+	hold := time.Duration(timeoutSeconds) * time.Second
+	if hold > f.waitCap && !f.brk["wait-no-cap"] {
+		hold = f.waitCap
+	}
+	if f.brk["wait-no-cap"] && hold > f.hold {
+		hold = f.hold
+	}
+	if f.brk["wait-no-hold"] {
+		hold = 0
+	}
+	deadline := time.Now().Add(hold)
+	for {
+		if rooms := f.waiting(seat.handle); len(rooms) > 0 {
+			f.reply(w, http.StatusOK, cockpitapi.WaitRoomResponse{Waiting: rooms})
+			return
+		}
+		if !time.Now().Before(deadline) {
+			f.reply(w, http.StatusOK, cockpitapi.WaitRoomResponse{})
+			return
+		}
+		f.mu.Unlock()
+		time.Sleep(15 * time.Millisecond)
+		f.mu.Lock()
+	}
+}
+
+func (f *roomsFake) claim(w http.ResponseWriter, machine string, in cockpitapi.RelayClaimRequest) {
+	if machine != "" && in.MachineID != machine {
+		f.fail(w, http.StatusForbidden, "machine id is not the token's")
+		return
+	}
+	if at, err := time.Parse(time.RFC3339, in.RelayStartedAt); err == nil && at.After(time.Now().Add(5*time.Minute)) && !f.brk["skew-422-missing"] {
+		f.fail(w, http.StatusUnprocessableEntity, "relay_started_at is in the future")
+		return
+	} else if err == nil && at.Before(time.Now().Add(-5*time.Minute)) && f.brk["epoch-vs-clock"] {
+		f.fail(w, http.StatusUnprocessableEntity, "relay_started_at is too old")
+		return
+	}
+	if prev, seen := f.epochs[in.MachineID]; seen && prev != in.RelayStartedAt && !f.brk["epoch-ignored"] {
+		for _, t := range f.turns {
+			if t.status == cockpitapi.TurnRunning && f.seats[t.seat].machine == in.MachineID {
+				t.status, t.reason = cockpitapi.TurnFailed, "daemon restarted"
+			}
+		}
+	}
+	f.epochs[in.MachineID] = in.RelayStartedAt
+	out := cockpitapi.RelayClaimResponse{Turns: []cockpitapi.RelayTurn{}}
+	for _, t := range f.turns {
+		seat := f.seats[t.seat]
+		if t.status != cockpitapi.TurnQueued || seat.machine != in.MachineID || (seat.wake != cockpitapi.WakeKindT3 && !f.brk["claim-poll-seats"]) {
+			continue
+		}
+		if !f.brk["claim-twice"] {
+			t.status, t.startedAt = cockpitapi.TurnRunning, f.rooms[t.room].last()
+		}
+		out.Turns = append(out.Turns, cockpitapi.RelayTurn{TurnID: t.id, Room: t.room, Handle: t.seat, WakeKind: seat.wake, Runtime: seat.runtime, Prompt: "your turn"})
+	}
+	f.reply(w, http.StatusOK, out)
+}
+
+func (f *roomsFake) done(w http.ResponseWriter, machine string, in cockpitapi.RelayDonePayload) {
+	if machine != "" && in.MachineID != machine && !f.brk["done-no-machine-check"] {
+		f.fail(w, http.StatusForbidden, "machine id is not the token's")
+		return
+	}
+	if in.TurnID < 1 || in.TurnID > int64(len(f.turns)) {
+		if f.brk["done-unknown-ok"] {
+			f.reply(w, http.StatusOK, nil)
+			return
+		}
+		f.fail(w, http.StatusNotFound, "no such turn")
+		return
+	}
+	t := f.turns[in.TurnID-1]
+	if f.seats[t.seat].machine != in.MachineID && !f.brk["done-no-machine-check"] {
+		f.fail(w, http.StatusForbidden, "the turn belongs to another machine")
+		return
+	}
+	if t.status != cockpitapi.TurnRunning {
+		if f.brk["done-stale-409"] {
+			f.fail(w, http.StatusConflict, "turn already ended")
+			return
+		}
+		f.reply(w, http.StatusOK, nil)
+		return
+	}
+	switch {
+	case !in.OK:
+		t.status, t.reason = cockpitapi.TurnFailed, nonEmpty(in.Reason, "failed")
+	default:
+		t.status = cockpitapi.TurnSilent
+		for _, m := range f.rooms[t.room].msgs {
+			if m.seq > t.startedAt && m.author == t.seat {
+				t.status = cockpitapi.TurnReplied
+			}
+		}
+	}
+	f.reply(w, http.StatusOK, nil)
+}
+
+// ---- GET ---------------------------------------------------------------
+
+func (f *roomsFake) get(w http.ResponseWriter, r *http.Request, who fkWho) {
+	if who == whoNone {
+		f.fail(w, http.StatusUnauthorized, "credential required")
+		return
+	}
+	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, cockpitapi.RouteRooms), "/")
+	if rest == "" {
+		f.list(w, r)
+		return
+	}
+	id, tail, _ := strings.Cut(rest, "/")
+	room := f.rooms[id]
+	if room == nil {
+		f.fail(w, http.StatusNotFound, "no such room")
+		return
+	}
+	if f.brk["get-moves-cursor"] {
+		for _, m := range room.members {
+			room.read[m] = room.last()
+		}
+	}
+	switch tail {
+	case "":
+		f.detail(w, room)
+	case strings.TrimPrefix(cockpitapi.RoomsMessagesSuffix, "/"):
+		f.messages(w, r, room)
+	default:
+		f.fail(w, http.StatusNotFound, "no such route")
+	}
+}
+
+func (f *roomsFake) summary(room *fkRoom) cockpitapi.RoomSummary {
+	state := cockpitapi.RoomStateQuiet
+	for _, t := range f.turns {
+		if t.room == room.id && (t.status == cockpitapi.TurnQueued || t.status == cockpitapi.TurnRunning) {
+			state = cockpitapi.RoomStateWorking
+		}
+	}
+	if room.status != cockpitapi.RoomStatusOpen {
+		state = room.status
+	}
+	sum := cockpitapi.RoomSummary{ID: room.id, Name: room.name, State: state, Status: room.status, MemberCount: len(room.members)}
+	for _, m := range room.members {
+		sum.Members = append(sum.Members, cockpitapi.SeatInfo{Handle: m})
+	}
+	return sum
+}
+
+func (f *roomsFake) list(w http.ResponseWriter, r *http.Request) {
+	seat, status := r.URL.Query().Get(cockpitapi.QuerySeat), r.URL.Query().Get(cockpitapi.QueryStatus)
+	names := make([]string, 0, len(f.rooms))
+	for id := range f.rooms {
+		names = append(names, id)
+	}
+	sort.Strings(names)
+	out := cockpitapi.RoomListResponse{Rooms: []cockpitapi.RoomSummary{}}
+	for _, id := range names {
+		room := f.rooms[id]
+		if seat != "" && !room.member(seat) || (status == cockpitapi.RoomStatusClosed) != (room.status == cockpitapi.RoomStatusClosed) {
+			continue
+		}
+		out.Rooms = append(out.Rooms, f.summary(room))
+	}
+	f.reply(w, http.StatusOK, out)
+}
+
+func (f *roomsFake) detail(w http.ResponseWriter, room *fkRoom) {
+	out := cockpitapi.RoomDetailResponse{Room: f.summary(room), TurnBudget: &room.budget, TurnsUsed: &room.used, LastSeq: room.last()}
+	if f.brk["detail-no-budget"] {
+		out.TurnBudget = nil
+	}
+	if room.brief != "" {
+		out.Brief = &cockpitapi.RoomBrief{Summary: room.brief}
+	}
+	for _, m := range room.members {
+		state := cockpitapi.SeatStateIdle
+		if f.queued(room.id, m) != nil {
+			state = cockpitapi.SeatStateWaking
+		}
+		out.Members = append(out.Members, cockpitapi.SeatInfo{Handle: m, State: state, WakeKind: f.seats[m].wake})
+	}
+	for _, t := range f.turns {
+		if t.room == room.id {
+			out.Turns = append(out.Turns, cockpitapi.RoomTurn{ID: t.id, Room: t.room, Seat: t.seat, Status: t.status, Reason: t.reason})
+		}
+	}
+	f.reply(w, http.StatusOK, out)
+}
+
+func (f *roomsFake) messages(w http.ResponseWriter, r *http.Request, room *fkRoom) {
+	q := r.URL.Query()
+	num := func(key string) (int, bool, bool) {
+		v := q.Get(key)
+		if v == "" {
+			return 0, false, true
+		}
+		n, err := strconv.Atoi(v)
+		return n, true, err == nil && n >= 0
+	}
+	since, hasSince, ok1 := num(cockpitapi.QuerySinceSeq)
+	before, hasBefore, ok2 := num(cockpitapi.QueryBeforeSeq)
+	limit, hasLimit, ok3 := num(cockpitapi.QueryLimit)
+	if !ok1 || !ok2 || !ok3 || hasSince && hasBefore && !f.brk["both-cursors-ok"] ||
+		hasLimit && (limit < 1 || limit > cockpitapi.RoomMessagesMaxLimit && !f.brk["limit-uncapped"]) {
+		f.fail(w, http.StatusBadRequest, "bad paging parameters")
+		return
+	}
+	if !hasLimit {
+		limit = cockpitapi.RoomMessagesDefaultLimit
+	}
+	var pool []fkMsg
+	for _, m := range room.msgs {
+		if hasSince && m.seq > since || hasBefore && !hasSince && m.seq < before || !hasSince && !hasBefore {
+			pool = append(pool, m)
+		}
+	}
+	more := false
+	if hasSince && !hasBefore {
+		if len(pool) > limit {
+			pool = pool[:limit]
+		}
+	} else if len(pool) > limit {
+		pool, more = pool[len(pool)-limit:], true
+	}
+	page := records(pool)
+	if f.brk["paging-descending"] {
+		for i, j := 0, len(page)-1; i < j; i, j = i+1, j-1 {
+			page[i], page[j] = page[j], page[i]
+		}
+	}
+	f.reply(w, http.StatusOK, cockpitapi.RoomMessagesResponse{Messages: page, HasMoreBefore: more, LastSeq: room.last()})
+}
+
+// ---- owner -------------------------------------------------------------
+
+func (f *roomsFake) owner(w http.ResponseWriter, r *http.Request, who fkWho, action string) {
+	switch {
+	case who == whoNone:
+		f.fail(w, http.StatusUnauthorized, "credential required")
+		return
+	case who == whoAdmin || who == whoMachine && f.brk["owner-accepts-machine"]:
+	case who == whoHuman && (r.Header.Get("Origin") == f.origin || f.brk["human-no-origin-check"]):
+	default:
+		f.fail(w, http.StatusForbidden, "owner actions need the admin tier or a human session")
+		return
+	}
+	var in cockpitapi.RoomOwnerRequest
+	if json.NewDecoder(r.Body).Decode(&in) != nil {
+		f.fail(w, http.StatusBadRequest, "bad body")
+		return
+	}
+	room := f.rooms[in.Room]
+	need := func() bool {
+		if room == nil {
+			f.fail(w, http.StatusNotFound, "no such room")
+		}
+		return room != nil
+	}
+	switch action {
+	case cockpitapi.RoomOwnerCreate:
+		id := slug(in.Name)
+		if id == "" {
+			f.fail(w, http.StatusBadRequest, "name is required")
+			return
+		}
+		if f.rooms[id] != nil && !f.brk["create-dup-ok"] {
+			f.fail(w, http.StatusConflict, "name in use")
+			return
+		}
+		budget := cockpitapi.RoomDefaultTurnBudget
+		if in.Budget != nil {
+			budget = *in.Budget
+		}
+		nr := &fkRoom{id: id, name: in.Name, status: cockpitapi.RoomStatusOpen, budget: budget, read: map[string]int{}}
+		for _, m := range in.Members {
+			if f.seats[m] == nil {
+				f.fail(w, http.StatusNotFound, "no such seat "+m)
+				return
+			}
+			nr.members = append(nr.members, m)
+		}
+		f.rooms[id] = nr
+		f.reply(w, http.StatusOK, cockpitapi.RoomOwnerResponse{Room: id})
+	case cockpitapi.RoomOwnerAddMember:
+		if !need() {
+			return
+		}
+		if f.seats[in.Seat] == nil {
+			f.fail(w, http.StatusNotFound, "no such seat")
+			return
+		}
+		if !room.member(in.Seat) {
+			room.members = append(room.members, in.Seat)
+		}
+		f.reply(w, http.StatusOK, cockpitapi.RoomOwnerResponse{Room: room.id})
+	case cockpitapi.RoomOwnerSend:
+		if !need() {
+			return
+		}
+		switch {
+		case in.Text == "":
+			f.fail(w, http.StatusBadRequest, "text is required")
+			return
+		case !f.textLimit(in.Text, cockpitapi.RoomMaxTextBytes):
+			f.fail(w, http.StatusRequestEntityTooLarge, "too large")
+			return
+		case room.status == cockpitapi.RoomStatusClosed:
+			f.fail(w, http.StatusConflict, "room is closed")
+			return
+		}
+		for _, m := range room.msgs {
+			if m.id != "" && m.id == in.ID && m.kind == cockpitapi.MessageKindOwner {
+				if m.text != in.Text {
+					f.fail(w, http.StatusConflict, "that id holds other text")
+					return
+				}
+				if !f.brk["owner-send-dup-stores"] {
+					f.reply(w, http.StatusOK, cockpitapi.RoomOwnerResponse{Room: room.id, Seq: m.seq, Duplicate: true})
+					return
+				}
+			}
+		}
+		seq := f.append(room, fkMsg{kind: cockpitapi.MessageKindOwner, author: cockpitapi.OwnerMention, text: in.Text, id: in.ID})
+		f.reply(w, http.StatusOK, cockpitapi.RoomOwnerResponse{Room: room.id, Seq: seq})
+	case cockpitapi.RoomOwnerPause:
+		if !need() {
+			return
+		}
+		if in.On == nil {
+			f.fail(w, http.StatusBadRequest, "on is required")
+			return
+		}
+		switch {
+		case room.status == cockpitapi.RoomStatusPaused && *in.On && f.brk["pause-noop-409"]:
+			f.fail(w, http.StatusConflict, "already paused")
+			return
+		case room.status != cockpitapi.RoomStatusClosed && *in.On:
+			room.status = cockpitapi.RoomStatusPaused
+		case room.status == cockpitapi.RoomStatusPaused:
+			room.status = cockpitapi.RoomStatusOpen
+		}
+		f.reply(w, http.StatusOK, cockpitapi.RoomOwnerResponse{Room: room.id})
+	case cockpitapi.RoomOwnerClose:
+		if !need() {
+			return
+		}
+		room.status = cockpitapi.RoomStatusClosed
+		for _, t := range f.turns {
+			if t.room == room.id && t.status == cockpitapi.TurnQueued {
+				t.status = cockpitapi.TurnCancelled
+			}
+		}
+		f.reply(w, http.StatusOK, cockpitapi.RoomOwnerResponse{Room: room.id})
+	default:
+		if f.brk["unknown-action-ok"] {
+			f.reply(w, http.StatusOK, cockpitapi.RoomOwnerResponse{})
+			return
+		}
+		f.fail(w, http.StatusNotFound, fmt.Sprintf("no owner action %q", action))
+	}
+}
