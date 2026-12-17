@@ -26,9 +26,29 @@ var (
 	_ harness.RichWakeAdapter = (*WakeAdapter)(nil)
 
 	reCmdLauncher = regexp.MustCompile(`(?i)"([^"\r\n]+\.exe)"\s+"([^"\r\n]+)"\s+%\*`)
-	reSafeThread  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
+	reSafeThread  = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9._:-]|%[0-9A-Fa-f]{2})*$`)
 	reSafeMetaID  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`)
 )
+
+// maxThreadIDBytes bounds a T3 thread id: the size of a wake address the
+// Cockpit server keeps.
+const maxThreadIDBytes = 256
+
+// ValidThreadID returns id, trimmed, when this adapter can wake that thread:
+// a letter or digit first, then letters, digits, . _ : - and percent escapes
+// (%XX) only, at most 256 bytes. A thread T3 starts for a delegated task has
+// such an id: thread:delegated-task:command%3Amcp%3A<uuid>%3Adelegate-task%3A<uuid>.
+// No T3 command runs through cmd.exe, which would expand %...% (resolveExecTarget).
+func ValidThreadID(id string) (string, error) {
+	v, err := validateSafeID("thread_id", id, reSafeThread)
+	if err != nil {
+		return "", err
+	}
+	if len(v) > maxThreadIDBytes {
+		return "", fmt.Errorf("thread_id is %d bytes, more than %d", len(v), maxThreadIDBytes)
+	}
+	return v, nil
+}
 
 // CommandRunner executes the T3 CLI command with message payload supplied on stdin.
 type CommandRunner func(ctx context.Context, bin string, args []string, stdin io.Reader, dir string) ([]byte, error)
@@ -136,7 +156,7 @@ func (w *WakeAdapter) wake(ctx context.Context, payload harness.WakePayload, ric
 	}
 
 	if threadID != "" {
-		validTID, err := validateSafeID("thread_id", threadID, reSafeThread)
+		validTID, err := ValidThreadID(threadID)
 		if err != nil {
 			return harness.WakeResult{}, fmt.Errorf("t3 wake: %w", err)
 		}
@@ -281,6 +301,9 @@ func (w *WakeAdapter) resolveExecTarget(bin string) (execBin string, prefixArgs 
 			"T3CODE_CLI_PATH":             bin,
 		})
 		return exe, []string{js}, cliEnv, exe, nil
+	}
+	if goos == "windows" && strings.EqualFold(filepath.Ext(bin), ".bat") {
+		return "", nil, nil, "", fmt.Errorf("t3 at %q is a .bat file, which runs through cmd.exe; opskit runs T3 only as t3.cmd or t3.exe", bin)
 	}
 
 	return bin, nil, baseEnv, bin, nil

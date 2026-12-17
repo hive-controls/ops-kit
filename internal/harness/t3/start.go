@@ -72,7 +72,7 @@ func (w *WakeAdapter) StartSession(ctx context.Context, req harness.StartRequest
 		return "", fmt.Errorf("t3 start: %w", err)
 	}
 	id := strings.TrimSpace(parseT3WakeResult(out, "", nil).ThreadID)
-	if !reSafeThread.MatchString(id) {
+	if _, err := ValidThreadID(id); err != nil {
 		return "", fmt.Errorf("t3 start: %w: t3 thread start answered without a thread id", harness.ErrStartUnknown)
 	}
 	return id, nil

@@ -20,6 +20,7 @@ import (
 
 	"github.com/hive-controls/ops-kit/cockpitapi"
 	"github.com/hive-controls/ops-kit/internal/cockpit"
+	"github.com/hive-controls/ops-kit/internal/harness/t3"
 )
 
 // SessionDeps is what a Session needs from its host. The functions are called
@@ -110,12 +111,17 @@ func (s *Session) hasT3() bool {
 }
 
 // wake is the wake kind and address a seat of this session takes: T3 when the
-// session runs in a T3 thread, else poll.
-func (s *Session) wake() (kind, address string) {
+// session runs in a T3 thread, else poll. A thread id this machine's T3
+// adapter would refuse is refused here, so no seat is made that no wake reaches.
+func (s *Session) wake() (kind, address string, err error) {
 	if t3ID, _ := s.Env("T3CODE_THREAD_ID"); strings.TrimSpace(t3ID) != "" {
-		return cockpitapi.WakeKindT3, strings.TrimSpace(t3ID)
+		id, err := t3.ValidThreadID(t3ID)
+		if err != nil {
+			return "", "", fmt.Errorf("opskit cannot wake this T3 thread (%w); start the session as a top-level T3 thread, or ask for auto_start", err)
+		}
+		return cockpitapi.WakeKindT3, id, nil
 	}
-	return cockpitapi.WakeKindPoll, ""
+	return cockpitapi.WakeKindPoll, "", nil
 }
 
 func nonEmptyOr(v, fallback string) string {
