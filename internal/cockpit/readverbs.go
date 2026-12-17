@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -66,5 +67,48 @@ func (c *Client) GetNode(ctx context.Context, machineID string) (cockpitapi.Node
 	defer cancel()
 	var out cockpitapi.Node
 	err := c.doAPIJSON(ctx, http.MethodGet, cockpitapi.RouteFleetNodes+"/"+url.PathEscape(machineID), nil, &out)
+	return out, err
+}
+
+// RoomMessagesQuery selects a page of a room's transcript (GET
+// /v1/rooms/{id}/messages). A non-nil SinceSeq or BeforeSeq is always sent,
+// zero and negative values included (the server decides what it accepts); Limit
+// is sent when positive. SinceSeq and BeforeSeq exclude each other.
+type RoomMessagesQuery struct {
+	SinceSeq  *int
+	BeforeSeq *int
+	Limit     int
+}
+
+// GetRoomMessages reads GET /v1/rooms/{id}/messages on the API base URL with the
+// read credential: the transcript of one room, for a person watching it. It never
+// moves a read cursor. A 404 is an *APIError: the Cockpit may not serve the route
+// (a server older than contract 1.5) or the room may not exist; see Gate.
+func (c *Client) GetRoomMessages(ctx context.Context, roomID string, q RoomMessagesQuery) (cockpitapi.RoomMessagesResponse, error) {
+	roomID = strings.TrimSpace(roomID)
+	if roomID == "" {
+		return cockpitapi.RoomMessagesResponse{}, errors.New("room id is required")
+	}
+	if q.SinceSeq != nil && q.BeforeSeq != nil {
+		return cockpitapi.RoomMessagesResponse{}, errors.New("since_seq and before_seq are mutually exclusive")
+	}
+	params := url.Values{}
+	if q.SinceSeq != nil {
+		params.Set(cockpitapi.QuerySinceSeq, strconv.Itoa(*q.SinceSeq))
+	}
+	if q.BeforeSeq != nil {
+		params.Set(cockpitapi.QueryBeforeSeq, strconv.Itoa(*q.BeforeSeq))
+	}
+	if q.Limit > 0 {
+		params.Set(cockpitapi.QueryLimit, strconv.Itoa(q.Limit))
+	}
+	route := cockpitapi.RouteRooms + "/" + url.PathEscape(roomID) + cockpitapi.RoomsMessagesSuffix
+	if len(params) > 0 {
+		route += "?" + params.Encode()
+	}
+	ctx, cancel := c.readContext(ctx)
+	defer cancel()
+	var out cockpitapi.RoomMessagesResponse
+	err := c.doAPIJSON(ctx, http.MethodGet, route, nil, &out)
 	return out, err
 }

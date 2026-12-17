@@ -28,6 +28,23 @@ func TestSharedLimits(t *testing.T) {
 		{"MemoryMaxTags", MemoryMaxTags, 32},
 		{"MemoryMaxTagBytes", MemoryMaxTagBytes, 128},
 		{"NodePushMaxBodyBytes", NodePushMaxBodyBytes, 98304},
+		{"RoomMaxTextBytes", RoomMaxTextBytes, 16384},
+		{"RoomMaxDoingBytes", RoomMaxDoingBytes, 256},
+		{"RoomMaxBriefBytes", RoomMaxBriefBytes, 4096},
+		{"RoomMaxPinBytes", RoomMaxPinBytes, 512},
+		{"RoomMaxNameBytes", RoomMaxNameBytes, 80},
+		{"RoomMaxPurposeBytes", RoomMaxPurposeBytes, 512},
+		{"RoomMaxNoteBytes", RoomMaxNoteBytes, 512},
+		{"RoomMaxMembers", RoomMaxMembers, 50},
+		{"RoomMaxProposedMembers", RoomMaxProposedMembers, 5},
+		{"RoomMessagesMaxLimit", RoomMessagesMaxLimit, 200},
+		{"RoomMessagesDefaultLimit", RoomMessagesDefaultLimit, 50},
+		{"RoomWaitMaxSeconds", RoomWaitMaxSeconds, 15},
+		{"RoomReadMaxUnread", RoomReadMaxUnread, 30},
+		{"RoomRecentTurns", RoomRecentTurns, 20},
+		{"RoomMaxMentions", RoomMaxMentions, 8},
+		{"RoomMaxTurnBudget", RoomMaxTurnBudget, 10},
+		{"RoomDefaultTurnBudget", RoomDefaultTurnBudget, 6},
 	} {
 		if c.got != c.want {
 			t.Errorf("%s = %d, want %d", c.name, c.got, c.want)

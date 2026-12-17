@@ -1,0 +1,175 @@
+package cockpitapi
+
+// The vocabulary of rooms (contract 1.5). Every string here is on the wire; a
+// server sends exactly these and a client compares against them.
+
+// Wake kinds of a seat (TakeSeatRequest.WakeKind, SeatInfo.WakeKind,
+// RelayTurn.WakeKind). The kit sends only these two when it registers a seat.
+const (
+	// WakeKindT3: a T3 Code thread. A daemon on the seat's machine claims its
+	// turns (RouteRoomsRelayClaim) and runs them. WakeAddress is the thread id.
+	WakeKindT3 = "t3"
+	// WakeKindPoll: a session that watches for itself (`opskit wait`, which
+	// calls RouteRoomsWait). A relay claim never hands out a poll seat's turn.
+	WakeKindPoll = "poll"
+)
+
+// Room lifecycle, RoomSummary.Status: RoomStatusOpen, RoomStatusPaused and
+// RoomStatusClosed (query.go, where it is also the QueryStatus value that lists
+// closed rooms). A closed room keeps its transcript and latest brief and takes
+// no further message, turn or member.
+const (
+	RoomStatusOpen   = "open"
+	RoomStatusPaused = "paused"
+)
+
+// Derived room state, RoomSummary.State. A server reports the first that
+// holds: closed, paused, waiting (an open ask to the owner, an undismissed
+// failed turn, or the turn budget spent), working (a turn is queued or
+// running), quiet.
+const (
+	RoomStateClosed  = "closed"
+	RoomStatePaused  = "paused"
+	RoomStateWaiting = "waiting"
+	RoomStateWorking = "working"
+	RoomStateQuiet   = "quiet"
+)
+
+// Derived seat state in one room, SeatInfo.State. A server reports the first
+// that holds: muted, working, waking, unreachable, empty, idle.
+const (
+	SeatStateMuted       = "muted"
+	SeatStateWorking     = "working"
+	SeatStateWaking      = "waking"
+	SeatStateUnreachable = "unreachable"
+	SeatStateEmpty       = "empty"
+	SeatStateIdle        = "idle"
+)
+
+// SeatInfo.StateDetail values, for SeatStateWaking.
+const (
+	// SeatDetailDaemonSilent: the seat's machine has not claimed for 45 seconds.
+	SeatDetailDaemonSilent = "daemon not answering"
+	// SeatDetailNotChecking: a poll seat has not read or waited for 45 seconds.
+	SeatDetailNotChecking = "not checking"
+)
+
+// Turn statuses, RoomTurn.Status. A turn moves only forward:
+//
+//	queued  -> running | skipped | cancelled | replied | silent
+//	running -> replied | silent | failed
+//
+// and never leaves replied, silent, failed, skipped or cancelled.
+const (
+	TurnQueued    = "queued"
+	TurnRunning   = "running"
+	TurnReplied   = "replied"
+	TurnSilent    = "silent"
+	TurnFailed    = "failed"
+	TurnSkipped   = "skipped"
+	TurnCancelled = "cancelled"
+)
+
+// Turn triggers, RoomTurn.Trigger: a seat was mentioned, or the owner forced a
+// turn (RoomOwnerForceTurn).
+const (
+	TurnTriggerMention = "mention"
+	TurnTriggerOwner   = "owner"
+)
+
+// Message authors, RoomMessageRecord.Kind.
+const (
+	MessageKindOwner  = "owner"
+	MessageKindSeat   = "seat"
+	MessageKindSystem = "system"
+)
+
+// OwnerMention is the wire token of a message that addresses the room's owner
+// ("@owner"). It is a reserved handle: no seat may take it, and RoomMessageRecord
+// lists it in Mentions and as the Author of an owner's message.
+const OwnerMention = "owner"
+
+// Ask states, RoomMessageRecord.Ask: a seat's message that mentions OwnerMention
+// is open until the owner answers it (a message from the owner that follows it)
+// or dismisses it (RoomOwnerDismiss).
+const (
+	AskOpen      = "open"
+	AskAnswered  = "answered"
+	AskDismissed = "dismissed"
+)
+
+// Prompt kinds, RoomPrompt.Kind: what waits on the owner.
+const (
+	// PromptAsk: an open ask. Seq is the message, Seat who asked.
+	PromptAsk = "ask"
+	// PromptFailed: a turn failed and was not dismissed. TurnID is the turn.
+	PromptFailed = "failed"
+	// PromptBudget: a seat-started turn was refused because the budget is spent.
+	PromptBudget = "budget"
+)
+
+// Request kinds and statuses, RoomRequestSummary.Kind and .Status.
+const (
+	RequestKindJoin   = "join"
+	RequestKindCreate = "create"
+
+	RequestStatusPending  = "pending"
+	RequestStatusApproved = "approved"
+	RequestStatusDenied   = "denied"
+	RequestStatusExpired  = "expired"
+)
+
+// RoomTurn is one turn of a seat in a room, the unit a wake starts. A server
+// keeps one queued turn per seat and room (a second mention folds into it),
+// one running turn per seat across all rooms, and never changes an ended turn.
+// Times are RFC 3339 UTC and empty until the event happens. Reason says why a
+// turn ended without a reply (at most 160 bytes).
+type RoomTurn struct {
+	ID          int64  `json:"id"`
+	Room        string `json:"room,omitempty"`
+	Seat        string `json:"seat,omitempty"`
+	Trigger     string `json:"trigger,omitempty"`
+	Status      string `json:"status"`
+	Reason      string `json:"reason,omitempty"`
+	TriggerSeq  int    `json:"trigger_seq,omitempty"`
+	RequestedAt string `json:"requested_at,omitempty"`
+	StartedAt   string `json:"started_at,omitempty"`
+	EndedAt     string `json:"ended_at,omitempty"`
+}
+
+// RoomPrompt is one thing a room waits on the owner for (RoomDetailResponse).
+type RoomPrompt struct {
+	Kind   string `json:"kind"`
+	Seq    int    `json:"seq,omitempty"`
+	Seat   string `json:"seat,omitempty"`
+	TurnID int64  `json:"turn_id,omitempty"`
+}
+
+// RoomMessagesResponse is the reply to GET RouteRooms + "/<id>" +
+// RoomsMessagesSuffix: the transcript of one room, for a person watching it.
+//
+// The route is read tier (or a human session) and takes three optional query
+// parameters, all whole numbers, none of which moves a read cursor or writes
+// anything:
+//
+//   - QueryLimit: at most this many messages, 1 to RoomMessagesMaxLimit, default
+//     RoomMessagesDefaultLimit. Anything else is 400.
+//   - QuerySinceSeq: the messages with a seq above it, oldest first, at most
+//     the limit of them (so a client that follows a room sends the last seq it
+//     has). HasMoreBefore is false.
+//   - QueryBeforeSeq: the messages with a seq below it, the newest ones up to the
+//     limit, in ascending order (so a client pages back).
+//
+// Neither cursor: the newest messages up to the limit, in ascending order.
+// QuerySinceSeq and QueryBeforeSeq together, or a value that is not a whole
+// number of at least 0, are 400; an id with no room is 404. Messages are in
+// ascending seq. HasMoreBefore is true when the room holds a message older
+// than the first one returned. LastSeq is the room's newest seq, whatever the
+// page, so a client sees whether newer messages remain. Turns holds the turns
+// that the returned messages refer to by TurnID, so a page can show them.
+type RoomMessagesResponse struct {
+	Messages      []RoomMessageRecord `json:"messages"`
+	Turns         []RoomTurn          `json:"turns,omitempty"`
+	HasMoreBefore bool                `json:"has_more_before,omitempty"`
+	LastSeq       int                 `json:"last_seq,omitempty"`
+}

@@ -40,6 +40,8 @@ func loadTypeGoldens(t *testing.T) map[string]string {
 func TestMarshalGolden(t *testing.T) {
 	created := true
 	sinceSeq := 7
+	used, off := 0, false
+	budget := 6
 	cases := []struct {
 		name  string
 		value any
@@ -139,6 +141,34 @@ func TestMarshalGolden(t *testing.T) {
 		{"StreamEventDataID", StreamEventData{ID: "m1"}, func() any { return new(StreamEventData) }},
 		{"SessionRequestFull", SessionRequest{LoginSecret: "s"}, func() any { return new(SessionRequest) }},
 		{"SessionRequestEmpty", SessionRequest{}, func() any { return new(SessionRequest) }},
+
+		// Contract 1.5 additions (rooms). Every entry above is an earlier entry and
+		// must stay byte-identical.
+		{"SeatInfoRoomState", SeatInfo{Handle: "h", State: SeatStateWaking, StateDetail: SeatDetailNotChecking, Doing: "d", DoingAt: "2026-01-02T03:04:05Z", BusyUntil: "2026-01-02T04:00:00Z", WakeKind: WakeKindPoll, PollState: "idle"}, func() any { return new(SeatInfo) }},
+		{"RoomMessageRecordRoom", RoomMessageRecord{Seq: 3, Author: "owner", Body: "b", Kind: MessageKindOwner, Model: "m", Mentions: []string{"a", OwnerMention}, Ask: AskOpen, TurnID: 9, Up: 1, Down: 2}, func() any { return new(RoomMessageRecord) }},
+		{"RoomBriefAuthored", RoomBrief{Summary: "s", UpdatedAt: "2026-01-02T03:04:05Z", Author: "a", Seq: 12, MessagesSince: 3}, func() any { return new(RoomBrief) }},
+		{"RoomRequestSummaryRoom", RoomRequestSummary{ID: "i", Status: RequestStatusPending, Kind: RequestKindJoin, Seat: "a", Note: "n", CreatedAt: "2026-01-02T03:04:05Z"}, func() any { return new(RoomRequestSummary) }},
+		{"RoomDetailResponseRoom", RoomDetailResponse{Room: RoomSummary{ID: "i", Name: "n", State: RoomStateWaiting, Status: RoomStatusOpen}, Members: []SeatInfo{{Handle: "h", State: SeatStateIdle}}, TurnBudget: &budget, TurnsUsed: &used, LastSeq: 7, Turns: []RoomTurn{{ID: 5, Status: TurnQueued}}, Prompts: []RoomPrompt{{Kind: PromptAsk, Seq: 6, Seat: "h"}}}, func() any { return new(RoomDetailResponse) }},
+		{"RoomDetailResponseZeroBudget", RoomDetailResponse{Room: RoomSummary{ID: "i", Name: "n"}, TurnBudget: &used, TurnsUsed: &used}, func() any { return new(RoomDetailResponse) }},
+		{"ReadRoomResponseBrief", ReadRoomResponse{Messages: []RoomMessageRecord{{Seq: 1}}, Brief: &RoomBrief{Summary: "s"}, Skipped: 4}, func() any { return new(ReadRoomResponse) }},
+		{"RoomTurnFull", RoomTurn{ID: 5, Room: "r", Seat: "h", Trigger: TurnTriggerMention, Status: TurnFailed, Reason: "daemon restarted", TriggerSeq: 3, RequestedAt: "2026-01-02T03:04:05Z", StartedAt: "2026-01-02T03:04:06Z", EndedAt: "2026-01-02T03:04:07Z"}, func() any { return new(RoomTurn) }},
+		{"RoomTurnMinimal", RoomTurn{ID: 5, Status: TurnQueued}, func() any { return new(RoomTurn) }},
+		{"RoomPromptAsk", RoomPrompt{Kind: PromptAsk, Seq: 6, Seat: "h"}, func() any { return new(RoomPrompt) }},
+		{"RoomPromptFailed", RoomPrompt{Kind: PromptFailed, Seat: "h", TurnID: 5}, func() any { return new(RoomPrompt) }},
+		{"RoomPromptBudget", RoomPrompt{Kind: PromptBudget}, func() any { return new(RoomPrompt) }},
+		{"RoomMessagesResponseFull", RoomMessagesResponse{Messages: []RoomMessageRecord{{Seq: 6, Author: "h", Kind: MessageKindSeat, TurnID: 5}}, Turns: []RoomTurn{{ID: 5, Status: TurnReplied}}, HasMoreBefore: true, LastSeq: 9}, func() any { return new(RoomMessagesResponse) }},
+		{"RoomMessagesResponseEmptyPage", RoomMessagesResponse{Messages: []RoomMessageRecord{}}, func() any { return new(RoomMessagesResponse) }},
+		{"RoomOwnerRequestSend", RoomOwnerRequest{ID: "rm-1", Room: "r", Text: "hello @h"}, func() any { return new(RoomOwnerRequest) }},
+		{"RoomOwnerRequestPauseOff", RoomOwnerRequest{Room: "r", On: &off}, func() any { return new(RoomOwnerRequest) }},
+		{"RoomOwnerRequestCreate", RoomOwnerRequest{Budget: &used, Listed: true, Members: []string{"a", "b"}, Name: "n", Purpose: "p"}, func() any { return new(RoomOwnerRequest) }},
+		{"RoomOwnerRequestDismissTurn", RoomOwnerRequest{Room: "r", TurnID: 5}, func() any { return new(RoomOwnerRequest) }},
+		{"RoomOwnerRequestDismissAsk", RoomOwnerRequest{Room: "r", Seq: 6}, func() any { return new(RoomOwnerRequest) }},
+		{"RoomOwnerRequestDeny", RoomOwnerRequest{Reason: "no", Request: "q1"}, func() any { return new(RoomOwnerRequest) }},
+		{"RoomOwnerRequestEmpty", RoomOwnerRequest{}, func() any { return new(RoomOwnerRequest) }},
+		{"RoomOwnerResponseSend", RoomOwnerResponse{Room: "r", Seq: 8, Duplicate: true}, func() any { return new(RoomOwnerResponse) }},
+		{"RoomOwnerResponseForceTurn", RoomOwnerResponse{Room: "r", TurnID: 5}, func() any { return new(RoomOwnerResponse) }},
+		{"RoomOwnerResponseRequest", RoomOwnerResponse{Room: "r", Request: &RoomRequestSummary{ID: "q1", Status: RequestStatusApproved, Kind: RequestKindCreate}}, func() any { return new(RoomOwnerResponse) }},
+		{"RoomOwnerResponseEmpty", RoomOwnerResponse{}, func() any { return new(RoomOwnerResponse) }},
 	}
 	goldens := loadTypeGoldens(t)
 	if len(goldens) != len(cases) {
@@ -283,7 +313,7 @@ func TestErrorBodyAndMeta(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = `{"contract_version":"1.4","server_version":"1.2.3","mode":"standalone","capabilities":["bus","rooms"]}`
+	const want = `{"contract_version":"1.5","server_version":"1.2.3","mode":"standalone","capabilities":["bus","rooms"]}`
 	if string(got) != want {
 		t.Fatalf("meta JSON\n got: %s\nwant: %s", got, want)
 	}
@@ -320,6 +350,8 @@ func TestRoutes(t *testing.T) {
 		"/v1/rooms/wait":            RouteRoomsWait,
 		"/v1/rooms/relay/claim":     RouteRoomsRelayClaim,
 		"/v1/rooms/relay/done":      RouteRoomsRelayDone,
+		"/v1/rooms/owner":           RouteRoomsOwner,
+		"/messages":                 RoomsMessagesSuffix,
 		"/v1/memory":                RouteMemory,
 		"/v1/memory/search":         RouteMemorySearch,
 		"/v1/session":               RouteSession,
@@ -329,8 +361,8 @@ func TestRoutes(t *testing.T) {
 			t.Errorf("route = %q, want %q", got, want)
 		}
 	}
-	if ContractVersion != "1.4" {
-		t.Errorf("ContractVersion = %q, want 1.4", ContractVersion)
+	if ContractVersion != "1.5" {
+		t.Errorf("ContractVersion = %q, want 1.5", ContractVersion)
 	}
 }
 
@@ -473,6 +505,24 @@ func TestV2Constants(t *testing.T) {
 		{"pass", DoctorStatusPass}, {"warn", DoctorStatusWarn}, {"fail", DoctorStatusFail}, {"skip", DoctorStatusSkip},
 		{"absent", MechanismAbsent}, {"present-inert", MechanismPresentInert}, {"armed", MechanismArmed}, {"live", MechanismLive},
 		{"cursor", QueryCursor},
+		{"since_seq", QuerySinceSeq}, {"before_seq", QueryBeforeSeq},
+		{"rooms.owner", CapabilityRoomsOwner}, {"rooms", StreamEventRooms}, {"owner", OwnerMention},
+		{"t3", WakeKindT3}, {"poll", WakeKindPoll},
+		{"open", RoomStatusOpen}, {"paused", RoomStatusPaused}, {"closed", RoomStatusClosed},
+		{"closed", RoomStateClosed}, {"paused", RoomStatePaused}, {"waiting", RoomStateWaiting}, {"working", RoomStateWorking}, {"quiet", RoomStateQuiet},
+		{"muted", SeatStateMuted}, {"working", SeatStateWorking}, {"waking", SeatStateWaking}, {"unreachable", SeatStateUnreachable}, {"empty", SeatStateEmpty}, {"idle", SeatStateIdle},
+		{"daemon not answering", SeatDetailDaemonSilent}, {"not checking", SeatDetailNotChecking},
+		{"queued", TurnQueued}, {"running", TurnRunning}, {"replied", TurnReplied}, {"silent", TurnSilent}, {"failed", TurnFailed}, {"skipped", TurnSkipped}, {"cancelled", TurnCancelled},
+		{"mention", TurnTriggerMention}, {"owner", TurnTriggerOwner},
+		{"owner", MessageKindOwner}, {"seat", MessageKindSeat}, {"system", MessageKindSystem},
+		{"open", AskOpen}, {"answered", AskAnswered}, {"dismissed", AskDismissed},
+		{"ask", PromptAsk}, {"failed", PromptFailed}, {"budget", PromptBudget},
+		{"join", RequestKindJoin}, {"create", RequestKindCreate},
+		{"pending", RequestStatusPending}, {"approved", RequestStatusApproved}, {"denied", RequestStatusDenied}, {"expired", RequestStatusExpired},
+		{"create", RoomOwnerCreate}, {"add_member", RoomOwnerAddMember}, {"remove_member", RoomOwnerRemoveMember}, {"send", RoomOwnerSend},
+		{"force_turn", RoomOwnerForceTurn}, {"pause", RoomOwnerPause}, {"close", RoomOwnerClose}, {"mute", RoomOwnerMute},
+		{"delete_seat", RoomOwnerDeleteSeat}, {"set_budget", RoomOwnerSetBudget}, {"dismiss", RoomOwnerDismiss},
+		{"confirm_request", RoomOwnerConfirmRequest}, {"deny_request", RoomOwnerDenyRequest},
 	} {
 		if c.got != c.want {
 			t.Errorf("constant = %q, want %q", c.got, c.want)
@@ -486,5 +536,36 @@ func TestStreamEventDataIgnoresUnknownKeys(t *testing.T) {
 	var d StreamEventData
 	if err := json.Unmarshal([]byte(`{"id":"r1","future":{"x":1}}`), &d); err != nil || d.ID != "r1" {
 		t.Fatalf("decoded %+v, err %v", d, err)
+	}
+}
+
+// TestRoomOwnerRequestKeysAreSorted pins the rule of the package comment for a
+// request body: fields are declared in sorted JSON-key order.
+func TestRoomOwnerRequestKeysAreSorted(t *testing.T) {
+	keys := jsonKeys(t, RoomOwnerRequest{})
+	if len(keys) < 10 {
+		t.Fatalf("keys = %v", keys)
+	}
+	for i := 1; i < len(keys); i++ {
+		if keys[i-1] >= keys[i] {
+			t.Errorf("key %q is declared before %q: request fields are in sorted key order", keys[i-1], keys[i])
+		}
+	}
+}
+
+// TestRoomOwnerActionsAreDistinct: thirteen actions, each its own path segment.
+func TestRoomOwnerActionsAreDistinct(t *testing.T) {
+	actions := []string{RoomOwnerCreate, RoomOwnerAddMember, RoomOwnerRemoveMember, RoomOwnerSend, RoomOwnerForceTurn,
+		RoomOwnerPause, RoomOwnerClose, RoomOwnerMute, RoomOwnerDeleteSeat, RoomOwnerSetBudget, RoomOwnerDismiss,
+		RoomOwnerConfirmRequest, RoomOwnerDenyRequest}
+	seen := map[string]bool{}
+	for _, a := range actions {
+		if a == "" || strings.ContainsAny(a, "/? ") || seen[a] {
+			t.Errorf("owner action %q is empty, not a path segment, or repeated", a)
+		}
+		seen[a] = true
+	}
+	if len(actions) != 13 {
+		t.Errorf("%d owner actions, want 13", len(actions))
 	}
 }

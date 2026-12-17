@@ -78,6 +78,22 @@ GET api /v1/rooms?status=closed tier=read
 == GetRoom
 GET api /v1/rooms/room%201%2F..%2Fx tier=read
   body=-
+== GetRoomMessages/default
+GET api /v1/rooms/room%201%2F..%2Fx/messages tier=read
+  body=-
+== GetRoomMessages/since-and-limit
+GET api /v1/rooms/r1/messages?limit=200&since_seq=5 tier=read
+  body=-
+== GetRoomMessages/before-zero
+GET api /v1/rooms/r1/messages?before_seq=0 tier=read
+  body=-
+== GetRoomMessages/negative-since-negative-limit
+GET api /v1/rooms/r1/messages?since_seq=-1 tier=read
+  body=-
+== GetRoomMessages/both-cursors
+(no request)
+== GetRoomMessages/empty-id
+(no request)
 == ReadRoom/zero
 POST ingest /v1/rooms/read tier=ingest
   body={}

@@ -76,7 +76,17 @@ const (
 
 	// RouteRooms: GET, read tier, lists rooms (RoomListResponse). It takes the
 	// QuerySeat filter or QueryStatus=RoomStatusClosed. With "/<id>" appended
-	// (the id path-escaped) it returns one RoomDetailResponse.
+	// (the id path-escaped) it returns one RoomDetailResponse, or 404 for an id
+	// the server holds no room for; with "/<id>" + RoomsMessagesSuffix appended
+	// it returns that room's RoomMessagesResponse (contract 1.5). A human session
+	// satisfies the read tier on these GETs. No GET of this family moves a read
+	// cursor or writes anything.
+	//
+	// A room id is a single path segment that is never the first segment of
+	// another route of this family: "listed", "requests", "seats", "relay",
+	// "owner", "read", "post", "brief", "join", "leave", "pass", "busy", "pin",
+	// "request", "react" and "wait" are reserved, and creating a room whose id
+	// would be one of them is 400.
 	RouteRooms = "/v1/rooms"
 	// RouteRoomsListed: GET, read tier. Lists joinable rooms (RoomListResponse).
 	RouteRoomsListed = "/v1/rooms/listed"
@@ -85,6 +95,7 @@ const (
 	// RouteRoomsRead: POST, machine tier (although it only reads). Body ReadRoomRequest, reply ReadRoomResponse.
 	RouteRoomsRead = "/v1/rooms/read"
 	// RouteRoomsPost: POST, machine tier. Body PostRoomRequest, reply PostRoomResponse.
+	// It is idempotent on the request's ID (see PostRoomRequest).
 	RouteRoomsPost = "/v1/rooms/post"
 	// RouteRoomsBrief: POST, machine tier. Body BriefRoomRequest, reply RoomActionResponse.
 	RouteRoomsBrief = "/v1/rooms/brief"
@@ -108,12 +119,23 @@ const (
 	// RouteRoomsReact: POST, machine tier. Body ReactRoomRequest, reply RoomActionResponse.
 	RouteRoomsReact = "/v1/rooms/react"
 	// RouteRoomsWait: POST, machine tier (although it only waits). Body
-	// WaitRoomRequest, reply WaitRoomResponse.
+	// WaitRoomRequest, reply WaitRoomResponse, held for at most
+	// RoomWaitMaxSeconds (see WaitRoomResponse).
 	RouteRoomsWait = "/v1/rooms/wait"
-	// RouteRoomsRelayClaim: POST, machine tier. Body RelayClaimRequest, reply RelayClaimResponse.
+	// RouteRoomsRelayClaim: POST, machine tier. Body RelayClaimRequest, reply RelayClaimResponse
+	// (see RelayClaimRequest for the rules a server follows).
 	RouteRoomsRelayClaim = "/v1/rooms/relay/claim"
-	// RouteRoomsRelayDone: POST, machine tier. Body RelayDonePayload; the reply body is not read.
+	// RouteRoomsRelayDone: POST, machine tier. Body RelayDonePayload; the reply body is not read
+	// (see RelayDonePayload for the answers).
 	RouteRoomsRelayDone = "/v1/rooms/relay/done"
+	// RouteRoomsOwner: POST, admin tier or a human session (contract 1.5,
+	// capability CapabilityRoomsOwner), with "/<action>" appended, one of the
+	// RoomOwner* actions. Body RoomOwnerRequest, reply RoomOwnerResponse. An
+	// action name the server does not define is 404.
+	RouteRoomsOwner = "/v1/rooms/owner"
+	// RoomsMessagesSuffix follows "/<id>" on RouteRooms: GET, read tier, the
+	// transcript of one room (RoomMessagesResponse).
+	RoomsMessagesSuffix = "/messages"
 
 	// RouteMemory: POST, machine tier. The body is a bare JSON array of
 	// MemoryPushEntry (the client sends one element). The reply has no body and
