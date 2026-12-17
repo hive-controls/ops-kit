@@ -51,6 +51,7 @@ func (s *suite) roomsInvitesCases() []roomCase {
 		{"an-ask-to-the-lead-becomes-the-owners-when-no-turn-is-left", c, (*suite).caseNobodyLeft},
 		{"a-forwarded-ask-is-one-prompt-and-a-forward-answers-nothing", c, (*suite).caseForwardOnce},
 		{"the-lead-answers-only-the-asks-that-went-to-it", c, (*suite).caseLeadAnswers},
+		{"every-read-of-every-member-names-the-lead", c, (*suite).caseReadLead},
 	}
 }
 
@@ -931,6 +932,39 @@ func (s *suite) caseLeadAnswers(t testT) {
 	if got := s.record(t, room, direct).Ask; got != cockpitapi.AskOpen {
 		t.Errorf("an ask that went straight to the owner is %q after the lead's second mention of its asker, want open", got)
 	}
+}
+
+// caseReadLead: every read of every member names the room's lead, the lead's
+// and a member's, a read with nothing new and a peek, at once after set_lead
+// moves it, and none once the owner clears it.
+func (s *suite) caseReadLead(t testT) {
+	lead, member, other := s.newSeat(t, cockpitapi.WakeKindPoll), s.newSeat(t, cockpitapi.WakeKindPoll), s.newSeat(t, cockpitapi.WakeKindPoll)
+	room := s.newRoom(t, lead, member, other)
+	setLead := func(seat string) {
+		s.owner(t, cockpitapi.RoomOwnerSetLead, cockpitapi.RoomOwnerRequest{Room: room, Seat: seat})
+	}
+	zero := 0
+	want := func(seat, lead, when string, since *int) {
+		t.Helper()
+		out, err := s.machineClient().ReadRoom(s.ctx(t), cockpitapi.ReadRoomRequest{RoomTarget: target(room, seat), SinceSeq: since})
+		if err != nil {
+			t.Fatalf("ReadRoom %s: %v", seat, err)
+		}
+		if out.Lead != lead {
+			t.Errorf("%s: the read of %s names the lead %q, want %q", when, seat, out.Lead, lead)
+		}
+	}
+	want(member, "", "a room with no lead", nil)
+	setLead(lead)
+	want(member, lead, "a member's first read after set_lead", nil)
+	want(member, lead, "a member's read with nothing new", nil)
+	want(member, lead, "a member's peek", &zero)
+	want(lead, lead, "the lead's read", nil)
+	setLead(other)
+	want(lead, other, "the old lead's read after set_lead to another seat", nil)
+	want(member, other, "a member's read after set_lead to another seat", nil)
+	setLead("")
+	want(member, "", "a member's read after the owner cleared the lead", nil)
 }
 
 // caseBudgetMax: the owner may set a room's budget up to RoomMaxTurnBudget, at

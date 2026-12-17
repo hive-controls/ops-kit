@@ -132,11 +132,10 @@ func ReservedHandle(h string) bool {
 //     owner's. An ask that is the owner's stays the owner's.
 //  4. Forwards (PostRoomRequest.Forward). A forward is an ask to the owner. An
 //     ask with an open forward is never a prompt itself. The two end together:
-//     the owner's answer that
-//     mentions the lead or the asker ends both and gives the asker a turn, and
-//     dismissing either ends both. One exception: when the forward's author is
-//     deleted, the forward is dismissed and the ask it forwards becomes the
-//     owner's.
+//     the owner's answer that mentions the lead or the asker ends both and gives
+//     the asker a turn, and dismissing either ends both. One exception: when
+//     the forward's author is deleted, the forward is dismissed and the ask it
+//     forwards becomes the owner's.
 //  5. Who answers. A post of the lead that mentions a seat answers that seat's
 //     open asks only if they went to that lead (AskTo was the lead when posted,
 //     also if handed back to the owner since) and have no open forward. It

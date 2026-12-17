@@ -231,6 +231,8 @@ var brokenRules = []struct{ rule, caseName string }{
 	{"lead-answers-owner-asks", "the-lead-answers-only-the-asks-that-went-to-it"},
 	{"lead-answers-forwarded", "the-lead-answers-only-the-asks-that-went-to-it"},
 	{"handed-ask-not-answerable-by-lead", "the-lead-answers-only-the-asks-that-went-to-it"},
+	{"read-lead-only-to-lead", "every-read-of-every-member-names-the-lead"},
+	{"read-lead-only-with-news", "every-read-of-every-member-names-the-lead"},
 	{"accept-repeat-any-holder", "an-invite-is-accepted-once-by-one-session-on-its-machine"},
 	{"seat-confirms", "a-daemon-start-is-checked-approved-by-a-person-handed-out-once-and-reported"},
 	{"waiting-start-code-to-seat", "a-daemon-start-is-checked-approved-by-a-person-handed-out-once-and-reported"},
