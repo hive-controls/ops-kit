@@ -211,7 +211,7 @@ func TestSeatConfirmSaysTheOwnerApproves(t *testing.T) {
 func TestInvitesListGivesStartLines(t *testing.T) {
 	f := &inviteCockpit{invites: []cockpitapi.RoomInvite{
 		{ID: "i1", Room: "auth", Status: cockpitapi.InviteOpen, Code: "code-1", ExpiresAt: "2026-12-18T10:00:00Z", InviteSpec: cockpitapi.InviteSpec{Seat: "impl-a", MachineID: "m-1"}},
-		{ID: "i2", Room: "auth", Status: cockpitapi.InviteOpen, Start: cockpitapi.StartWaiting, InviteSpec: cockpitapi.InviteSpec{Seat: "impl-b", MachineID: "m-2", Repo: "r", AutoStart: true}},
+		{ID: "i2", Room: "auth", Status: cockpitapi.InviteOpen, Code: "code-2", Start: cockpitapi.StartWaiting, InviteSpec: cockpitapi.InviteSpec{Seat: "impl-b", MachineID: "m-2", Repo: "r", AutoStart: true}},
 		{ID: "i3", Room: "auth", Status: cockpitapi.InviteOpen, Code: "code-3", Start: cockpitapi.StartFailed, Reason: "no t3", InviteSpec: cockpitapi.InviteSpec{Seat: "impl-c", MachineID: "m-2", Repo: "r", AutoStart: true}},
 		{ID: "i4", Room: "auth", Status: cockpitapi.InvitePending, InviteSpec: cockpitapi.InviteSpec{Seat: "impl-d"}},
 	}}
@@ -232,7 +232,9 @@ func TestInvitesListGivesStartLines(t *testing.T) {
 			t.Errorf("invites answered\n%s\nwithout %q", out, want)
 		}
 	}
-	if strings.Contains(out, "as @impl-b:") {
+	// Even when a server sends its code, a daemon start that has not failed gets
+	// no line, so no one starts a second session for it.
+	if strings.Contains(out, "as @impl-b:") || strings.Contains(out, "code-2") {
 		t.Errorf("a waiting daemon start got a start line:\n%s", out)
 	}
 	var target cockpitapi.RoomTarget
