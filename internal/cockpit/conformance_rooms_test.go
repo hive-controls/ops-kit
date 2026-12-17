@@ -1,6 +1,6 @@
 package cockpit_test
 
-// The rooms families (capabilities rooms and rooms.owner, contract 1.5).
+// The rooms families (capabilities rooms and rooms.owner, contracts 1.5 and 1.6).
 //
 // Every case drives the real client of this package, and uses a raw request only
 // where no client method reaches the behaviour (the owner actions, the paging of
@@ -14,13 +14,16 @@ package cockpit_test
 // no room (seat take, tier and machine-binding refusals) run with rooms alone.
 //
 // What the rooms families do not cover, and why: the seat routes join, leave,
-// pass, pin, react, request and request/confirm, and the listed and requests
-// reads, are not exercised (their rules are the generic ones of the tier
-// matrix); the rooms wake event of a post is not asserted (the stream family
-// checks only that a stale cursor is answered with one wake per type, rooms and
-// relay included); the budget, mute, force_turn and dismiss owner actions have no
-// case here; and a seat's MachineID of a malformed form is not checked on take
-// (a seat is not readable, so what was stored cannot be observed).
+// pass, pin, react and request/confirm, and the listed read, are not exercised
+// (their rules are the generic ones of the tier matrix); the rooms wake event of
+// a post is not asserted (the stream family checks only that a stale cursor is
+// answered with one wake per type, rooms and relay included); the budget, mute,
+// force_turn and dismiss owner actions have no case here; a seat's MachineID of a
+// malformed form is not checked on take (a seat is not readable, so what was
+// stored cannot be observed); and neither the 20-minute expiry of a running turn
+// nor the 24-hour cancellation of a queued turn whose seat has not checked in
+// (RoomTurn) is driven, since the contract gives a client no way to move a
+// server's clock and a run cannot wait that long.
 
 import (
 	"bytes"
@@ -72,6 +75,8 @@ func (s *suite) roomCases() []roomCase {
 	return []roomCase{
 		{"seat-take-resumes-per-session", rooms, (*suite).caseSeatTake},
 		{"seat-routes-refuse-the-wrong-tier-and-machine", rooms, (*suite).caseSeatTiers},
+		{"reserved-handles-are-refused", rooms, (*suite).caseReservedHandles},
+		{"a-create-request-shows-what-it-proposes", rooms, (*suite).caseRequestProposal},
 		{"post-is-idempotent", roomsRooms, (*suite).casePostIdempotent},
 		{"only-a-seats-own-read-moves-its-cursor", roomsRooms, (*suite).caseReadCursors},
 		{"a-seat-read-returns-the-newest-unread-and-counts-the-rest", roomsRooms, (*suite).caseReadSkipped},
@@ -458,6 +463,91 @@ func (s *suite) caseSeatTiers(t testT) {
 	if ae := refusedWith(t, err, 0); ae.StatusCode != http.StatusNotFound && ae.StatusCode != http.StatusForbidden {
 		t.Errorf("an unknown seat: status %d, want 404 (or 403)", ae.StatusCode)
 	}
+}
+
+// caseReservedHandles: no seat takes a reserved handle (cockpitapi.ReservedHandle),
+// as its handle or its alias, and the default handle a server makes is never one,
+// even for a repository named like one.
+func (s *suite) caseReservedHandles(t testT) {
+	c := s.machineClient()
+	for _, h := range []string{cockpitapi.OwnerMention, "all", "here", "you"} {
+		for _, field := range []string{"handle", "alias"} {
+			req := s.takeRequest(s.uniq("repo"), s.uniq("sess"), cockpitapi.WakeKindPoll)
+			if field == "handle" {
+				req.Handle = h
+			} else {
+				req.Alias = h
+			}
+			resp, err := c.TakeSeat(s.ctx(t), req)
+			if err == nil {
+				s.trackSeat(resp.Seat.Handle)
+				t.Errorf("a seat took the reserved %s %q: %+v", field, h, resp.Seat)
+				continue
+			}
+			refusedWith(t, err, http.StatusBadRequest)
+		}
+	}
+	resp, err := c.TakeSeat(s.ctx(t), s.takeRequest("you", s.uniq("sess"), cockpitapi.WakeKindPoll))
+	if err != nil {
+		t.Fatalf("TakeSeat for a repository named \"you\": %v", err)
+	}
+	s.trackSeat(resp.Seat.Handle)
+	if resp.Seat.Handle == "" || cockpitapi.ReservedHandle(resp.Seat.Handle) {
+		t.Errorf("the default handle for a repository named \"you\" is %q, want one that is not reserved", resp.Seat.Handle)
+	}
+}
+
+// caseRequestProposal: a create request shows its purpose and proposed members in
+// the requests list, and (with rooms.owner) in the request an owner action
+// decides, so the owner sees what they approve. The request is denied at the end
+// when the server offers that; otherwise it expires.
+func (s *suite) caseRequestProposal(t testT) {
+	asker, member := s.newSeat(t, cockpitapi.WakeKindPoll), s.newSeat(t, cockpitapi.WakeKindPoll)
+	purpose := s.uniq("purpose")
+	c := s.machineClient()
+	resp, err := c.RequestRoom(s.ctx(t), cockpitapi.RequestRoomPayload{
+		RoomTarget: cockpitapi.RoomTarget{Seat: asker},
+		Kind:       cockpitapi.RequestKindCreate,
+		Name:       s.uniq("proposed"),
+		Purpose:    purpose,
+		Members:    []string{member},
+		Note:       "conformance",
+	})
+	if err != nil {
+		t.Fatalf("RequestRoom: %v", err)
+	}
+	id := resp.Request.ID
+	if id == "" || resp.Request.Status != cockpitapi.RequestStatusPending {
+		t.Fatalf("a create request answered %+v, want an id and status %q", resp.Request, cockpitapi.RequestStatusPending)
+	}
+	proposes := func(where string, r cockpitapi.RoomRequestSummary) {
+		t.Helper()
+		if r.Purpose != purpose || !sameStrings(r.Members, []string{member}) {
+			t.Errorf("%s shows purpose %q and members %v, want %q and [%s]", where, r.Purpose, r.Members, purpose, member)
+		}
+	}
+	reqs, err := s.readClient().ListRoomRequests(s.ctx(t), asker)
+	if err != nil {
+		t.Fatalf("ListRoomRequests: %v", err)
+	}
+	found := false
+	for _, r := range reqs {
+		if r.ID == id {
+			found = true
+			proposes("the requests list", r)
+		}
+	}
+	if !found {
+		t.Fatalf("request %s is not among the seat's requests: %+v", id, reqs)
+	}
+	if !s.has(cockpitapi.CapabilityRoomsOwner) {
+		return
+	}
+	denied := s.owner(t, cockpitapi.RoomOwnerDenyRequest, cockpitapi.RoomOwnerRequest{Request: id, Reason: "conformance"})
+	if denied.Request == nil || denied.Request.ID != id || denied.Request.Status != cockpitapi.RequestStatusDenied {
+		t.Fatalf("deny_request answered %+v, want request %s denied", denied.Request, id)
+	}
+	proposes("the request deny_request decided", *denied.Request)
 }
 
 // flakyOnce is a transport that delivers the first POST of route to the server,

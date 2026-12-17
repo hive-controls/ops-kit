@@ -13,8 +13,8 @@ import (
 // changes the digest below, so the change shows up in review next to the
 // contract version it belongs to.
 const (
-	recordedContractVersion = "1.5"
-	recordedGoldenDigest    = "bc42520a3ca321ab08dbd82829d81a485748f9c29924a573230a8fcc99360e14"
+	recordedContractVersion = "1.6"
+	recordedGoldenDigest    = "c8cce88f203d921a9eb4dce6ec119cc40bfc5ae37ec9103fa72d83fd64881a17"
 )
 
 func TestGoldensMatchRecordedDigest(t *testing.T) {

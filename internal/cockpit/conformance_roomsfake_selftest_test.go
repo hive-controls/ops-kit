@@ -58,16 +58,21 @@ type fkTurn struct {
 	startedAt          int // the room's last seq when it started
 }
 
+type fkRequest struct {
+	sum cockpitapi.RoomRequestSummary
+}
+
 type roomsFake struct {
-	mu      sync.Mutex
-	brk     map[string]bool
-	origin  string
-	waitCap time.Duration
-	hold    time.Duration // how long a wait-no-cap server holds
-	seats   map[string]*fkSeat
-	rooms   map[string]*fkRoom
-	turns   []*fkTurn
-	epochs  map[string]string
+	mu       sync.Mutex
+	requests []*fkRequest
+	brk      map[string]bool
+	origin   string
+	waitCap  time.Duration
+	hold     time.Duration // how long a wait-no-cap server holds
+	seats    map[string]*fkSeat
+	rooms    map[string]*fkRoom
+	turns    []*fkTurn
+	epochs   map[string]string
 }
 
 func newRoomsFake(broken ...string) *roomsFake {
@@ -259,6 +264,20 @@ func (f *roomsFake) seatRoute(w http.ResponseWriter, r *http.Request, who fkWho,
 			return
 		}
 		f.done(w, machine, in)
+	case cockpitapi.RouteRoomsRequest:
+		var in cockpitapi.RequestRoomPayload
+		if json.NewDecoder(r.Body).Decode(&in) != nil {
+			f.fail(w, http.StatusBadRequest, "bad body")
+			return
+		}
+		seat := f.boundSeat(w, machine, in.Seat)
+		if seat == nil {
+			return
+		}
+		sum := cockpitapi.RoomRequestSummary{ID: "q" + strconv.Itoa(len(f.requests)+1), Status: cockpitapi.RequestStatusPending,
+			Kind: in.Kind, Room: in.Room, Name: in.Name, Seat: seat.handle, Note: in.Note, Purpose: in.Purpose, Members: in.Members}
+		f.requests = append(f.requests, &fkRequest{sum: sum})
+		f.reply(w, http.StatusOK, cockpitapi.RequestRoomResponse{Request: sum})
 	default:
 		f.fail(w, http.StatusNotFound, "no such route")
 	}
@@ -291,6 +310,16 @@ func (f *roomsFake) take(w http.ResponseWriter, r *http.Request, machine string)
 			}
 		}
 	}
+	reserved := func(h string) bool {
+		if h == "you" && f.brk["take-reserved-you"] {
+			return false
+		}
+		return cockpitapi.ReservedHandle(h)
+	}
+	if reserved(in.Handle) || (reserved(in.Alias) && !f.brk["take-reserved-alias"]) {
+		f.fail(w, http.StatusBadRequest, "that handle is reserved")
+		return
+	}
 	handle, renamed := in.Handle, ""
 	if handle != "" {
 		if _, held := f.seats[handle]; held && !f.brk["take-steals-live-handle"] {
@@ -300,7 +329,7 @@ func (f *roomsFake) take(w http.ResponseWriter, r *http.Request, machine string)
 	} else {
 		base := slug(in.Repo)
 		handle = base
-		for n := 2; f.seats[handle] != nil; n++ {
+		for n := 2; f.seats[handle] != nil || (reserved(handle) && !f.brk["take-default-reserved"]); n++ {
 			renamed = base
 			handle = base + "-" + strconv.Itoa(n)
 		}
@@ -573,6 +602,21 @@ func (f *roomsFake) get(w http.ResponseWriter, r *http.Request, who fkWho) {
 	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, cockpitapi.RouteRooms), "/")
 	if rest == "" {
 		f.list(w, r)
+		return
+	}
+	if "/"+rest == strings.TrimPrefix(cockpitapi.RouteRoomsRequests, cockpitapi.RouteRooms) {
+		seat := r.URL.Query().Get(cockpitapi.QuerySeat)
+		out := cockpitapi.RoomRequestListResponse{Requests: []cockpitapi.RoomRequestSummary{}}
+		for _, q := range f.requests {
+			if seat == "" || q.sum.Seat == seat {
+				sum := q.sum
+				if f.brk["requests-hide-proposal"] {
+					sum.Purpose, sum.Members = "", nil
+				}
+				out.Requests = append(out.Requests, sum)
+			}
+		}
+		f.reply(w, http.StatusOK, out)
 		return
 	}
 	id, tail, _ := strings.Cut(rest, "/")
@@ -865,6 +909,24 @@ func (f *roomsFake) owner(w http.ResponseWriter, r *http.Request, who fkWho, act
 			r.members = keep
 		}
 		f.reply(w, http.StatusOK, cockpitapi.RoomOwnerResponse{})
+	case cockpitapi.RoomOwnerDenyRequest:
+		for _, q := range f.requests {
+			if q.sum.ID != in.Request {
+				continue
+			}
+			if q.sum.Status != cockpitapi.RequestStatusPending {
+				f.fail(w, http.StatusConflict, "the request is not pending")
+				return
+			}
+			q.sum.Status, q.sum.Reason = cockpitapi.RequestStatusDenied, in.Reason
+			sum := q.sum
+			if f.brk["owner-request-hides-proposal"] {
+				sum.Purpose, sum.Members = "", nil
+			}
+			f.reply(w, http.StatusOK, cockpitapi.RoomOwnerResponse{Request: &sum})
+			return
+		}
+		f.fail(w, http.StatusNotFound, "no such request")
 	case cockpitapi.RoomOwnerClose:
 		if !need() {
 			return

@@ -152,6 +152,13 @@ import "time"
 // FleetMemoryHit.Truncated flag, and corrects comments; no 1.2 request or type
 // changed its JSON.
 //
+// 1.6 adds, all additive: RoomRequestSummary.Purpose and Members (what a create
+// request proposes); the reserved handle "you" (ReservedHandle, which also
+// names the reserved handles owner, all and here); the cancellation of a queued
+// turn whose seat has not checked in for 24 hours (RoomTurn); and states that
+// RouteRoomsRequestConfirm belongs to CapabilityRooms. No 1.5 request or type
+// changed its JSON.
+//
 // 1.5 adds rooms, all additive: the transcript route (GET RouteRooms + "/<id>" +
 // RoomsMessagesSuffix, RoomMessagesResponse), the owner actions (RouteRoomsOwner,
 // RoomOwnerRequest, RoomOwnerResponse, CapabilityRoomsOwner), the "rooms" wake
@@ -185,7 +192,7 @@ import "time"
 //     hold (RouteMemory, RouteFleetNodes).
 //   - the wake stream's line ends: LF from a server, LF or CRLF accepted by a
 //     consumer, a lone CR is not a line end (stream.go).
-const ContractVersion = "1.5"
+const ContractVersion = "1.6"
 
 // Mode values reported in Meta.Mode.
 const (
