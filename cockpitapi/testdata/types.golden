@@ -107,3 +107,5 @@ RoomOwnerResponseForceTurn	{"room":"r","turn_id":5}
 RoomOwnerResponseRequest	{"room":"r","request":{"id":"q1","status":"approved","kind":"create"}}
 RoomOwnerResponseEmpty	{}
 RoomRequestSummaryCreate	{"id":"q1","status":"pending","kind":"create","name":"n","seat":"a","note":"n","created_at":"2026-01-02T03:04:05Z","purpose":"p","members":["a","b"]}
+RelayTurnForced	{"turn_id":7,"room":"r","handle":"h","wake_kind":"t3","text":"p","trigger":"owner"}
+ReadRoomResponseForced	{"turn_trigger":"owner"}

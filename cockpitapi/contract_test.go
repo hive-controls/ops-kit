@@ -172,6 +172,8 @@ func TestMarshalGolden(t *testing.T) {
 
 		// Contract 1.6 additions. Every entry above must stay byte-identical.
 		{"RoomRequestSummaryCreate", RoomRequestSummary{ID: "q1", Status: RequestStatusPending, Kind: RequestKindCreate, Name: "n", Seat: "a", Note: "n", CreatedAt: "2026-01-02T03:04:05Z", Purpose: "p", Members: []string{"a", "b"}}, func() any { return new(RoomRequestSummary) }},
+		{"RelayTurnForced", RelayTurn{TurnID: int64(7), Room: "r", Handle: "h", WakeKind: WakeKindT3, Prompt: "p", Trigger: TurnTriggerOwner}, func() any { return new(RelayTurn) }},
+		{"ReadRoomResponseForced", ReadRoomResponse{TurnTrigger: TurnTriggerOwner}, func() any { return new(ReadRoomResponse) }},
 	}
 	goldens := loadTypeGoldens(t)
 	if len(goldens) != len(cases) {

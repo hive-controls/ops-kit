@@ -17,8 +17,9 @@ package cockpit_test
 // pass, pin, react and request/confirm, and the listed read, are not exercised
 // (their rules are the generic ones of the tier matrix); the rooms wake event of
 // a post is not asserted (the stream family checks only that a stale cursor is
-// answered with one wake per type, rooms and relay included); the budget, mute,
-// force_turn and dismiss owner actions have no case here; a seat's MachineID of a
+// answered with one wake per type, rooms and relay included); the budget and
+// mute owner actions have no case here (force_turn has one, for contract 1.6's
+// forced turn, and dismiss is exercised by the ask case); a seat's MachineID of a
 // malformed form is not checked on take (a seat is not readable, so what was
 // stored cannot be observed); and neither the 20-minute expiry of a running turn
 // nor the 24-hour cancellation of a queued turn whose seat has not checked in
@@ -97,6 +98,7 @@ func (s *suite) roomsOwnerCases() []roomCase {
 		{"owner-arranges-rooms-and-sends", append([]string{cockpitapi.CapabilityRooms}, owner...), (*suite).caseOwnerArrange},
 		{"owner-pause-and-close", append([]string{cockpitapi.CapabilityRooms}, owner...), (*suite).caseOwnerPauseClose},
 		{"owner-actions-with-a-human-session", append([]string{cockpitapi.CapabilityRooms}, owner...), (*suite).caseOwnerHuman},
+		{"a-forced-turn-starts-with-nothing-unread", append([]string{cockpitapi.CapabilityRooms}, owner...), (*suite).caseForcedTurn},
 	}
 }
 
@@ -1443,5 +1445,69 @@ func (s *suite) caseAsk(t testT) {
 	}
 	if n, _ := prompts(); n != 0 {
 		t.Errorf("a dismissed ask is still a prompt")
+	}
+}
+
+// caseForcedTurn is contract 1.6: a turn the owner forced starts even when the
+// seat has nothing unread, handed out by a relay claim for a t3 seat and started
+// by a poll seat's own read, and the turn's trigger is reported to the seat. A
+// mention's turn with nothing unread is still skipped, so a server that never
+// skips cannot pass this case.
+func (s *suite) caseForcedTurn(t testT) {
+	t3 := s.newSeat(t, cockpitapi.WakeKindT3)
+	poll := s.newSeat(t, cockpitapi.WakeKindPoll)
+	room := s.newRoom(t, t3, poll)
+	epoch := time.Now().UTC().Format(time.RFC3339)
+	c := s.machineClient()
+	readAll := func(seat string) cockpitapi.ReadRoomResponse {
+		t.Helper()
+		resp, err := c.ReadRoom(s.ctx(t), cockpitapi.ReadRoomRequest{RoomTarget: target(room, seat)})
+		if err != nil {
+			t.Fatalf("ReadRoom %s: %v", seat, err)
+		}
+		return resp
+	}
+
+	// A mention the t3 seat has read before its machine claims: skipped.
+	s.say(t, room, "@"+t3+" look "+s.uniq("t"))
+	readAll(t3)
+	turns, err := s.claim(t, epoch)
+	if err != nil {
+		t.Fatalf("RelayClaim: %v", err)
+	}
+	if tu, ok := turnFor(turns, room, t3); ok {
+		t.Errorf("a claim handed out mention turn %v with nothing unread; it must be skipped", tu.TurnID)
+	}
+
+	// Both seats have read everything; the owner forces a turn for each.
+	readAll(t3)
+	readAll(poll)
+	forced := s.owner(t, cockpitapi.RoomOwnerForceTurn, cockpitapi.RoomOwnerRequest{Room: room, Seat: t3})
+	if forced.TurnID < 1 {
+		t.Fatalf("force_turn answered turn_id %d", forced.TurnID)
+	}
+	if turns, err = s.claim(t, epoch); err != nil {
+		t.Fatalf("RelayClaim: %v", err)
+	}
+	tu, ok := turnFor(turns, room, t3)
+	switch {
+	case !ok:
+		t.Errorf("the claim returned %+v: a forced turn with nothing unread must be handed out", turns)
+	case turnIDOf(t, tu) != forced.TurnID || tu.Trigger != cockpitapi.TurnTriggerOwner:
+		t.Errorf("the claimed turn is %+v, want turn %d with trigger %q", tu, forced.TurnID, cockpitapi.TurnTriggerOwner)
+	}
+	if got, ok := turnOf(s.detail(t, room), forced.TurnID); !ok || got.Status != cockpitapi.TurnRunning {
+		t.Errorf("after the claim forced turn %d is %+v (found %v), want running", forced.TurnID, got, ok)
+	}
+	if err := c.RelayDone(s.ctx(t), cockpitapi.RelayDonePayload{TurnID: forced.TurnID, MachineID: s.machineID, OK: true}); err != nil {
+		t.Fatalf("RelayDone: %v", err)
+	}
+
+	pf := s.owner(t, cockpitapi.RoomOwnerForceTurn, cockpitapi.RoomOwnerRequest{Room: room, Seat: poll})
+	if resp := readAll(poll); resp.TurnTrigger != cockpitapi.TurnTriggerOwner {
+		t.Errorf("the poll seat's read that started forced turn %d reported turn_trigger %q, want %q", pf.TurnID, resp.TurnTrigger, cockpitapi.TurnTriggerOwner)
+	}
+	if got, ok := turnOf(s.detail(t, room), pf.TurnID); !ok || got.Status != cockpitapi.TurnRunning {
+		t.Errorf("after the poll seat's read forced turn %d is %+v (found %v), want running", pf.TurnID, got, ok)
 	}
 }

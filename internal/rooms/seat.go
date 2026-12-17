@@ -45,6 +45,9 @@ func (s *Session) Read(ctx context.Context, in ReadInput) (string, error) {
 	if resp.Text != "" {
 		sb.WriteString(SanitizePeerText(resp.Text))
 	} else {
+		if resp.TurnTrigger == cockpitapi.TurnTriggerOwner {
+			sb.WriteString(OwnerAsked + "\n")
+		}
 		sb.WriteString(briefLine(resp.Brief))
 		if resp.Skipped > 0 {
 			fmt.Fprintf(&sb, "%d older unread message(s) not shown.\n", resp.Skipped)

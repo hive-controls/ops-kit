@@ -54,7 +54,7 @@ type fkRoom struct {
 type fkTurn struct {
 	id                 int64
 	room, seat, status string
-	reason             string
+	reason, trigger    string
 	startedAt          int // the room's last seq when it started
 }
 
@@ -377,9 +377,31 @@ func (f *roomsFake) append(room *fkRoom, m fkMsg) int {
 		if h == m.author || !room.member(h) || f.queued(room.id, h) != nil || room.status != cockpitapi.RoomStatusOpen {
 			continue
 		}
-		f.turns = append(f.turns, &fkTurn{id: int64(len(f.turns) + 1), room: room.id, seat: h, status: cockpitapi.TurnQueued})
+		f.turns = append(f.turns, &fkTurn{id: int64(len(f.turns) + 1), room: room.id, seat: h, status: cockpitapi.TurnQueued, trigger: cockpitapi.TurnTriggerMention})
 	}
 	return m.seq
+}
+
+// unread says whether the seat has a message from others after its cursor.
+func (room *fkRoom) unread(h string) bool {
+	for _, m := range room.msgs {
+		if m.seq > room.read[h] && m.kind != cockpitapi.MessageKindSystem && m.author != h {
+			return true
+		}
+	}
+	return false
+}
+
+// start moves a queued turn to running, or to skipped when the seat has nothing
+// unread and the owner did not force it (contract 1.6), and says whether it runs.
+func (f *roomsFake) start(t *fkTurn, unread bool, skipsForced string) bool {
+	forced := t.trigger == cockpitapi.TurnTriggerOwner && !f.brk[skipsForced]
+	if !unread && !forced && !f.brk["never-skips"] {
+		t.status, t.reason = cockpitapi.TurnSkipped, "nothing new to read"
+		return false
+	}
+	t.status, t.startedAt = cockpitapi.TurnRunning, f.rooms[t.room].last()
+	return true
 }
 
 func (f *roomsFake) queued(room, seat string) *fkTurn {
@@ -459,6 +481,7 @@ func (f *roomsFake) seatRead(w http.ResponseWriter, seat *fkSeat, in cockpitapi.
 			out = append(out, m)
 		}
 	}
+	unread := room.unread(seat.handle)
 	skipped := 0
 	if !peek && len(out) > cockpitapi.RoomReadMaxUnread && !f.brk["read-no-cap"] {
 		skipped = len(out) - cockpitapi.RoomReadMaxUnread
@@ -467,14 +490,15 @@ func (f *roomsFake) seatRead(w http.ResponseWriter, seat *fkSeat, in cockpitapi.
 	if !peek && !f.brk["read-never-moves-cursor"] || peek && f.brk["peek-moves-cursor"] {
 		room.read[seat.handle] = room.last()
 	}
-	if !peek && !f.brk["wait-stale-after-read"] {
+	resp := cockpitapi.ReadRoomResponse{Messages: records(out), Skipped: skipped}
+	if !peek && !f.brk["wait-stale-after-read"] && seat.wake == cockpitapi.WakeKindPoll {
 		for _, t := range f.turns {
-			if t.room == room.id && t.seat == seat.handle && t.status == cockpitapi.TurnQueued {
-				t.status, t.startedAt = cockpitapi.TurnRunning, room.last()
+			if t.room == room.id && t.seat == seat.handle && t.status == cockpitapi.TurnQueued && f.start(t, unread, "read-skips-forced") && !f.brk["read-no-trigger"] {
+				resp.TurnTrigger = t.trigger
 			}
 		}
 	}
-	f.reply(w, http.StatusOK, cockpitapi.ReadRoomResponse{Messages: records(out), Skipped: skipped})
+	f.reply(w, http.StatusOK, resp)
 }
 
 func (f *roomsFake) waiting(seat string) []string {
@@ -544,10 +568,16 @@ func (f *roomsFake) claim(w http.ResponseWriter, machine string, in cockpitapi.R
 		if t.status != cockpitapi.TurnQueued || seat.machine != in.MachineID || (seat.wake != cockpitapi.WakeKindT3 && !f.brk["claim-poll-seats"]) {
 			continue
 		}
-		if !f.brk["claim-twice"] {
-			t.status, t.startedAt = cockpitapi.TurnRunning, f.rooms[t.room].last()
+		if f.brk["claim-twice"] {
+			// hands the turn out and leaves it queued
+		} else if !f.start(t, f.rooms[t.room].unread(t.seat), "claim-skips-forced") {
+			continue
 		}
-		out.Turns = append(out.Turns, cockpitapi.RelayTurn{TurnID: t.id, Room: t.room, Handle: t.seat, WakeKind: seat.wake, Runtime: seat.runtime, Prompt: "your turn"})
+		rt := cockpitapi.RelayTurn{TurnID: t.id, Room: t.room, Handle: t.seat, WakeKind: seat.wake, Runtime: seat.runtime, Prompt: "your turn", Trigger: t.trigger}
+		if f.brk["claim-no-trigger"] {
+			rt.Trigger = ""
+		}
+		out.Turns = append(out.Turns, rt)
 	}
 	f.reply(w, http.StatusOK, out)
 }
@@ -873,6 +903,23 @@ func (f *roomsFake) owner(w http.ResponseWriter, r *http.Request, who fkWho, act
 			room.status = cockpitapi.RoomStatusOpen
 		}
 		f.reply(w, http.StatusOK, cockpitapi.RoomOwnerResponse{Room: room.id})
+	case cockpitapi.RoomOwnerForceTurn:
+		if !need() {
+			return
+		}
+		if f.seats[in.Seat] == nil || !room.member(in.Seat) {
+			f.fail(w, http.StatusNotFound, "no such member")
+			return
+		}
+		for _, t := range f.turns {
+			if t.room == room.id && t.seat == in.Seat && (t.status == cockpitapi.TurnQueued || t.status == cockpitapi.TurnRunning) {
+				f.fail(w, http.StatusConflict, "the seat already has a turn in the room")
+				return
+			}
+		}
+		t := &fkTurn{id: int64(len(f.turns) + 1), room: room.id, seat: in.Seat, status: cockpitapi.TurnQueued, trigger: cockpitapi.TurnTriggerOwner}
+		f.turns = append(f.turns, t)
+		f.reply(w, http.StatusOK, cockpitapi.RoomOwnerResponse{Room: room.id, TurnID: t.id})
 	case cockpitapi.RoomOwnerDismiss:
 		if !need() {
 			return

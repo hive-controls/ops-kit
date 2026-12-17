@@ -12,6 +12,11 @@ const MaxRelayTurnID int64 = 9007199254740991
 // client also accepts a legacy string form. A server should send turn_id as a
 // JSON integer no larger than MaxRelayTurnID. The client validates the value
 // and echoes it back as an integer in RelayDonePayload.
+//
+// Trigger is the turn's RoomTurn.Trigger (contract 1.6, optional): a server that
+// sends it says TurnTriggerOwner for a turn the owner forced, so the daemon can
+// tell the woken seat that the owner asked it to act now even when nothing in
+// the room is new. Absent means a mention or a server that does not say.
 type RelayTurn struct {
 	TurnID      any    `json:"turn_id"`
 	Room        string `json:"room,omitempty"`
@@ -23,6 +28,7 @@ type RelayTurn struct {
 	WakeAddress string `json:"wake_address,omitempty"`
 	Lane        string `json:"lane,omitempty"`
 	Prompt      string `json:"text,omitempty"`
+	Trigger     string `json:"trigger,omitempty"`
 }
 
 // RelayClaimResponse is the reply to POST RouteRoomsRelayClaim.
@@ -65,7 +71,9 @@ type RelayDonePayload struct {
 //     turn at most once (a claim whose answer was lost does not hand it out
 //     again), re-checking first that the seat is still a member, not muted, and
 //     that the room is open, and cancelling the turn when it is not; a turn with
-//     nothing unread from others is skipped, not handed out. A claim hands out
+//     nothing unread from others is skipped, not handed out, unless the owner
+//     forced it (TurnTriggerOwner, contract 1.6): that turn is handed out even
+//     when nothing is unread, with Trigger set. A claim hands out
 //     no turn for a seat that already has one running. An empty claim answers
 //     {"turns":[]}.
 //   - RelayStartedAt is an opaque epoch: a value the daemon chose when it

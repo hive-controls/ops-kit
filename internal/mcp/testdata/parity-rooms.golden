@@ -114,6 +114,12 @@ Briefing (0 message(s) since): nothing new
 No new messages in room.
 NEXT: room_post(room="brief-only-room", text=<reply>, doing=<summary>) or room_manage(action="pass", room="brief-only-room")
   -> POST /v1/rooms/read body={"room":"brief-only-room","seat":"mac-claude","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"sess-1"}
+==== room_read {"room":"forced-room"}
+is_error=false
+The owner asked you to take this turn now, even if nothing in the room is new: act on the room rather than passing.
+No new messages in room.
+NEXT: room_post(room="forced-room", text=<reply>, doing=<summary>) or room_manage(action="pass", room="forced-room")
+  -> POST /v1/rooms/read body={"room":"forced-room","seat":"mac-claude","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"sess-1"}
 ==== room_read {"room":"fail-room"}
 is_error=true
 room_read: cockpit POST /v1/rooms/read (403): not a member (hint: ask the owner; expected ingest bearer token)
@@ -356,6 +362,12 @@ Briefing (0 message(s) since): nothing new
 No new messages in room.
 NEXT: room_post(room="brief-only-room", text=<reply>, doing=<summary>) or room_manage(action="pass", room="brief-only-room")
   -> POST /v1/rooms/read body={"room":"brief-only-room","seat":"mac-claude","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"thread-9"}
+==== room_read {"room":"forced-room"}
+is_error=false
+The owner asked you to take this turn now, even if nothing in the room is new: act on the room rather than passing.
+No new messages in room.
+NEXT: room_post(room="forced-room", text=<reply>, doing=<summary>) or room_manage(action="pass", room="forced-room")
+  -> POST /v1/rooms/read body={"room":"forced-room","seat":"mac-claude","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"thread-9"}
 ==== room_read {"room":"fail-room"}
 is_error=true
 room_read: cockpit POST /v1/rooms/read (403): not a member (hint: ask the owner; expected ingest bearer token)
@@ -553,6 +565,10 @@ room_read: cockpit POST /v1/rooms/read (502): upstream down
 is_error=true
 room_read: cockpit POST /v1/rooms/read (502): upstream down
   -> POST /v1/rooms/read body={"room":"brief-only-room","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"sess-3"}
+==== room_read {"room":"forced-room"}
+is_error=true
+room_read: cockpit POST /v1/rooms/read (502): upstream down
+  -> POST /v1/rooms/read body={"room":"forced-room","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"sess-3"}
 ==== room_read {"room":"fail-room"}
 is_error=true
 room_read: cockpit POST /v1/rooms/read (502): upstream down

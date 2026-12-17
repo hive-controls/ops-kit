@@ -341,3 +341,8 @@ func briefLine(b *cockpitapi.RoomBrief) string {
 	}
 	return fmt.Sprintf("Briefing%s (%d message(s) since): %s\n", by, b.MessagesSince, strings.ReplaceAll(SanitizePeerText(b.Summary), "\n", "\n  | "))
 }
+
+// OwnerAsked is what a seat is told when its turn was forced by the owner
+// (cockpitapi.TurnTriggerOwner, contract 1.6): the room may hold nothing new,
+// and that is no reason to pass. The daemon's wake and room_read both say it.
+const OwnerAsked = "The owner asked you to take this turn now, even if nothing in the room is new: act on the room rather than passing."

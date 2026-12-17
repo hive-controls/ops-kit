@@ -43,7 +43,11 @@ const (
 	RoomOwnerSend = "send"
 	// RoomOwnerForceTurn: Room, Seat. Queues a turn for the seat without
 	// spending budget; the reply's TurnID is the turn. A seat with no session,
-	// a muted seat, or one that already has a turn in the room is 409.
+	// a muted seat, or one that already has a turn in the room is 409. The turn
+	// (TurnTriggerOwner) starts even when the seat has nothing unread, which is
+	// what a mentioned seat's turn does not (contract 1.6): a relay claim hands
+	// it out, and a poll seat's own read starts it, with the trigger reported
+	// (RelayTurn.Trigger, ReadRoomResponse.TurnTrigger).
 	RoomOwnerForceTurn = "force_turn"
 	// RoomOwnerPause: Room, On (required: true pauses, false resumes). A paused
 	// room records messages but starts no turn; pausing cancels the queued turns,

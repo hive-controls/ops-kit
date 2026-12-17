@@ -206,6 +206,12 @@ type RoomDetailResponse struct {
 // sends structured Messages and Brief and no Text; a client formats them. Text
 // is what an earlier server sent. Skipped is the number of unread messages left
 // out because there were more than RoomReadMaxUnread.
+//
+// A poll seat's own read starts its queued turn in the room, or ends it as
+// skipped when nothing is unread from others, unless the owner forced it
+// (contract 1.6). TurnTrigger (contract 1.6, optional) is the trigger of the
+// turn this read started; TurnTriggerOwner tells the seat that the owner asked
+// it to act now, even when nothing is new. Absent when the read started no turn.
 type ReadRoomResponse struct {
 	Text     string              `json:"text,omitempty"`
 	Messages []RoomMessageRecord `json:"messages,omitempty"`
@@ -213,6 +219,8 @@ type ReadRoomResponse struct {
 	Watcher  *WatcherInfo        `json:"watcher,omitempty"`
 	Brief    *RoomBrief          `json:"brief,omitempty"`
 	Skipped  int                 `json:"skipped,omitempty"`
+	// TurnTrigger: see the type comment.
+	TurnTrigger string `json:"turn_trigger,omitempty"`
 }
 
 // PostRoomRequest posts a room message; ID makes the post idempotent. ID, Text

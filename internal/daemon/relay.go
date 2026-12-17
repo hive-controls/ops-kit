@@ -19,6 +19,7 @@ import (
 	"github.com/hive-controls/ops-kit/internal/formats"
 	"github.com/hive-controls/ops-kit/internal/harness"
 	"github.com/hive-controls/ops-kit/internal/redact"
+	"github.com/hive-controls/ops-kit/internal/rooms"
 )
 
 func validateMachineID(id string) error { return cockpit.ValidMachineID(strings.TrimSpace(id)) }
@@ -483,7 +484,7 @@ func (d *Daemon) notifyLocalSeat(ctx context.Context, turn cockpitapi.RelayTurn)
 		d.wakeHub.NotifySeat(seat, turn.Room, "turn")
 	}
 	if d.notify != nil && d.notify.Available(ctx) {
-		msg := strings.TrimSpace(turn.Prompt)
+		msg := wakeMessage(turn)
 		if msg == "" {
 			msg = fmt.Sprintf("Turn ready in room %s", firstNonEmpty(turn.Room, "chat"))
 		}
@@ -496,6 +497,19 @@ func (d *Daemon) notifyLocalSeat(ctx context.Context, turn cockpitapi.RelayTurn)
 			Message: msg,
 		})
 	}
+}
+
+// wakeMessage is the server's wake text, and for a turn the owner forced the
+// line that says so (rooms.OwnerAsked): such a turn may find nothing new.
+func wakeMessage(turn cockpitapi.RelayTurn) string {
+	msg := strings.TrimSpace(turn.Prompt)
+	if turn.Trigger != cockpitapi.TurnTriggerOwner {
+		return msg
+	}
+	if msg != "" {
+		msg += "\n"
+	}
+	return msg + rooms.OwnerAsked
 }
 
 func (d *Daemon) buildWakePayload(turn cockpitapi.RelayTurn) harness.WakePayload {
@@ -512,7 +526,7 @@ func (d *Daemon) buildWakePayload(turn cockpitapi.RelayTurn) harness.WakePayload
 		Runtime:        turn.Runtime,
 		SeatID:         turn.Handle,
 		RoomID:         turn.Room,
-		Message:        turn.Prompt,
+		Message:        wakeMessage(turn),
 		WorkingDir:     workingDir,
 		Repo:           turn.Repo,
 		Model:          turn.Model,

@@ -156,8 +156,10 @@ import "time"
 // request proposes); the reserved handle "you" (ReservedHandle, which also
 // names the reserved handles owner, all and here); the cancellation of a queued
 // turn whose seat has not checked in for 24 hours (RoomTurn); and states that
-// RouteRoomsRequestConfirm belongs to CapabilityRooms. No 1.5 request or type
-// changed its JSON.
+// RouteRoomsRequestConfirm belongs to CapabilityRooms; and a turn the owner
+// forced (RoomOwnerForceTurn) is never skipped for having nothing unread, with
+// its trigger reported to the seat (optional RelayTurn.Trigger and
+// ReadRoomResponse.TurnTrigger). No 1.5 request or type changed its JSON.
 //
 // 1.5 adds rooms, all additive: the transcript route (GET RouteRooms + "/<id>" +
 // RoomsMessagesSuffix, RoomMessagesResponse), the owner actions (RouteRoomsOwner,
