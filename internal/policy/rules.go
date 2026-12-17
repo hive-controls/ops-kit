@@ -736,7 +736,7 @@ var (
 		"/system", "/private/etc", "/private/var", "c:/windows", "c:/program files", "c:/program files (x86)",
 	}
 	ownedFolders = []string{
-		"/usr/local", "/var/tmp", "/var/folders", "/var/home", "/private/var/tmp", "/private/var/folders", "/dev/shm",
+		"/usr/local", "/var/tmp", "/var/folders", "/var/home", "/private/var/tmp", "/private/var/folders", "/private/var/home", "/dev/shm",
 		"c:/windows/temp",
 	}
 	protectedHives = []string{"hklm:", "hkcr:", "registry::hkey_local_machine", "registry::hkey_classes_root"}

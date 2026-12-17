@@ -101,7 +101,7 @@ func TestProtectedDeleteTargets(t *testing.T) {
 	allow := []shellCase{
 		{B, `rm -rf .git/index.lock`}, {B, `rm -f .git/index.lock`}, {B, `rm -rf .git/rebase-merge`}, {B, `rm -rf vendor/lib/.git`},
 		{B, `rm -rf "$PWD/build"`}, {B, `rm -rf $(pwd)/dist`}, {B, `rm -rf /usr/local/lib/node_modules/pkg`}, {B, `rm -rf /opt/app`},
-		{B, `rm -rf /var/tmp/x`}, {B, `rm -rf /tmp/x`}, {B, `rm -rf /var/folders/ab/cd`}, {B, `rm -rf /private/var/folders/ab`},
+		{B, `rm -rf /var/tmp/x`}, {B, `rm -rf /tmp/x`}, {B, `rm -rf /var/folders/ab/cd`}, {B, `rm -rf /private/var/folders/ab`}, {B, `rm -rf /private/var/home/user/build`}, {B, `rm -rf /private/var/tmp/x`},
 		{B, `rm -rf /dev/shm/job`}, {B, `rm -rf /var/home/user/build`}, {B, `rm -rf C:/Windows/Temp/x`}, {B, `sudo chown -R me /usr/local`},
 		{B, `rm /usr/lib/x.so`}, {B, `find /var/tmp/x -delete`},
 		{P, `Remove-Item -Recurse -Force C:\Windows\Temp\x`}, {P, `gci C:\Windows\Temp | Remove-Item -Recurse -Force`},
