@@ -177,7 +177,7 @@ func IsSecretPath(p string) bool {
 	if knownSecretFiles[base] {
 		return true
 	}
-	if strings.HasPrefix(base, ".env.") && base != ".env.example" {
+	if strings.HasPrefix(base, ".env.") && !IsEnvTemplate(base) {
 		return true
 	}
 	if strings.HasSuffix(base, ".pem") || strings.HasSuffix(base, ".key") ||
@@ -197,6 +197,17 @@ func IsSecretPath(p string) bool {
 		}
 	}
 	return false
+}
+
+// envTemplateSuffixes are the last name parts that make a dot-env file a committed template rather than a
+// file of values: .env.example, .env.local.example, .env.sample, .env.template, .env.dist and the like.
+var envTemplateSuffixes = map[string]bool{"example": true, "sample": true, "template": true, "dist": true, "tmpl": true, "tpl": true}
+
+// IsEnvTemplate reports whether the file name base is a dot-env template: it starts with ".env." and its last
+// part is a template suffix. A name whose last part is anything else (.env, .env.local, .env.example.local) is not.
+func IsEnvTemplate(base string) bool {
+	b := strings.ToLower(base)
+	return strings.HasPrefix(b, ".env.") && envTemplateSuffixes[b[strings.LastIndexByte(b, '.')+1:]]
 }
 
 // NewDefaultCanonicalizer returns a Canonicalizer for one decision made by this process: relative paths join to

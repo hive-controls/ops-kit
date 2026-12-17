@@ -53,7 +53,8 @@ type scan struct {
 	psNames    bool
 	work       int
 	overBudget bool
-	noBraces   bool // the command being judged was run by PowerShell or cmd.exe, which do not expand braces
+	noBraces   bool      // the command being judged was run by PowerShell or cmd.exe, which do not expand braces
+	psEach     *psListed // inside a ForEach-Object script block: what $_ stands for
 
 	memo        *paths.Memo // file-system answers for this decision, shared by every path it resolves
 	memoCharged int         // the memo's lookups already charged to work
@@ -702,7 +703,20 @@ func resolveWordPart(part syntax.WordPart, env map[string]string) (string, bool)
 			return "$" + name, false
 		}
 		return "", false
-	case *syntax.CmdSubst, *syntax.ProcSubst, *syntax.ArithmExp:
+	case *syntax.CmdSubst:
+		// "$(pwd)" and "`pwd`" are the working directory, spelled as "$PWD" for the delete rule.
+		if len(p.Stmts) == 1 && len(p.Stmts[0].Redirs) == 0 {
+			if call, ok := p.Stmts[0].Cmd.(*syntax.CallExpr); ok && len(call.Assigns) == 0 && len(call.Args) >= 1 && call.Args[0].Lit() == "pwd" {
+				for _, a := range call.Args[1:] {
+					if l := a.Lit(); l != "-L" && l != "-P" {
+						return "", false
+					}
+				}
+				return "$PWD", false
+			}
+		}
+		return "", false
+	case *syntax.ProcSubst, *syntax.ArithmExp:
 		return "", false
 	default:
 		return "", false

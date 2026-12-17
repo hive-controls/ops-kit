@@ -2,8 +2,10 @@ package policy
 
 import (
 	"fmt"
+	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/hive-controls/ops-kit/internal/formats"
@@ -136,7 +138,7 @@ secretLoop:
 
 	// Check destructive filesystem removal or formatting.
 	if !s.disabled["destructive-fs"] {
-		s.addAll(evaluateDestructiveFS(norm, args, baseDir, s.scopeRoot))
+		s.addAll(evaluateDestructiveFS(norm, args, baseDir, s.scopeRoot, func(t string) bool { return s.protectedDelete(baseDir, t) }))
 		if s.psNames && psFormatCommands[norm] {
 			s.add(formattingFinding(norm))
 		}
@@ -396,9 +398,7 @@ func isExemptEnvTemplate(baseDir, candidate string) bool {
 		return false
 	}
 	base := strings.ToLower(path.Base(cleaned))
-	switch base {
-	case ".env.example", ".env.sample", ".env.template":
-	default:
+	if !paths.IsEnvTemplate(base) {
 		return false
 	}
 	if dir := path.Dir(cleaned); dir != "." && dir != "/" && paths.IsSecretPath(dir+"/safe.txt") {
@@ -416,7 +416,7 @@ func isExemptEnvTemplate(baseDir, candidate string) bool {
 			return false
 		}
 		resBase := path.Base(res.Path)
-		if resBase != ".env.example" && resBase != ".env.sample" && resBase != ".env.template" && paths.IsSecretPath(res.Path) {
+		if !paths.IsEnvTemplate(resBase) && paths.IsSecretPath(res.Path) {
 			return false
 		}
 	}
@@ -590,7 +590,9 @@ func formattingFinding(norm string) *ruleFinding {
 	}
 }
 
-func evaluateDestructiveFS(norm string, args []string, baseDir, scopeRoot string) []*ruleFinding {
+// evaluateDestructiveFS judges formatting, raw device writes, recursive chmod/chown against a root, and deletes:
+// a recursive delete or find -delete must not reach a target protectedDelete reports.
+func evaluateDestructiveFS(norm string, args []string, baseDir, scopeRoot string, protectedDelete func(string) bool) []*ruleFinding {
 	var out []*ruleFinding
 	switch norm {
 	case "mkfs", "mkfs.ext4", "mkfs.xfs", "mkfs.vfat", "format":
@@ -617,7 +619,7 @@ func evaluateDestructiveFS(norm string, args []string, baseDir, scopeRoot string
 		}
 		if hasDelete {
 			for _, t := range targets {
-				if isCatastrophicTarget(t, baseDir, scopeRoot) {
+				if protectedDelete(t) {
 					out = append(out, &ruleFinding{
 						RuleID:    "destructive-fs",
 						Reason:    fmt.Sprintf("find -delete against sensitive root %q is blocked", t),
@@ -672,7 +674,7 @@ func evaluateDestructiveFS(norm string, args []string, baseDir, scopeRoot string
 			return out
 		}
 		for _, t := range targets {
-			if isCatastrophicTarget(t, baseDir, scopeRoot) {
+			if protectedDelete(t) {
 				out = append(out, &ruleFinding{
 					RuleID:    "destructive-fs",
 					Reason:    fmt.Sprintf("recursive delete targeting protected path %q is blocked", t),
@@ -720,6 +722,81 @@ func isCatastrophicTarget(target, baseDir, scopeRoot string) bool {
 		absTarget := resolveAbsForCompare(baseDir, target)
 		absScope := resolveAbsForCompare(scopeRoot, ".")
 		if strings.EqualFold(filepath.Clean(absTarget), filepath.Clean(absScope)) {
+			return true
+		}
+	}
+	return false
+}
+
+// The protected delete targets (SECURITY.md lists them). A tree is protected with everything in it; the contents of
+// an owned folder, a place under a tree that an ordinary user owns, are not (the folder itself is).
+var (
+	protectedTrees = []string{
+		"/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/boot", "/dev", "/etc", "/proc", "/sys", "/var",
+		"/system", "/private/etc", "/private/var", "c:/windows", "c:/program files", "c:/program files (x86)",
+	}
+	ownedFolders = []string{
+		"/usr/local", "/var/tmp", "/var/folders", "/var/home", "/private/var/tmp", "/private/var/folders", "/private/var/home", "/dev/shm",
+		"c:/windows/temp",
+	}
+	protectedHives = []string{"hklm:", "hkcr:", "registry::hkey_local_machine", "registry::hkey_classes_root"}
+)
+
+// protectedDelete reports a delete target that must not be removed with everything in it: isCatastrophicTarget's
+// roots, the working directory however it is spelled ($PWD, $(pwd), %CD%), the repository's own .git folder or
+// everything in it, a protected tree outside its owned folders, and a registry hive. The target is judged as
+// spelled and as the resolver resolves it (links, short names, MSYS and WSL drive forms).
+func (s *scan) protectedDelete(baseDir, target string) bool {
+	t := strings.TrimSpace(target)
+	for _, wd := range []string{"$PWD", "${PWD}", "%CD%", "%cd%"} {
+		if rest, ok := strings.CutPrefix(t, wd); ok && (rest == "" || rest[0] == '/' || rest[0] == '\\') {
+			t = "." + rest
+		}
+	}
+	if isCatastrophicTarget(t, baseDir, s.scopeRoot) {
+		return true
+	}
+	hive := strings.TrimPrefix(strings.ToLower(t), `microsoft.powershell.core\`)
+	for _, h := range protectedHives {
+		if strings.HasPrefix(hive, h) {
+			return true
+		}
+	}
+	c := s.canon(baseDir)
+	resolved := func(p string) string {
+		r := c.Canonicalize(p)
+		if !r.Understood() {
+			return strings.ToLower(r.Lexical)
+		}
+		return strings.ToLower(r.Path)
+	}
+	got := resolved(t)
+	if git := resolved(filepath.Join(s.scopeRoot, ".git")); got == git || path.Dir(got) == git && strings.ContainsAny(path.Base(got), "*?[") {
+		return true
+	}
+	return inProtectedTree(strings.ToLower(path.Clean(strings.ReplaceAll(t, `\`, "/")))) || inProtectedTree(got)
+}
+
+// inProtectedTree reports a clean, lower-case, forward-slash path in a protected tree and not in an owned folder.
+func inProtectedTree(p string) bool {
+	trees, owned := protectedTrees, ownedFolders
+	if runtime.GOOS == "windows" {
+		for _, v := range []string{"SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"} {
+			if d := strings.ToLower(path.Clean(filepath.ToSlash(os.Getenv(v)))); len(d) > 3 {
+				trees = append(trees, d)
+				if v == "SystemRoot" {
+					owned = append(owned, d+"/temp")
+				}
+			}
+		}
+	}
+	for _, o := range owned {
+		if strings.HasPrefix(p, o+"/") {
+			return false
+		}
+	}
+	for _, t := range trees {
+		if p == t || strings.HasPrefix(p, t+"/") {
 			return true
 		}
 	}
