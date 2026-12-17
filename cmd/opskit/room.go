@@ -21,14 +21,18 @@ const roomUsage = `Usage:
   opskit room list [--seat <handle> | --listed | --closed] [--json]
   opskit room read <room> [--since-seq N | --before-seq N] [--limit N] [--json]
   opskit room requests [--seat <handle>] [--json]
+  opskit room owner <action> [flags]   (run "opskit room owner --help")
 
-Reads what a Cockpit's rooms hold, as a person watching them. Nothing here
-changes a room, and "room read" never moves a seat's read cursor.
+list, read and requests read what a Cockpit's rooms hold, as a person
+watching them: they change nothing, and "room read"
+never moves a seat's read cursor. owner is the one that changes rooms.
 
 list      the rooms (of one seat, the joinable ones, or the closed ones)
 read      one room: who is in it, what waits on the owner, and its transcript
           (the newest messages; --before-seq pages back, --since-seq forward)
-requests  the join and create requests of rooms`
+requests  the join and create requests of rooms
+owner     act as the owner: make rooms, send, moderate, decide requests
+          (a person only, at their own terminal; needs the admin token)`
 
 // roomCallTimeout bounds one room verb; the Cockpit client applies its own,
 // tighter read deadline to each request.
@@ -62,6 +66,8 @@ func runRoomWithDeps(
 		return runRoomRead(res, args[1:], stdout, stderr, envLookup, httpClient)
 	case "requests":
 		return runRoomRequests(res, args[1:], stdout, stderr, envLookup, httpClient)
+	case "owner":
+		return runRoomOwner(res, args[1:], stdout, stderr, envLookup, httpClient)
 	default:
 		fmt.Fprintf(stderr, "opskit room: unknown subcommand %q\n", args[0])
 		fmt.Fprintln(stderr, roomUsage)

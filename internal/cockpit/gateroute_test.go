@@ -106,6 +106,10 @@ func TestClientDoesNotCallAFamilyTheHandshakeSaysIsNotOffered(t *testing.T) {
 			return c.RelayDone(ctx, cockpitapi.RelayDonePayload{TurnID: 1, MachineID: "ws-example-01"})
 		}},
 		{"WaitRoom", cockpitapi.CapabilityRooms, func(c *cockpit.Client) error { _, err := c.WaitRoom(ctx, "seat", 1); return err }},
+		{"RoomOwner", cockpitapi.CapabilityRoomsOwner, func(c *cockpit.Client) error {
+			_, err := c.RoomOwner(ctx, cockpitapi.RoomOwnerClose, cockpitapi.RoomOwnerRequest{Room: "r1"})
+			return err
+		}},
 		{"PushMemory", cockpitapi.CapabilityMemory, func(c *cockpit.Client) error { return c.PushMemory(ctx, store.Entry{ID: "e1", Title: "t"}) }},
 		{"SearchFleetMemory", cockpitapi.CapabilityMemory, func(c *cockpit.Client) error { _, err := c.SearchFleetMemory(ctx, "q", "", 5); return err }},
 		{"GetMemoryEntry", cockpitapi.CapabilityMemory, func(c *cockpit.Client) error { _, err := c.GetMemoryEntry(ctx, "e1"); return err }},
@@ -114,13 +118,13 @@ func TestClientDoesNotCallAFamilyTheHandshakeSaysIsNotOffered(t *testing.T) {
 		{"PushNode", cockpitapi.CapabilityFleetNodes, func(c *cockpit.Client) error { return c.PushNode(ctx, cockpitapi.NodePushRequest{}) }},
 		{"GetFleetIndex", cockpitapi.CapabilityFleetIndex, func(c *cockpit.Client) error { _, err := c.GetFleetIndex(ctx); return err }},
 	}
-	all := []string{cockpitapi.CapabilityBus, cockpitapi.CapabilityRooms, cockpitapi.CapabilityMemory, cockpitapi.CapabilityFleetNodes, cockpitapi.CapabilityFleetIndex}
+	all := []string{cockpitapi.CapabilityBus, cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner, cockpitapi.CapabilityMemory, cockpitapi.CapabilityFleetNodes, cockpitapi.CapabilityFleetIndex}
 
 	for _, tc := range calls {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := newCountingServer(t)
 			dir := t.TempDir()
-			env := map[string]string{"OPSKIT_COCKPIT_READ_TOKEN": "read-tok", "OPSKIT_COCKPIT_INGEST_TOKEN": "ingest-tok"}
+			env := map[string]string{"OPSKIT_COCKPIT_READ_TOKEN": "read-tok", "OPSKIT_COCKPIT_INGEST_TOKEN": "ingest-tok", "OPSKIT_COCKPIT_ADMIN_TOKEN": "admin-tok"}
 			client := cockpit.NewClient(cockpit.Config{APIURL: srv.URL, IngestURL: srv.URL, MachineID: "ws-example-01", DataDir: dir, TestMode: true,
 				EnvLookup: func(k string) (string, bool) { v, ok := env[k]; return v, ok }})
 			cache := func(caps ...string) {
@@ -171,4 +175,38 @@ func TestClientDoesNotCallAFamilyTheHandshakeSaysIsNotOffered(t *testing.T) {
 
 func removeCache(dir string) error {
 	return os.Remove(filepath.Join(dir, cockpit.MetaCacheFilename))
+}
+
+// Advertises is the strict reading: true only for a full-form meta that lists the
+// capability. A cache that lists it, or a fresh one that does not, decides with no
+// request; a missing or stale cache is fetched once (here the server is legacy:
+// a 404 on meta, which advertises nothing).
+func TestAdvertisesReadsTheCacheAndFetchesOnlyWhenItCannotSay(t *testing.T) {
+	srv := newCountingServer(t)
+	dir := t.TempDir()
+	client := cockpit.NewClient(cockpit.Config{APIURL: srv.URL, IngestURL: srv.URL, DataDir: dir, TestMode: true,
+		EnvLookup: func(string) (string, bool) { return "", false }})
+	ctx := context.Background()
+	write := func(at time.Time, caps ...string) {
+		t.Helper()
+		if err := cockpit.WriteMetaCache(dir, srv.URL, &cockpitapi.Meta{ContractVersion: cockpitapi.ContractVersion, ServerVersion: "2.0.0", Mode: "fleet", Capabilities: caps}, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(time.Now(), cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner)
+	if ok, err := cockpit.Advertises(ctx, client, dir, cockpitapi.CapabilityRoomsOwner); !ok || err != nil || srv.total() != 0 {
+		t.Fatalf("a cache that lists it: %v, %v, %d request(s)", ok, err, srv.total())
+	}
+	write(time.Now(), cockpitapi.CapabilityRooms)
+	if ok, err := cockpit.Advertises(ctx, client, dir, cockpitapi.CapabilityRoomsOwner); ok || err != nil || srv.total() != 0 {
+		t.Fatalf("a fresh cache that does not list it: %v, %v, %d request(s)", ok, err, srv.total())
+	}
+	write(time.Now().Add(-2*cockpit.HandshakeRefreshInterval), cockpitapi.CapabilityRooms)
+	if ok, err := cockpit.Advertises(ctx, client, dir, cockpitapi.CapabilityRoomsOwner); ok || err != nil || srv.hits[cockpitapi.RouteMeta] != 1 {
+		t.Fatalf("a stale cache: %v, %v, meta fetched %d time(s), want once", ok, err, srv.hits[cockpitapi.RouteMeta])
+	}
+	_ = removeCache(dir)
+	if ok, err := cockpit.Advertises(ctx, client, dir, cockpitapi.CapabilityRooms); ok || err != nil || srv.hits[cockpitapi.RouteMeta] != 2 {
+		t.Fatalf("no cache, a legacy server: %v, %v, meta fetched %d time(s)", ok, err, srv.hits[cockpitapi.RouteMeta])
+	}
 }

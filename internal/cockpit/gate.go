@@ -70,6 +70,8 @@ func capabilityOfRoute(route string) string {
 	switch {
 	case p == cockpitapi.RouteBusMessages || strings.HasPrefix(p, "/v1/bus/"):
 		return cockpitapi.CapabilityBus
+	case p == cockpitapi.RouteRoomsOwner || strings.HasPrefix(p, cockpitapi.RouteRoomsOwner+"/"):
+		return cockpitapi.CapabilityRoomsOwner
 	case p == cockpitapi.RouteRooms || strings.HasPrefix(p, cockpitapi.RouteRooms+"/"):
 		return cockpitapi.CapabilityRooms
 	case p == cockpitapi.RouteMemory || strings.HasPrefix(p, cockpitapi.RouteMemory+"/"):
@@ -171,6 +173,34 @@ func formatHandshakeAge(d time.Duration) string {
 	default:
 		return fmt.Sprintf("%dh%02dm", int(d.Hours()), int(d.Minutes())%60)
 	}
+}
+
+// Advertises is the strict reading of the handshake, for a feature that is used
+// only when the Cockpit has said it serves it (Offers is the lenient one, for a
+// route every older server served too): true only when the full-form meta lists
+// capability. It reads the cache under dataDir and, when the cache does not list
+// the capability and is missing or older than HandshakeRefreshInterval, fetches
+// the handshake once (under HandshakeProbeTimeout, writing the cache) and reads
+// that. The error is the failed fetch, when nothing could be learned.
+func Advertises(ctx context.Context, c *Client, dataDir, capability string) (bool, error) {
+	if c == nil || !c.Configured() {
+		return false, ErrUnconfigured
+	}
+	hs := ReadMetaCache(dataDir, c.Config().APIURL)
+	if hs.Capable(capability) {
+		return true, nil
+	}
+	now := time.Now()
+	if hs.Status != HandshakeUnknown && now.Sub(hs.FetchedAt) < HandshakeRefreshInterval {
+		return false, nil
+	}
+	pctx, cancel := context.WithTimeout(ctx, HandshakeProbeTimeout)
+	defer cancel()
+	fresh, _, err := FetchHandshake(pctx, c, dataDir, now)
+	if err != nil {
+		return false, err
+	}
+	return fresh.Capable(capability), nil
 }
 
 // HandshakeProbeTimeout bounds the one live GET /v1/meta a probe makes. It is

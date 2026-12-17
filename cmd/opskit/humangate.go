@@ -10,7 +10,7 @@ import (
 )
 
 // humanGate is how a command that grants what the policy floor withholds (override, hook trust, git-gate trust,
-// fleet trust) makes sure a person runs it: standard input is a terminal, no known agent program is among its
+// fleet trust), or acts as the owner of a Cockpit's rooms (room owner), makes sure a person runs it: standard input is a terminal, no known agent program is among its
 // parent processes, and the person types "yes" on that terminal after reading what is granted. The typed answer
 // is what a program that merely opens a console of its own (a hidden window, a detached process) cannot give.
 // No flag or environment variable skips any of the three.
@@ -54,14 +54,19 @@ func (g humanGate) confirm(cmdName string, grant []string, stderr io.Writer) boo
 	for _, line := range grant {
 		fmt.Fprintf(stderr, "  %s\n", line)
 	}
-	fmt.Fprint(stderr, "Type yes to grant it: ")
-	answer := ""
-	if g.answers != nil {
-		answer, _ = bufio.NewReader(g.answers).ReadString('\n')
-	}
-	if strings.TrimSpace(answer) != "yes" {
+	if !g.typedYes("Type yes to grant it: ", stderr) {
 		fmt.Fprintf(stderr, "\nopskit %s: not confirmed; nothing was granted\n", cmdName)
 		return false
 	}
 	return true
+}
+
+// typedYes shows prompt and is true only when the person then types "yes" on the terminal.
+func (g humanGate) typedYes(prompt string, stderr io.Writer) bool {
+	fmt.Fprint(stderr, prompt)
+	answer := ""
+	if g.answers != nil {
+		answer, _ = bufio.NewReader(g.answers).ReadString('\n')
+	}
+	return strings.TrimSpace(answer) == "yes"
 }

@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/hive-controls/ops-kit/internal/formats"
@@ -247,6 +248,10 @@ func surfaceInvokers() map[string]func(args []string, out, errw io.Writer) int {
 		},
 		"runOverrideWithDeps": func(args []string, out, errw io.Writer) int {
 			return runOverrideWithDeps(args, humanGate{isTTY: func() bool { return true }, ancestry: humanAncestryFn, answers: strings.NewReader("yes\n")}, os.TempDir(), out, errw)
+		},
+		"runRoomOwnerWithDeps": func(args []string, out, errw io.Writer) int {
+			return runRoomOwnerWithDeps(paths.Default(), append([]string{"pause"}, args...), out, errw, os.LookupEnv, nil,
+				humanGate{isTTY: func() bool { return true }, ancestry: humanAncestryFn, answers: strings.NewReader("yes\n")}, time.Now, os.ReadFile)
 		},
 		"runUpgradeWithDeps": func(args []string, out, errw io.Writer) int {
 			return runUpgradeWithDeps(args, strings.NewReader(""), out, errw, testUpgradeDeps(upgrade.CheckResult{}, upgrade.ApplyResult{}, nil, false))

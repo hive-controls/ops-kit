@@ -94,6 +94,18 @@ GET api /v1/rooms/r1/messages?since_seq=-1 tier=read
 (no request)
 == GetRoomMessages/empty-id
 (no request)
+== RoomOwner/send
+POST api /v1/rooms/owner/send tier=admin
+  body={"id":"own-1","room":"r1","text":"hello @mac-codex"}
+== RoomOwner/create-full
+POST api /v1/rooms/owner/create tier=admin
+  body={"budget":0,"listed":true,"members":["a","b"],"name":"n","purpose":"p"}
+== RoomOwner/pause-off
+POST api /v1/rooms/owner/pause tier=admin
+  body={"on":false,"room":"r1"}
+== RoomOwner/escaped-action
+POST api /v1/rooms/owner/a%20b%2F..%2Fc tier=admin
+  body={}
 == ReadRoom/zero
 POST ingest /v1/rooms/read tier=ingest
   body={}
