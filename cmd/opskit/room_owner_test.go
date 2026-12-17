@@ -113,8 +113,8 @@ func TestRoomOwnerEveryActionFromTheTable(t *testing.T) {
 			if strings.TrimSpace(res.stdout) == "" {
 				t.Error("no line says what was done")
 			}
-			if strings.Contains(res.err, "Type yes") != (a.Warning != nil) {
-				t.Errorf("asked for a typed yes: %v, want %v (stderr %q)", strings.Contains(res.err, "Type yes"), a.Warning != nil, res.err)
+			if !strings.Contains(res.err, "opskit room owner "+a.Verb+" will:") || !strings.Contains(res.err, "Type yes to do it") {
+				t.Errorf("did not show the plan and ask for a typed yes (stderr %q)", res.err)
 			}
 		})
 	}
@@ -171,22 +171,38 @@ func TestRoomOwnerRefusesWithoutAPerson(t *testing.T) {
 	}
 }
 
-func TestRoomOwnerCloseAndDeleteSeatNeedATypedYes(t *testing.T) {
-	for _, args := range [][]string{{"close", "--room", "r1"}, {"delete-seat", "--seat", "alpha"}} {
+// Every owner action, not only close and delete-seat, is sent only after the
+// person types yes; anything else sends nothing.
+func TestRoomOwnerEveryActionNeedsATypedYes(t *testing.T) {
+	for _, a := range rooms.OwnerActions {
 		for _, answer := range []string{"", "no\n", "y\n", "YES please\n"} {
 			fx := newReadFx(t)
 			stub := &ownerStub{caps: []string{cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner}}
-			res := fx.owner(withAdmin(fx.withCockpit(stub.handler)), personGate(answer), args...)
-			if res.code != 1 || len(stub.sent()) != 0 || !strings.Contains(res.err, "not confirmed") {
-				t.Errorf("%v answered %q: exit %d, sent %v, stderr %q; want nothing sent", args, answer, res.code, stub.sent(), res.err)
+			res := fx.owner(withAdmin(fx.withCockpit(stub.handler)), personGate(answer), ownerArgs(a)...)
+			if res.code != 1 || len(stub.sent()) != 0 || !strings.Contains(res.err, "not confirmed; nothing was sent") {
+				t.Errorf("%s answered %q: exit %d, sent %v, stderr %q; want nothing sent", a.Verb, answer, res.code, stub.sent(), res.err)
 			}
 		}
 	}
-	// The other actions stay quick: no question, even with nothing typed.
-	fx := newReadFx(t)
-	stub := &ownerStub{caps: []string{cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner}}
-	if res := fx.owner(withAdmin(fx.withCockpit(stub.handler)), personGate(""), "pause", "--room", "r1"); res.code != 0 || len(stub.sent()) != 1 {
-		t.Fatalf("pause with nothing typed: exit %d, sent %v, stderr %q", res.code, stub.sent(), res.err)
+}
+
+// The reviewer's case: a script started in a console of its own, whose parent
+// has exited. Its standard input is a terminal and the parent chain ends at
+// once, so no agent is found among the parents; what stops it is the question,
+// which nobody answers.
+func TestRoomOwnerStopsAtTheQuestionWhenTheParentIsGone(t *testing.T) {
+	orphan := humanGate{isTTY: func() bool { return true }, ancestry: func() ([]proctree.Ancestor, error) { return nil, nil }, answers: strings.NewReader("")}
+	if !orphan.admit("room owner send", io.Discard) {
+		t.Fatal("the model of the case is wrong: such a process passes the terminal and parent checks")
+	}
+	for _, a := range rooms.OwnerActions {
+		fx := newReadFx(t)
+		stub := &ownerStub{caps: []string{cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner}}
+		orphan.answers = strings.NewReader("")
+		res := fx.owner(withAdmin(fx.withCockpit(stub.handler)), orphan, ownerArgs(a)...)
+		if res.code != 1 || len(stub.sent()) != 0 || !strings.Contains(res.err, "Type yes to do it") {
+			t.Errorf("%s from an orphaned console: exit %d, sent %v, stderr %q; want it stopped at the question", a.Verb, res.code, stub.sent(), res.err)
+		}
 	}
 }
 
@@ -195,11 +211,11 @@ func TestRoomOwnerSendPrintsItsIDAndReusesAGivenOne(t *testing.T) {
 	stub := &ownerStub{caps: []string{cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner}}
 	env := withAdmin(fx.withCockpit(stub.handler))
 	made := rooms.NewOwnerMessageID(ownerNow())
-	res := fx.owner(env, personGate(""), "send", "--room", "r1", "--text", "hello")
+	res := fx.owner(env, personGate("yes\n"), "send", "--room", "r1", "--text", "hello")
 	if res.code != 0 || !strings.Contains(res.stdout, "(id "+made+")") || stub.bodies[0].ID != made {
 		t.Fatalf("send: exit %d, stdout %q, sent id %q; want the made id %q printed and sent", res.code, res.stdout, stub.bodies[0].ID, made)
 	}
-	res = fx.owner(env, personGate(""), "send", "--room", "r1", "--text", "hello", "--id", "own-given", "--json")
+	res = fx.owner(env, personGate("yes\n"), "send", "--room", "r1", "--text", "hello", "--id", "own-given", "--json")
 	if res.code != 0 || stub.bodies[1].ID != "own-given" {
 		t.Fatalf("send --id: exit %d, sent id %q", res.code, stub.bodies[1].ID)
 	}
@@ -209,7 +225,7 @@ func TestRoomOwnerSendPrintsItsIDAndReusesAGivenOne(t *testing.T) {
 	}
 	// A send that failed says which id to retry with.
 	stub.status, stub.answer = http.StatusBadGateway, `{"error":"upstream gone"}`
-	res = fx.owner(env, personGate(""), "send", "--room", "r1", "--text", "hello")
+	res = fx.owner(env, personGate("yes\n"), "send", "--room", "r1", "--text", "hello")
 	if res.code == 0 || !strings.Contains(res.err, "--id "+made) {
 		t.Fatalf("a failed send: exit %d, stderr %q; want the retry id %q", res.code, res.err, made)
 	}
@@ -219,7 +235,7 @@ func TestRoomOwnerSendPrintsItsIDAndReusesAGivenOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	stub.status = 0
-	if res := fx.owner(env, personGate(""), "send", "--room", "r1", "--text-file", file); res.code != 0 || stub.bodies[len(stub.bodies)-1].Text != "from a file\n" {
+	if res := fx.owner(env, personGate("yes\n"), "send", "--room", "r1", "--text-file", file); res.code != 0 || stub.bodies[len(stub.bodies)-1].Text != "from a file\n" {
 		t.Fatalf("--text-file: exit %d, text %q", res.code, stub.bodies[len(stub.bodies)-1].Text)
 	}
 }
@@ -229,7 +245,7 @@ func TestRoomOwnerSaysPlainlyWhenTheCockpitDoesNotOfferIt(t *testing.T) {
 	stub := &ownerStub{caps: []string{cockpitapi.CapabilityRooms}}
 	res := fx.owner(withAdmin(fx.withCockpit(stub.handler)), personGate("yes\n"), "pause", "--room", "r1", "--json")
 	res.failure(t, errCodeCockpitNotServed)
-	if !strings.Contains(res.err, "does not offer the room owner actions") || len(stub.sent()) != 0 {
+	if !strings.Contains(res.err, `does not advertise capability "rooms.owner"`) || len(stub.sent()) != 0 {
 		t.Fatalf("stderr %q, sent %v", res.err, stub.sent())
 	}
 }
@@ -238,14 +254,14 @@ func TestRoomOwnerPrintsTheServersErrorAndHint(t *testing.T) {
 	fx := newReadFx(t)
 	stub := &ownerStub{caps: []string{cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner}, status: http.StatusConflict,
 		answer: `{"error":"the seat is already a member","hint":"look at the room's members"}`}
-	res := fx.owner(withAdmin(fx.withCockpit(stub.handler)), personGate(""), "add-member", "--room", "r1", "--seat", "alpha")
+	res := fx.owner(withAdmin(fx.withCockpit(stub.handler)), personGate("yes\n"), "add-member", "--room", "r1", "--seat", "alpha")
 	if res.code != 1 || !strings.Contains(res.err, "the seat is already a member") || !strings.Contains(res.err, "look at the room's members") {
 		t.Fatalf("exit %d, stderr %q", res.code, res.err)
 	}
 	// With no admin token, the hint names it.
 	fx = newReadFx(t)
 	stub = &ownerStub{caps: []string{cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner}}
-	res = fx.owner(fx.withCockpit(stub.handler), personGate(""), "pause", "--room", "r1", "--json")
+	res = fx.owner(fx.withCockpit(stub.handler), personGate("yes\n"), "pause", "--room", "r1", "--json")
 	res.failure(t, errCodeCockpitAuth)
 	if !strings.Contains(res.err, "admin_token_ref") {
 		t.Fatalf("no admin token: stderr %q", res.err)
@@ -287,7 +303,22 @@ func roomOwnerSurfaceCase() surfaceCase {
 		defer srv.Close()
 		var out, errBuf bytes.Buffer
 		code := runRoomOwnerWithDeps(paths.Default(), []string{"pause", "--room", "surface-room", "--json"}, &out, &errBuf,
-			withAdmin(surfaceCockpitEnv(srv.URL)), nil, personGate(""), ownerNow, os.ReadFile)
+			withAdmin(surfaceCockpitEnv(srv.URL)), nil, personGate("yes\n"), ownerNow, os.ReadFile)
 		return code, out.String()
 	}}
+}
+
+// The line that says what was done carries the server's room id: it is printed
+// as one filtered line, whatever the server put in it.
+func TestRoomOwnerDoneLineIsOneFilteredLine(t *testing.T) {
+	fx := newReadFx(t)
+	stub := &ownerStub{caps: []string{cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner},
+		status: http.StatusOK, answer: `{"room":"r9\nDone: forged \u001b[2J\u202e","seq":7}`}
+	res := fx.owner(withAdmin(fx.withCockpit(stub.handler)), personGate("yes\n"), "create", "--name", "Review")
+	if res.code != 0 {
+		t.Fatalf("create: exit %d\n%s", res.code, res.err)
+	}
+	if strings.Count(res.stdout, "\n") != 1 || strings.ContainsAny(res.stdout, "\x1b\u202e") || !strings.Contains(res.stdout, "r9") {
+		t.Errorf("stdout is not one filtered line: %q", res.stdout)
+	}
 }

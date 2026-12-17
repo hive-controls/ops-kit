@@ -177,15 +177,19 @@ func removeCache(dir string) error {
 	return os.Remove(filepath.Join(dir, cockpit.MetaCacheFilename))
 }
 
-// Advertises is the strict reading: true only for a full-form meta that lists the
-// capability. A cache that lists it, or a fresh one that does not, decides with no
-// request; a missing or stale cache is fetched once (here the server is legacy:
-// a 404 on meta, which advertises nothing).
+// Advertises is the strict reading: nil only for a full-form meta that lists
+// the capability. A cache that lists it, or a fresh one that does not, decides
+// with no request; a missing or stale cache is fetched once (here the server is
+// legacy: a 404 on meta, which advertises nothing), at most once per process
+// per HandshakeRefreshInterval, as every gate refreshes (decideWithRefresh).
 func TestAdvertisesReadsTheCacheAndFetchesOnlyWhenItCannotSay(t *testing.T) {
 	srv := newCountingServer(t)
 	dir := t.TempDir()
-	client := cockpit.NewClient(cockpit.Config{APIURL: srv.URL, IngestURL: srv.URL, DataDir: dir, TestMode: true,
-		EnvLookup: func(string) (string, bool) { return "", false }})
+	newClient := func() *cockpit.Client {
+		return cockpit.NewClient(cockpit.Config{APIURL: srv.URL, IngestURL: srv.URL, DataDir: dir, TestMode: true,
+			EnvLookup: func(string) (string, bool) { return "", false }})
+	}
+	client := newClient()
 	ctx := context.Background()
 	write := func(at time.Time, caps ...string) {
 		t.Helper()
@@ -193,20 +197,24 @@ func TestAdvertisesReadsTheCacheAndFetchesOnlyWhenItCannotSay(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	notServed := func(err error) bool { return errors.Is(err, cockpit.ErrNotServed) }
 	write(time.Now(), cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner)
-	if ok, err := cockpit.Advertises(ctx, client, dir, cockpitapi.CapabilityRoomsOwner); !ok || err != nil || srv.total() != 0 {
-		t.Fatalf("a cache that lists it: %v, %v, %d request(s)", ok, err, srv.total())
+	if err := cockpit.Advertises(ctx, client, dir, cockpitapi.CapabilityRoomsOwner); err != nil || srv.total() != 0 {
+		t.Fatalf("a cache that lists it: %v, %d request(s)", err, srv.total())
 	}
 	write(time.Now(), cockpitapi.CapabilityRooms)
-	if ok, err := cockpit.Advertises(ctx, client, dir, cockpitapi.CapabilityRoomsOwner); ok || err != nil || srv.total() != 0 {
-		t.Fatalf("a fresh cache that does not list it: %v, %v, %d request(s)", ok, err, srv.total())
+	if err := cockpit.Advertises(ctx, client, dir, cockpitapi.CapabilityRoomsOwner); !notServed(err) || srv.total() != 0 {
+		t.Fatalf("a fresh cache that does not list it: %v, %d request(s)", err, srv.total())
 	}
 	write(time.Now().Add(-2*cockpit.HandshakeRefreshInterval), cockpitapi.CapabilityRooms)
-	if ok, err := cockpit.Advertises(ctx, client, dir, cockpitapi.CapabilityRoomsOwner); ok || err != nil || srv.hits[cockpitapi.RouteMeta] != 1 {
-		t.Fatalf("a stale cache: %v, %v, meta fetched %d time(s), want once", ok, err, srv.hits[cockpitapi.RouteMeta])
+	if err := cockpit.Advertises(ctx, client, dir, cockpitapi.CapabilityRoomsOwner); !notServed(err) || srv.hits[cockpitapi.RouteMeta] != 1 {
+		t.Fatalf("a stale cache: %v, meta fetched %d time(s), want once", err, srv.hits[cockpitapi.RouteMeta])
 	}
 	_ = removeCache(dir)
-	if ok, err := cockpit.Advertises(ctx, client, dir, cockpitapi.CapabilityRooms); ok || err != nil || srv.hits[cockpitapi.RouteMeta] != 2 {
-		t.Fatalf("no cache, a legacy server: %v, %v, meta fetched %d time(s)", ok, err, srv.hits[cockpitapi.RouteMeta])
+	if err := cockpit.Advertises(ctx, client, dir, cockpitapi.CapabilityRooms); !notServed(err) || srv.hits[cockpitapi.RouteMeta] != 1 {
+		t.Fatalf("the same process again within the interval: %v, meta fetched %d time(s), want still once", err, srv.hits[cockpitapi.RouteMeta])
+	}
+	if err := cockpit.Advertises(ctx, newClient(), dir, cockpitapi.CapabilityRooms); !notServed(err) || srv.hits[cockpitapi.RouteMeta] != 2 {
+		t.Fatalf("no cache, a legacy server, a new process: %v, meta fetched %d time(s)", err, srv.hits[cockpitapi.RouteMeta])
 	}
 }

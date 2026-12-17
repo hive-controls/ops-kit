@@ -4,19 +4,22 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/hive-controls/ops-kit/cockpitapi"
 	"github.com/hive-controls/ops-kit/internal/cockpit"
+	"github.com/hive-controls/ops-kit/internal/redact"
 )
 
 // The owner actions (ADR-0007 Decision 8): what the owner of a Cockpit's rooms
 // does, through POST /v1/rooms/owner/<action> with the admin token. OwnerActions
 // is the one list of them: `opskit room owner`, its help and its tests are made
 // from it, and each row is the handler of its action (what it needs, what it
-// says when done). Only a person may run them (the policy floor and the
-// command's own terminal check); this package does not decide who calls.
+// says when done). Only a person may run them (the policy floor, and the
+// command's terminal check and typed yes); this package does not decide who
+// calls, but it never sends an action that was not confirmed (Owner).
 
 // Inputs of an owner action. Each names one field of cockpitapi.RoomOwnerRequest
 // and is the flag of the same name on the command line.
@@ -46,9 +49,10 @@ type OwnerAction struct {
 	Summary string
 	// Required and Optional are the inputs it takes, in help order.
 	Required, Optional []string
-	// Warning, when set, is what the action does that cannot be undone; the
-	// command shows it and asks the person to type yes first.
+	// Warning, when set, is what the action does that cannot be undone; it is
+	// shown with the plan.
 	Warning func(cockpitapi.RoomOwnerRequest) string
+	plan    func(cockpitapi.RoomOwnerRequest) string
 	check   func(cockpitapi.RoomOwnerRequest) error
 	done    func(cockpitapi.RoomOwnerRequest, cockpitapi.RoomOwnerResponse) string
 }
@@ -75,16 +79,38 @@ var OwnerActions = []OwnerAction{
 	{Verb: "create", Action: cockpitapi.RoomOwnerCreate, Summary: "make a room",
 		Required: []string{InName}, Optional: []string{InPurpose, InMember, InBudget, InListed},
 		check: func(r cockpitapi.RoomOwnerRequest) error { return budgetInRange(r.Budget) },
+		plan: func(r cockpitapi.RoomOwnerRequest) string {
+			p := fmt.Sprintf("Create room %q", r.Name)
+			if r.Purpose != "" {
+				p += fmt.Sprintf(" for %q", r.Purpose)
+			}
+			if len(r.Members) > 0 {
+				p += " with " + strings.Join(r.Members, ", ")
+			}
+			if r.Budget != nil {
+				p += fmt.Sprintf(", turn budget %d", *r.Budget)
+			}
+			if r.Listed {
+				p += ", offered to join requests"
+			}
+			return p + "."
+		},
 		done: func(_ cockpitapi.RoomOwnerRequest, out cockpitapi.RoomOwnerResponse) string {
 			return fmt.Sprintf("Created room %s.", out.Room)
 		}},
 	{Verb: "add-member", Action: cockpitapi.RoomOwnerAddMember, Summary: "put a seat in a room (also one removed before)",
 		Required: []string{InRoom, InSeat},
+		plan: func(r cockpitapi.RoomOwnerRequest) string {
+			return fmt.Sprintf("Add seat %s to room %s.", r.Seat, r.Room)
+		},
 		done: func(in cockpitapi.RoomOwnerRequest, _ cockpitapi.RoomOwnerResponse) string {
 			return fmt.Sprintf("Added %s to %s.", in.Seat, in.Room)
 		}},
 	{Verb: "remove-member", Action: cockpitapi.RoomOwnerRemoveMember, Summary: "take a seat out of a room; it cannot rejoin by itself",
 		Required: []string{InRoom, InSeat},
+		plan: func(r cockpitapi.RoomOwnerRequest) string {
+			return fmt.Sprintf("Remove seat %s from room %s; it cannot rejoin by itself.", r.Seat, r.Room)
+		},
 		done: func(in cockpitapi.RoomOwnerRequest, _ cockpitapi.RoomOwnerResponse) string {
 			return fmt.Sprintf("Removed %s from %s; it cannot rejoin by itself.", in.Seat, in.Room)
 		}},
@@ -104,11 +130,17 @@ var OwnerActions = []OwnerAction{
 		}},
 	{Verb: "force-turn", Action: cockpitapi.RoomOwnerForceTurn, Summary: "give a seat a turn now, without spending budget",
 		Required: []string{InRoom, InSeat},
+		plan: func(r cockpitapi.RoomOwnerRequest) string {
+			return fmt.Sprintf("Give seat %s a turn in room %s now, without spending budget.", r.Seat, r.Room)
+		},
 		done: func(in cockpitapi.RoomOwnerRequest, out cockpitapi.RoomOwnerResponse) string {
 			return fmt.Sprintf("Queued turn %d for %s in %s.", out.TurnID, in.Seat, in.Room)
 		}},
 	{Verb: "pause", Action: cockpitapi.RoomOwnerPause, Summary: "pause a room (--off resumes it)",
 		Required: []string{InRoom}, Optional: []string{InOff},
+		plan: func(r cockpitapi.RoomOwnerRequest) string {
+			return onOff(r, "Pause room "+r.Room+": no turn starts and queued turns are cancelled.", "Resume room "+r.Room+".")
+		},
 		done: func(in cockpitapi.RoomOwnerRequest, _ cockpitapi.RoomOwnerResponse) string {
 			return onOff(in, "Paused "+in.Room+": no turn starts, queued turns are cancelled.", "Resumed "+in.Room+".")
 		}},
@@ -117,11 +149,15 @@ var OwnerActions = []OwnerAction{
 		Warning: func(in cockpitapi.RoomOwnerRequest) string {
 			return fmt.Sprintf("Room %s will be closed for good: it takes no further message, turn or member. Its transcript and latest briefing stay readable.", in.Room)
 		},
+		plan: func(r cockpitapi.RoomOwnerRequest) string { return fmt.Sprintf("Close room %s.", r.Room) },
 		done: func(in cockpitapi.RoomOwnerRequest, _ cockpitapi.RoomOwnerResponse) string {
 			return fmt.Sprintf("Closed %s; its transcript and latest briefing stay readable.", in.Room)
 		}},
 	{Verb: "mute", Action: cockpitapi.RoomOwnerMute, Summary: "mute a seat in a room (--off unmutes it)",
 		Required: []string{InRoom, InSeat}, Optional: []string{InOff},
+		plan: func(r cockpitapi.RoomOwnerRequest) string {
+			return onOff(r, fmt.Sprintf("Mute seat %s in room %s: it cannot post and gets no turn.", r.Seat, r.Room), fmt.Sprintf("Unmute seat %s in room %s.", r.Seat, r.Room))
+		},
 		done: func(in cockpitapi.RoomOwnerRequest, _ cockpitapi.RoomOwnerResponse) string {
 			return onOff(in, fmt.Sprintf("Muted %s in %s.", in.Seat, in.Room), fmt.Sprintf("Unmuted %s in %s.", in.Seat, in.Room))
 		}},
@@ -130,12 +166,16 @@ var OwnerActions = []OwnerAction{
 		Warning: func(in cockpitapi.RoomOwnerRequest) string {
 			return fmt.Sprintf("Seat %s will be deleted and taken out of every room. Its messages and turns stay.", in.Seat)
 		},
+		plan: func(r cockpitapi.RoomOwnerRequest) string { return fmt.Sprintf("Delete seat %s.", r.Seat) },
 		done: func(in cockpitapi.RoomOwnerRequest, _ cockpitapi.RoomOwnerResponse) string {
 			return fmt.Sprintf("Deleted seat %s; its messages stay.", in.Seat)
 		}},
 	{Verb: "set-budget", Action: cockpitapi.RoomOwnerSetBudget, Summary: "set a room's seat-turn budget and start the count again",
 		Required: []string{InRoom, InBudget},
 		check:    func(r cockpitapi.RoomOwnerRequest) error { return budgetInRange(r.Budget) },
+		plan: func(r cockpitapi.RoomOwnerRequest) string {
+			return fmt.Sprintf("Set the turn budget of room %s to %d and start the count again.", r.Room, *r.Budget)
+		},
 		done: func(in cockpitapi.RoomOwnerRequest, _ cockpitapi.RoomOwnerResponse) string {
 			return fmt.Sprintf("The turn budget of %s is %d; the count starts again.", in.Room, *in.Budget)
 		}},
@@ -146,6 +186,12 @@ var OwnerActions = []OwnerAction{
 				return errors.New("give exactly one of --seq and --turn")
 			}
 			return nil
+		},
+		plan: func(r cockpitapi.RoomOwnerRequest) string {
+			if r.TurnID > 0 {
+				return fmt.Sprintf("Dismiss failed turn %d in room %s.", r.TurnID, r.Room)
+			}
+			return fmt.Sprintf("Dismiss the ask #%d in room %s.", r.Seq, r.Room)
 		},
 		done: func(in cockpitapi.RoomOwnerRequest, _ cockpitapi.RoomOwnerResponse) string {
 			if in.TurnID > 0 {
@@ -234,37 +280,108 @@ func NewOwnerMessageID(now time.Time) string {
 	return fmt.Sprintf("own-%d", now.UnixNano())
 }
 
-// OwnerGate refuses an owner action unless the Cockpit advertises
-// CapabilityRoomsOwner (cockpit.Advertises): a server that has not said it
-// serves the owner actions is not sent one.
-func OwnerGate(ctx context.Context, client *cockpit.Client, dataDir string) error {
-	ok, err := cockpit.Advertises(ctx, client, dataDir, cockpitapi.CapabilityRoomsOwner)
-	switch {
-	case err != nil:
-		return fmt.Errorf("cannot tell whether this Cockpit offers the owner actions: %w", err)
-	case !ok:
-		return &cockpit.NotServedError{Capability: cockpitapi.CapabilityRoomsOwner,
-			Reason: "this Cockpit does not offer the room owner actions (it does not advertise capability \"rooms.owner\")"}
-	}
-	return nil
-}
-
-// ErrNotConfirmed: an action that cannot be undone was not confirmed; nothing
-// was sent.
+// ErrNotConfirmed: the person did not confirm the action; nothing was sent.
 var ErrNotConfirmed = errors.New("not confirmed; nothing was sent")
 
+// planTextLines is how many lines of a message the plan of a send shows.
+const planTextLines = 20
+
+var mentionRE = regexp.MustCompile(`@([A-Za-z0-9][A-Za-z0-9._-]*)`)
+
+// mentioned is the distinct @handles of a text, in order, without the owner.
+func mentioned(text string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, m := range mentionRE.FindAllStringSubmatch(text, -1) {
+		h := strings.ToLower(m[1])
+		if h != cockpitapi.OwnerMention && !seen[h] {
+			seen[h] = true
+			out = append(out, "@"+h)
+		}
+	}
+	return out
+}
+
+// Plan is what the action will do, shown before the person types yes. A send
+// shows the room, the text and who is mentioned; a request decision shows the
+// request (about, nil when it could not be read, with why in aboutErr); the
+// others are one line. An action that cannot be undone adds its Warning.
+func (a OwnerAction) Plan(req cockpitapi.RoomOwnerRequest, about *cockpitapi.RoomRequestSummary, aboutErr error) []string {
+	var lines []string
+	switch a.Action {
+	case cockpitapi.RoomOwnerSend:
+		lines = append(lines, fmt.Sprintf("Post to room %s as the owner (id %s):", req.Room, req.ID))
+		text := strings.Split(strings.TrimRight(req.Text, "\n"), "\n")
+		for i, ln := range text {
+			if i == planTextLines {
+				lines = append(lines, fmt.Sprintf("  | … (%d more lines)", len(text)-i))
+				break
+			}
+			lines = append(lines, "  | "+ln)
+		}
+		if who := mentioned(req.Text); len(who) > 0 {
+			lines = append(lines, fmt.Sprintf("It mentions %s: each one that is a member of the room takes a turn (at most %d).", strings.Join(who, ", "), cockpitapi.RoomMaxMentions))
+		} else {
+			lines = append(lines, "It mentions no seat: no turn starts.")
+		}
+		lines = append(lines, "The room's turn budget count starts again.")
+	case cockpitapi.RoomOwnerConfirmRequest, cockpitapi.RoomOwnerDenyRequest:
+		verb := "Approve"
+		if a.Action == cockpitapi.RoomOwnerDenyRequest {
+			verb = "Deny"
+		}
+		if about == nil {
+			lines = append(lines, fmt.Sprintf("%s request %s. Its details could not be read: %s", verb, req.Request, redact.OneLine(aboutErr.Error())))
+		} else {
+			lines = append(lines, verb+" this request:")
+			for _, ln := range strings.Split(FormatRequests([]cockpitapi.RoomRequestSummary{*about}), "\n") {
+				lines = append(lines, "  "+ln)
+			}
+		}
+		if req.Reason != "" {
+			lines = append(lines, "Reason given to the seat: "+req.Reason)
+		}
+	default:
+		lines = append(lines, a.plan(req))
+	}
+	if a.Warning != nil {
+		lines = append(lines, "This cannot be undone: "+a.Warning(req))
+	}
+	return lines
+}
+
+// findRequest reads the request an owner decision is about.
+func findRequest(ctx context.Context, client *cockpit.Client, id string) (*cockpitapi.RoomRequestSummary, error) {
+	reqs, err := client.ListRoomRequests(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	for i := range reqs {
+		if reqs[i].ID == id {
+			return &reqs[i], nil
+		}
+	}
+	return nil, fmt.Errorf("the Cockpit lists no request %s", id)
+}
+
 // Owner runs one owner action: it checks the request, refuses a Cockpit that
-// does not offer the owner actions, asks confirm with the action's Warning when
-// it has one (a nil confirm refuses such an action), and sends it with the
-// admin token. The error of a refusal carries the server's error and hint.
-func Owner(ctx context.Context, client *cockpit.Client, dataDir string, a OwnerAction, req cockpitapi.RoomOwnerRequest, confirm func(warning string) bool) (cockpitapi.RoomOwnerResponse, error) {
+// does not offer the owner actions (cockpit.Advertises), shows confirm the plan
+// (Plan) and sends the action with the admin token only when confirm says yes.
+// A nil confirm refuses every action. The error of a refusal carries the
+// server's error and hint.
+func Owner(ctx context.Context, client *cockpit.Client, dataDir string, a OwnerAction, req cockpitapi.RoomOwnerRequest, confirm func(plan []string) bool) (cockpitapi.RoomOwnerResponse, error) {
 	if err := a.Check(req); err != nil {
 		return cockpitapi.RoomOwnerResponse{}, err
 	}
-	if err := OwnerGate(ctx, client, dataDir); err != nil {
+	if err := cockpit.Advertises(ctx, client, dataDir, cockpitapi.CapabilityRoomsOwner); err != nil {
 		return cockpitapi.RoomOwnerResponse{}, err
 	}
-	if a.Warning != nil && (confirm == nil || !confirm(a.Warning(req))) {
+	var about *cockpitapi.RoomRequestSummary
+	var aboutErr error
+	if a.Action == cockpitapi.RoomOwnerConfirmRequest || a.Action == cockpitapi.RoomOwnerDenyRequest {
+		about, aboutErr = findRequest(ctx, client, req.Request)
+	}
+	if confirm == nil || !confirm(a.Plan(req, about, aboutErr)) {
 		return cockpitapi.RoomOwnerResponse{}, ErrNotConfirmed
 	}
 	return client.RoomOwner(ctx, a.Action, req)

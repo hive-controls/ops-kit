@@ -177,30 +177,21 @@ func formatHandshakeAge(d time.Duration) string {
 
 // Advertises is the strict reading of the handshake, for a feature that is used
 // only when the Cockpit has said it serves it (Offers is the lenient one, for a
-// route every older server served too): true only when the full-form meta lists
-// capability. It reads the cache under dataDir and, when the cache does not list
-// the capability and is missing or older than HandshakeRefreshInterval, fetches
-// the handshake once (under HandshakeProbeTimeout, writing the cache) and reads
-// that. The error is the failed fetch, when nothing could be learned.
-func Advertises(ctx context.Context, c *Client, dataDir, capability string) (bool, error) {
+// route every older server served too): nil only when the full-form meta lists
+// capability, otherwise a *NotServedError. It reads the cache under dataDir and
+// re-checks a refusal the way every gate does (decideWithRefresh): a cache that
+// is missing or older than HandshakeRefreshInterval is fetched once, under
+// HandshakeProbeTimeout and ctx, and a failed fetch refuses.
+func Advertises(ctx context.Context, c *Client, dataDir, capability string) error {
 	if c == nil || !c.Configured() {
-		return false, ErrUnconfigured
+		return ErrUnconfigured
 	}
-	hs := ReadMetaCache(dataDir, c.Config().APIURL)
-	if hs.Capable(capability) {
-		return true, nil
-	}
-	now := time.Now()
-	if hs.Status != HandshakeUnknown && now.Sub(hs.FetchedAt) < HandshakeRefreshInterval {
-		return false, nil
-	}
-	pctx, cancel := context.WithTimeout(ctx, HandshakeProbeTimeout)
-	defer cancel()
-	fresh, _, err := FetchHandshake(pctx, c, dataDir, now)
-	if err != nil {
-		return false, err
-	}
-	return fresh.Capable(capability), nil
+	return c.decideWithRefresh(ctx, dataDir, func(hs Handshake) error {
+		if hs.Capable(capability) {
+			return nil
+		}
+		return &NotServedError{Capability: capability, Reason: fmt.Sprintf("this Cockpit does not advertise capability %q", capability)}
+	})
 }
 
 // HandshakeProbeTimeout bounds the one live GET /v1/meta a probe makes. It is

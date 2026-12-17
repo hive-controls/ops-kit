@@ -216,9 +216,9 @@ is_error=true
 room_manage request: kind is required
 ==== room_manage {"action":"list_requests"}
 is_error=false
-- rq-1 [pending] Ops sync
-- rq-2 [approved] New room
-- rq-3 [denied] raw-id
+- rq-1 [pending] join Ops sync
+- rq-2 [approved] create New room
+- rq-3 [denied] join raw-id
   -> GET /v1/rooms/requests?status=all&seat=mac-claude body=-
 ==== room_manage {"action":"list_requests","seat":"empty"}
 is_error=false
@@ -464,9 +464,9 @@ is_error=true
 room_manage request: kind is required
 ==== room_manage {"action":"list_requests"}
 is_error=false
-- rq-1 [pending] Ops sync
-- rq-2 [approved] New room
-- rq-3 [denied] raw-id
+- rq-1 [pending] join Ops sync
+- rq-2 [approved] create New room
+- rq-3 [denied] join raw-id
   -> GET /v1/rooms/requests?status=all&seat=mac-claude body=-
 ==== room_manage {"action":"list_requests","seat":"empty"}
 is_error=false

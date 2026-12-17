@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"os"
 	"os/signal"
@@ -33,7 +32,7 @@ type waitOutcome struct {
 }
 
 func runWait(args []string, stdout, stderr io.Writer) (code int) {
-	env, stderr := beginEnvelope(args, kindWaitResult, stdout, stderr)
+	env, stderr := beginEnvelope(args, kindWaitResult, stdout, terminalSafe(stderr))
 	defer env.finish(&code)
 	fs := flag.NewFlagSet("wait", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -73,7 +72,7 @@ func runWait(args []string, stdout, stderr io.Writer) (code int) {
 
 	res, err := waitForSeat(ctx, dataDir, cpClient, seatTrimmed, *since, *timeoutSec, nil, stderr)
 	if err != nil {
-		fmt.Fprintf(stderr, "opskit wait: %v\n", err)
+		fmt.Fprintf(stderr, "opskit wait: %s\n", redact.OneLine(err.Error()))
 		return 1
 	}
 
@@ -84,21 +83,24 @@ func runWait(args []string, stdout, stderr io.Writer) (code int) {
 
 	if res.Woken {
 		if len(res.Waiting) > 0 {
-			fmt.Fprintf(stdout, "Woken (%s): seat=%s waiting=%s\n", res.Source, res.Seat, strings.Join(res.Waiting, ","))
+			fmt.Fprintln(stdout, redact.OneLine(fmt.Sprintf("Woken (%s): seat=%s waiting=%s", res.Source, res.Seat, strings.Join(res.Waiting, ","))))
 			return 0
 		}
-		fmt.Fprintf(stdout, "Woken (%s): seat=%s seq=%d room=%s reason=%s\n", res.Source, res.Seat, res.Seq, res.Room, res.Reason)
+		fmt.Fprintln(stdout, redact.OneLine(fmt.Sprintf("Woken (%s): seat=%s seq=%d room=%s reason=%s", res.Source, res.Seat, res.Seq, res.Room, res.Reason)))
 		return 0
 	}
-	fmt.Fprintf(stdout, "No wake (%s): seat=%s seq=%d timed_out=%t\n", res.Source, res.Seat, res.Seq, res.TimedOut)
+	fmt.Fprintln(stdout, redact.OneLine(fmt.Sprintf("No wake (%s): seat=%s seq=%d timed_out=%t", res.Source, res.Seat, res.Seq, res.TimedOut)))
 	return 0
 }
 
-// waitForSeat waits for a wake of the seat. A Cockpit that advertises rooms is
-// asked first: it knows every turn, the turns of poll seats included, which no
-// daemon is told about. The daemon is asked otherwise, and when that Cockpit
-// does not answer, for the time that is left (said on stderr). Without a
-// daemon, a Cockpit that has not said it serves rooms is asked once, as before.
+// waitForSeat waits for a wake of the seat, for at most timeoutSec from its
+// start. A Cockpit that advertises rooms is asked first: it knows every turn,
+// the turns of poll seats included, which no daemon is told about. The daemon is
+// asked otherwise, and for the time that is left when that Cockpit does not
+// answer, answers 5xx, 408 or 429, or does not serve the wait (404; the cached
+// handshake is then refreshed), said on stderr. Until the Cockpit has answered
+// once, part of the time is kept for the daemon (waitDaemonShare). Without a
+// daemon, a Cockpit that has not said it serves rooms is still asked.
 func waitForSeat(
 	ctx context.Context,
 	dataDir string,
@@ -110,22 +112,31 @@ func waitForSeat(
 	stderr io.Writer,
 ) (waitOutcome, error) {
 	timeout := time.Duration(timeoutSec) * time.Second
+	deadline := time.Now().Add(timeout)
+	share := waitDaemonShare(timeout)
+	configured := cpClient != nil && cpClient.Configured()
 	var cockpitErr error
-	if cpClient != nil && cpClient.Configured() {
-		if offered, _ := cockpit.Advertises(ctx, cpClient, dataDir, cockpitapi.CapabilityRooms); offered {
-			deadline := time.Now().Add(timeout)
-			res, err := waitOnCockpit(ctx, cpClient, seat, deadline)
+	if configured {
+		pctx, cancel := context.WithDeadline(ctx, deadline.Add(-share))
+		served := cockpit.Advertises(pctx, cpClient, dataDir, cockpitapi.CapabilityRooms) == nil
+		cancel()
+		if served {
+			res, err := waitOnCockpit(ctx, cpClient, seat, deadline, share)
 			if err == nil || !cockpitUnavailable(ctx, err) {
 				return res, err
 			}
 			cockpitErr = err
-			timeout = max(time.Until(deadline), 0)
+			if isNotFound(err) {
+				rctx, cancel := context.WithDeadline(ctx, earlier(deadline, time.Now().Add(cockpit.HandshakeProbeTimeout)))
+				_, _, _ = cockpit.FetchHandshake(rctx, cpClient, dataDir, time.Now())
+				cancel()
+			}
 			if stderr != nil {
-				fmt.Fprintf(stderr, "opskit wait: the Cockpit did not answer (%s); asking the local daemon\n", redact.Terminal(err.Error(), redact.TerminalOptions{MaxRunes: 200, Ellipsis: true}))
+				fmt.Fprintf(stderr, "opskit wait: the Cockpit did not answer the wait (%s); asking the local daemon\n", redact.Terminal(err.Error(), redact.TerminalOptions{MaxRunes: 200, Ellipsis: true}))
 			}
 		}
 	}
-	localRes, err := daemon.WaitForLocalSeat(ctx, dataDir, seat, since, timeout, rt)
+	localRes, err := daemon.WaitForLocalSeat(ctx, dataDir, seat, since, max(time.Until(deadline), 0), rt)
 	if err == nil {
 		return waitOutcome{
 			Source:   "daemon",
@@ -141,25 +152,22 @@ func waitForSeat(
 		return waitOutcome{}, err
 	}
 	if cockpitErr != nil {
-		return waitOutcome{}, fmt.Errorf("the Cockpit did not answer (%v) and %w", cockpitErr, daemon.ErrDaemonNotRunning)
+		return waitOutcome{}, fmt.Errorf("the Cockpit did not answer the wait (%v) and %w", cockpitErr, daemon.ErrDaemonNotRunning)
 	}
-
-	if cpClient != nil && cpClient.Configured() {
-		info, cerr := cpClient.WaitRoom(ctx, seat, timeoutSec)
-		if cerr != nil {
-			return waitOutcome{}, cerr
-		}
-		woken := len(info.Waiting) > 0 || info.PollState == "woken"
-		return waitOutcome{
-			Source:   "cockpit",
-			Woken:    woken,
-			Seat:     seat,
-			Waiting:  info.Waiting,
-			TimedOut: !woken,
-		}, nil
+	if configured {
+		return waitOnCockpit(ctx, cpClient, seat, deadline, 0)
 	}
-
 	return waitOutcome{}, fmt.Errorf("%w and Cockpit is not configured (run `opskit daemon run`)", daemon.ErrDaemonNotRunning)
+}
+
+// waitDaemonShare is the part of a wait kept for the daemon until the Cockpit
+// has answered once: a Cockpit that takes the connection and never answers then
+// still leaves the daemon time to be asked. A wait under two seconds keeps none.
+func waitDaemonShare(timeout time.Duration) time.Duration {
+	if timeout < 2*time.Second {
+		return 0
+	}
+	return min(timeout/4, 2*time.Second)
 }
 
 // waitMinRound is the shortest a round of the Cockpit wait loop may take: a
@@ -167,24 +175,46 @@ func waitForSeat(
 // loop never spins.
 var waitMinRound = time.Second
 
+// waitCallGrace is how long after the hold it asked for a wait call may take to
+// be answered before it is given up.
+const waitCallGrace = 500 * time.Millisecond
+
 // waitOnCockpit asks POST /v1/rooms/wait until the seat has a turn waiting or the
 // deadline passes. The server holds one call for at most RoomWaitMaxSeconds, so
-// a longer wait is several calls, each asking for what is left (at least one
-// second, the least the request can say).
-func waitOnCockpit(ctx context.Context, c *cockpit.Client, seat string, deadline time.Time) (waitOutcome, error) {
-	for {
-		secs := int(math.Ceil(time.Until(deadline).Seconds()))
-		secs = min(max(secs, 1), cockpitapi.RoomWaitMaxSeconds)
-		start := time.Now()
-		info, err := c.WaitRoom(ctx, seat, secs)
+// a longer wait is several calls. Each asks for a hold that ends, with
+// waitCallGrace, before the deadline, less share until the Cockpit has answered
+// once, and is given up at that point: a call cut there is an error (the
+// Cockpit did not answer), one cut at the deadline itself is a timeout. A wait
+// with no time left still asks once, for the shortest hold a request can name
+// (one second).
+func waitOnCockpit(ctx context.Context, c *cockpit.Client, seat string, deadline time.Time, share time.Duration) (waitOutcome, error) {
+	answered := false
+	for first := true; ; first = false {
+		now := time.Now()
+		end := deadline
+		if !answered {
+			end = deadline.Add(-share)
+		}
+		secs := min(max(int(end.Sub(now.Add(waitCallGrace)).Seconds()), 1), cockpitapi.RoomWaitMaxSeconds)
+		cut := earlier(now.Add(time.Duration(secs)*time.Second+waitCallGrace), end)
+		if first && !cut.After(now) {
+			cut = now.Add(time.Second + waitCallGrace)
+		}
+		cctx, cancel := context.WithDeadline(ctx, cut)
+		info, err := c.WaitRoom(cctx, seat, secs)
+		cancel()
 		if err != nil {
+			if ctx.Err() == nil && !time.Now().Before(deadline) {
+				return waitOutcome{Source: "cockpit", Seat: seat, TimedOut: true}, nil
+			}
 			return waitOutcome{}, err
 		}
+		answered = true
 		if len(info.Waiting) > 0 || info.PollState == "woken" {
 			return waitOutcome{Source: "cockpit", Woken: true, Seat: seat, Waiting: info.Waiting}, nil
 		}
 		left := time.Until(deadline)
-		if spent := time.Since(start); left > 0 && spent < waitMinRound {
+		if spent := time.Since(now); left > 0 && spent < waitMinRound {
 			select {
 			case <-ctx.Done():
 				return waitOutcome{}, ctx.Err()
@@ -198,10 +228,22 @@ func waitOnCockpit(ctx context.Context, c *cockpit.Client, seat string, deadline
 	}
 }
 
+func earlier(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
+
+func isNotFound(err error) bool {
+	var apiErr *cockpit.APIError
+	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound
+}
+
 // cockpitUnavailable reports whether a failed Cockpit wait means the Cockpit is
-// not there to ask (no answer, a broken answer, 5xx, 408, 429, or a route it
-// turned out not to serve), so the daemon is asked instead. A refusal (403, an
-// unknown seat) and the caller's own cancellation are not: they are reported.
+// not there to ask (no answer in time, a broken answer, 5xx, 408, 429, or a
+// route it does not serve: 404), so the daemon is asked instead. A refusal (401,
+// 403) and the caller's own cancellation are not: they are reported.
 func cockpitUnavailable(ctx context.Context, err error) bool {
 	if ctx.Err() != nil {
 		return false
@@ -209,7 +251,7 @@ func cockpitUnavailable(ctx context.Context, err error) bool {
 	var apiErr *cockpit.APIError
 	if errors.As(err, &apiErr) {
 		s := apiErr.StatusCode
-		return s >= 500 || s == http.StatusRequestTimeout || s == http.StatusTooManyRequests
+		return s >= 500 || s == http.StatusRequestTimeout || s == http.StatusTooManyRequests || s == http.StatusNotFound
 	}
 	if errors.Is(err, cockpit.ErrNotServed) {
 		return true

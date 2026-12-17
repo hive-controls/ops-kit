@@ -11,6 +11,7 @@ import (
 
 	"github.com/hive-controls/ops-kit/cockpitapi"
 	"github.com/hive-controls/ops-kit/internal/cockpit"
+	"github.com/hive-controls/ops-kit/internal/redact"
 	"github.com/hive-controls/ops-kit/internal/store"
 )
 
@@ -234,11 +235,33 @@ func FormatList(rooms []cockpitapi.RoomSummary, listed bool) string {
 	return sb.String()
 }
 
-// FormatRequests is one line per request, with no trailing newline.
+// FormatRequests is each request with what it asks for, with no trailing
+// newline: a line with its id, status, kind, the room it names and the seat that
+// asked, then, indented, what a create proposes (purpose, members), the note,
+// and the reason it was decided with. Every value is kept to one line
+// (redact.OneLine), so none can start a line of its own.
 func FormatRequests(reqs []cockpitapi.RoomRequestSummary) string {
 	var sb strings.Builder
 	for _, r := range reqs {
-		fmt.Fprintf(&sb, "- %s [%s] %s\n", r.ID, r.Status, nonEmptyOr(r.RoomName, nonEmptyOr(r.Name, r.Room)))
+		one := redact.OneLine
+		room := nonEmptyOr(r.RoomName, nonEmptyOr(r.Name, r.Room))
+		fmt.Fprintf(&sb, "- %s [%s] %s %s", one(r.ID), one(r.Status), one(nonEmptyOr(r.Kind, "request")), one(room))
+		if r.Seat != "" {
+			fmt.Fprintf(&sb, ", asked by @%s", one(r.Seat))
+		}
+		sb.WriteByte('\n')
+		if r.Purpose != "" {
+			fmt.Fprintf(&sb, "    purpose: %s\n", one(r.Purpose))
+		}
+		if len(r.Members) > 0 {
+			fmt.Fprintf(&sb, "    members: %s\n", one(strings.Join(r.Members, ", ")))
+		}
+		if r.Note != "" {
+			fmt.Fprintf(&sb, "    note: %s\n", one(r.Note))
+		}
+		if r.Reason != "" {
+			fmt.Fprintf(&sb, "    reason: %s\n", one(r.Reason))
+		}
 	}
 	return strings.TrimRight(sb.String(), "\n")
 }

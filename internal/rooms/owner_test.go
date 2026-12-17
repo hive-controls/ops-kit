@@ -111,6 +111,7 @@ type ownerServer struct {
 	bodies []string
 	status int
 	answer string
+	reqs   []cockpitapi.RoomRequestSummary
 }
 
 func newOwnerServer(t *testing.T, caps ...string) *ownerServer {
@@ -121,6 +122,8 @@ func newOwnerServer(t *testing.T, caps ...string) *ownerServer {
 		switch {
 		case r.URL.Path == cockpitapi.RouteMeta:
 			_ = json.NewEncoder(w).Encode(cockpitapi.Meta{ContractVersion: cockpitapi.ContractVersion, ServerVersion: "2.0.0", Mode: cockpitapi.MetaModeFleet, Capabilities: s.caps})
+		case r.URL.Path == cockpitapi.RouteRoomsRequests:
+			_ = json.NewEncoder(w).Encode(cockpitapi.RoomRequestListResponse{Requests: s.reqs})
 		case strings.HasPrefix(r.URL.Path, cockpitapi.RouteRoomsOwner+"/"):
 			body, _ := io.ReadAll(r.Body)
 			s.calls = append(s.calls, r.Method+" "+r.URL.Path)
@@ -142,14 +145,16 @@ func (s *ownerServer) client(dataDir string) *cockpit.Client {
 		EnvLookup: func(k string) (string, bool) { v, ok := env[k]; return v, ok }})
 }
 
+func yes([]string) bool { return true }
+
 func TestOwnerIsSentOnlyToACockpitThatAdvertisesIt(t *testing.T) {
 	closeRow, _ := FindOwnerAction("close")
 	req := cockpitapi.RoomOwnerRequest{Room: "r1"}
 
 	rooms := newOwnerServer(t, cockpitapi.CapabilityRooms)
-	_, err := Owner(context.Background(), rooms.client(t.TempDir()), t.TempDir(), closeRow, req, func(string) bool { return true })
+	_, err := Owner(context.Background(), rooms.client(t.TempDir()), t.TempDir(), closeRow, req, yes)
 	var ns *cockpit.NotServedError
-	if !errors.As(err, &ns) || ns.Capability != cockpitapi.CapabilityRoomsOwner || !strings.Contains(err.Error(), "does not offer the room owner actions") {
+	if !errors.As(err, &ns) || ns.Capability != cockpitapi.CapabilityRoomsOwner || !strings.Contains(err.Error(), `does not advertise capability "rooms.owner"`) {
 		t.Fatalf("a rooms-only Cockpit: %v, want a plain *NotServedError for rooms.owner", err)
 	}
 	if len(rooms.calls) != 0 {
@@ -158,7 +163,7 @@ func TestOwnerIsSentOnlyToACockpitThatAdvertisesIt(t *testing.T) {
 
 	full := newOwnerServer(t, cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner)
 	dir := t.TempDir()
-	out, err := Owner(context.Background(), full.client(dir), dir, closeRow, req, func(string) bool { return true })
+	out, err := Owner(context.Background(), full.client(dir), dir, closeRow, req, yes)
 	if err != nil || out.Room != "r1" {
 		t.Fatalf("Owner = %+v, %v", out, err)
 	}
@@ -166,19 +171,8 @@ func TestOwnerIsSentOnlyToACockpitThatAdvertisesIt(t *testing.T) {
 		t.Fatalf("sent %v %v %v, want one POST to /v1/rooms/owner/close with the admin token", full.calls, full.auth, full.bodies)
 	}
 
-	// close cannot be undone: unconfirmed, or with no way to confirm, nothing is sent.
-	before := len(full.calls)
-	var shown string
-	for _, confirm := range []func(string) bool{nil, func(w string) bool { shown = w; return false }} {
-		if _, err := Owner(context.Background(), full.client(dir), dir, closeRow, req, confirm); !errors.Is(err, ErrNotConfirmed) {
-			t.Fatalf("an unconfirmed close: %v, want ErrNotConfirmed", err)
-		}
-	}
-	if len(full.calls) != before || !strings.Contains(shown, "r1") || !strings.Contains(shown, "closed for good") {
-		t.Fatalf("an unconfirmed close was sent (%v) or its warning %q does not say what happens", full.calls, shown)
-	}
-
 	// A request that cannot be sent reaches nothing, not even the handshake.
+	before := len(full.calls)
 	if _, err := Owner(context.Background(), full.client(dir), dir, closeRow, cockpitapi.RoomOwnerRequest{}, nil); !errors.Is(err, ErrOwnerInput) {
 		t.Fatalf("close with no room: %v", err)
 	}
@@ -187,23 +181,98 @@ func TestOwnerIsSentOnlyToACockpitThatAdvertisesIt(t *testing.T) {
 	}
 }
 
+// Every owner action, not only the ones that cannot be undone, is sent only
+// after confirm said yes to its plan; a nil confirm refuses them all.
+func TestEveryOwnerActionNeedsConfirmation(t *testing.T) {
+	full := newOwnerServer(t, cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner)
+	dir := t.TempDir()
+	for _, a := range OwnerActions {
+		req := sampleOwnerRequest(a)
+		var shown []string
+		for _, confirm := range []func([]string) bool{nil, func(p []string) bool { shown = p; return false }} {
+			if _, err := Owner(context.Background(), full.client(dir), dir, a, req, confirm); !errors.Is(err, ErrNotConfirmed) {
+				t.Fatalf("%s unconfirmed: %v, want ErrNotConfirmed", a.Verb, err)
+			}
+		}
+		if len(shown) == 0 || strings.TrimSpace(shown[0]) == "" {
+			t.Errorf("%s: confirm was shown no plan", a.Verb)
+		}
+		if (a.Warning != nil) != strings.Contains(strings.Join(shown, "\n"), "cannot be undone") {
+			t.Errorf("%s: plan %q; the cannot-be-undone line belongs to close and delete-seat only", a.Verb, shown)
+		}
+	}
+	if len(full.calls) != 0 {
+		t.Fatalf("unconfirmed actions were sent: %v", full.calls)
+	}
+}
+
+// sampleOwnerRequest is a request each action accepts.
+func sampleOwnerRequest(a OwnerAction) cockpitapi.RoomOwnerRequest {
+	b := 3
+	on := true
+	req := cockpitapi.RoomOwnerRequest{Room: "r1", Seat: "alpha", Name: "n", Text: "hi", ID: "own-1", Request: "q1", Budget: &b, On: &on}
+	if a.Action == cockpitapi.RoomOwnerDismiss {
+		req.Seq = 4
+	}
+	return req
+}
+
+// The plan of a send shows the room, the text and who it mentions; the plan of
+// a request decision shows the request as the Cockpit lists it.
+func TestOwnerPlanShowsWhatHappens(t *testing.T) {
+	srv := newOwnerServer(t, cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner)
+	srv.reqs = []cockpitapi.RoomRequestSummary{{ID: "q1", Status: "pending", Kind: "create", Name: "Release", Seat: "alpha", Note: "for the release",
+		Purpose: "ship it", Members: []string{"beta", "gamma"}}}
+	dir := t.TempDir()
+	plan := func(verb string, req cockpitapi.RoomOwnerRequest) string {
+		t.Helper()
+		a, _ := FindOwnerAction(verb)
+		var shown []string
+		_, _ = Owner(context.Background(), srv.client(dir), dir, a, req, func(p []string) bool { shown = p; return false })
+		return strings.Join(shown, "\n")
+	}
+	got := plan("send", cockpitapi.RoomOwnerRequest{Room: "r1", ID: "own-7", Text: "@beta and @Gamma, look\nsecond line @beta"})
+	for _, want := range []string{"Post to room r1 as the owner (id own-7):", "  | @beta and @Gamma, look", "  | second line @beta", "It mentions @beta, @gamma: each one that is a member"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("send plan %q lacks %q", got, want)
+		}
+	}
+	if got := plan("send", cockpitapi.RoomOwnerRequest{Room: "r1", ID: "own-8", Text: "no one"}); !strings.Contains(got, "It mentions no seat: no turn starts.") {
+		t.Errorf("send plan without mentions: %q", got)
+	}
+	got = plan("confirm-request", cockpitapi.RoomOwnerRequest{Request: "q1"})
+	for _, want := range []string{"Approve this request:", "q1 [pending] create", "Release", "@alpha", "purpose: ship it", "members: beta, gamma", "note: for the release"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("confirm-request plan %q lacks %q", got, want)
+		}
+	}
+	if got := plan("deny-request", cockpitapi.RoomOwnerRequest{Request: "q9", Reason: "not now"}); !strings.Contains(got, "Deny request q9. Its details could not be read") || !strings.Contains(got, "not now") {
+		t.Errorf("deny-request plan for an unknown request: %q", got)
+	}
+	if len(srv.calls) != 0 {
+		t.Fatalf("unconfirmed actions were sent: %v", srv.calls)
+	}
+}
+
 func TestOwnerRefusalCarriesTheServersErrorAndHint(t *testing.T) {
 	srv := newOwnerServer(t, cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner)
 	srv.status, srv.answer = http.StatusConflict, `{"error":"the room is closed","hint":"make another room"}`
 	row, _ := FindOwnerAction("add-member")
 	dir := t.TempDir()
-	_, err := Owner(context.Background(), srv.client(dir), dir, row, cockpitapi.RoomOwnerRequest{Room: "r1", Seat: "alpha"}, nil)
+	_, err := Owner(context.Background(), srv.client(dir), dir, row, cockpitapi.RoomOwnerRequest{Room: "r1", Seat: "alpha"}, yes)
 	if err == nil || !strings.Contains(err.Error(), "the room is closed") || !strings.Contains(err.Error(), "make another room") {
 		t.Fatalf("err = %v, want the server's error and hint", err)
 	}
 }
 
-func TestOwnerGateSaysWhenTheCockpitCannotBeAsked(t *testing.T) {
+func TestOwnerSaysWhenTheCockpitCannotBeAsked(t *testing.T) {
 	srv := newOwnerServer(t, cockpitapi.CapabilityRoomsOwner)
-	c := srv.client("")
+	dir := t.TempDir()
+	c := srv.client(dir)
 	srv.Close()
-	err := OwnerGate(context.Background(), c, t.TempDir())
-	if err == nil || errors.Is(err, cockpit.ErrNotServed) || !strings.Contains(err.Error(), "cannot tell whether") {
-		t.Fatalf("an unreachable Cockpit with no cached handshake: %v, want \"cannot tell\", not \"not served\"", err)
+	row, _ := FindOwnerAction("pause")
+	_, err := Owner(context.Background(), c, dir, row, cockpitapi.RoomOwnerRequest{Room: "r1"}, yes)
+	if err == nil || !strings.Contains(err.Error(), "did not answer") {
+		t.Fatalf("an unreachable Cockpit with no cached handshake: %v, want it to say the Cockpit did not answer", err)
 	}
 }

@@ -10,10 +10,11 @@ import (
 )
 
 // humanGate is how a command that grants what the policy floor withholds (override, hook trust, git-gate trust,
-// fleet trust), or acts as the owner of a Cockpit's rooms (room owner), makes sure a person runs it: standard input is a terminal, no known agent program is among its
-// parent processes, and the person types "yes" on that terminal after reading what is granted. The typed answer
-// is what a program that merely opens a console of its own (a hidden window, a detached process) cannot give.
-// No flag or environment variable skips any of the three.
+// fleet trust) or acts as the owner of a Cockpit's rooms (room owner, every action) makes sure a person runs it:
+// standard input is a terminal, no known agent program is among its parent processes, and the person types "yes"
+// on that terminal after reading what will happen. The first two can pass for a program that opens a console of
+// its own and whose parent has exited (the parent chain then ends early); the typed answer is what such a program
+// cannot give. No flag or environment variable skips any of the three.
 type humanGate struct {
 	isTTY    func() bool
 	ancestry func() ([]proctree.Ancestor, error)
@@ -50,12 +51,20 @@ func (g humanGate) admit(cmdName string, stderr io.Writer) bool {
 // confirm shows what the command grants and grants it only when the person then types "yes". Anything else, an
 // empty line or the end of input grants nothing.
 func (g humanGate) confirm(cmdName string, grant []string, stderr io.Writer) bool {
-	fmt.Fprintf(stderr, "opskit %s will grant:\n", cmdName)
-	for _, line := range grant {
-		fmt.Fprintf(stderr, "  %s\n", line)
+	return g.ask(cmdName, "will grant", grant, "grant it", "nothing was granted", stderr)
+}
+
+// ask shows what the command will do (heading, then one indented line each) and is true only when the person
+// then types "yes"; otherwise it says that refused happened (nothing was granted, nothing was sent).
+func (g humanGate) ask(cmdName, heading string, lines []string, doIt, refused string, stderr io.Writer) bool {
+	var sb strings.Builder // one write: a terminal-safe stream trims each write, which would drop the indents
+	fmt.Fprintf(&sb, "opskit %s %s:\n", cmdName, heading)
+	for _, line := range lines {
+		fmt.Fprintf(&sb, "  %s\n", line)
 	}
-	if !g.typedYes("Type yes to grant it: ", stderr) {
-		fmt.Fprintf(stderr, "\nopskit %s: not confirmed; nothing was granted\n", cmdName)
+	fmt.Fprint(stderr, sb.String())
+	if !g.typedYes("Type yes to "+doIt+": ", stderr) {
+		fmt.Fprintf(stderr, "\nopskit %s: not confirmed; %s\n", cmdName, refused)
 		return false
 	}
 	return true

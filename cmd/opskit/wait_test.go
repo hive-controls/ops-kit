@@ -204,3 +204,105 @@ func TestWaitReportsACockpitRefusal(t *testing.T) {
 		t.Fatalf("wait = %v, daemon asked %d time(s); want the 403 reported", err, daemonCalls.Load())
 	}
 }
+
+// A Cockpit that takes the connection and never answers: a 2 s wait still
+// reaches the daemon within the 2 s, because each call is cut before the time
+// kept for the daemon.
+func TestWaitReachesTheDaemonWithinTheTimeoutWhenTheCockpitHangs(t *testing.T) {
+	dir := t.TempDir()
+	rt, daemonCalls := runningDaemon(t, dir, "poll-seat")
+	release := make(chan struct{})
+	wc := newWaitCockpit(t, func(int, http.ResponseWriter) { <-release })
+	t.Cleanup(func() { close(release) })
+	var note bytes.Buffer
+	start := time.Now()
+	res, err := waitForSeat(context.Background(), dir, wc.client(t, dir, cockpitapi.CapabilityRooms), "poll-seat", 0, 2, rt, &note)
+	took := time.Since(start)
+	if err != nil || res.Source != "daemon" || res.Room != "daemon-room" || daemonCalls.Load() == 0 {
+		t.Fatalf("wait = %+v, %v after %s; want the daemon's wake", res, err, took)
+	}
+	if took >= 2*time.Second {
+		t.Errorf("a 2 s wait reached the daemon after %s", took)
+	}
+	if !strings.Contains(note.String(), "asking the local daemon") {
+		t.Errorf("stderr %q does not say the daemon was asked", note.String())
+	}
+}
+
+// A 404 from the wait route means it is not served: the cached handshake is
+// fetched again and the daemon is asked.
+func TestWaitRefreshesTheHandshakeAndAsksTheDaemonOnNotFound(t *testing.T) {
+	dir := t.TempDir()
+	rt, daemonCalls := runningDaemon(t, dir, "poll-seat")
+	var metaCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == cockpitapi.RouteMeta {
+			metaCalls.Add(1)
+			_ = json.NewEncoder(w).Encode(fullMetaWith(cockpitapi.CapabilityBus))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	wc := &waitCockpit{srv: srv}
+	c := wc.client(t, dir, cockpitapi.CapabilityRooms)
+	res, err := waitForSeat(context.Background(), dir, c, "poll-seat", 0, 3, rt, &bytes.Buffer{})
+	if err != nil || res.Source != "daemon" || daemonCalls.Load() == 0 {
+		t.Fatalf("wait = %+v, %v; want the daemon's wake", res, err)
+	}
+	if metaCalls.Load() != 1 {
+		t.Fatalf("the handshake was fetched %d time(s); want once after the 404", metaCalls.Load())
+	}
+	hs := cockpit.ReadMetaCache(dir, srv.URL)
+	if !hs.Capable(cockpitapi.CapabilityBus) || hs.Capable(cockpitapi.CapabilityRooms) {
+		t.Errorf("the cached handshake was not refreshed: %+v", hs)
+	}
+}
+
+// Server text reaches the terminal only through redact: escape sequences, bidi
+// controls and newlines in ids and in error texts are not printed raw.
+func TestWaitFiltersServerTextOnTheTerminal(t *testing.T) {
+	base := t.TempDir()
+	cfg, data := base+"/cfg", base+"/data"
+	for _, d := range []string{cfg, data} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	body := `{"waiting":["r1\u001b[2J","\u202eevil\nline"]}`
+	status := http.StatusOK
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("OPSKIT_CONFIG_DIR", cfg)
+	t.Setenv("OPSKIT_DATA_DIR", data)
+	t.Setenv("OPSKIT_COCKPIT_API_URL", srv.URL)
+	t.Setenv("OPSKIT_COCKPIT_INGEST_URL", srv.URL)
+	t.Setenv("OPSKIT_COCKPIT_READ_TOKEN", "read-tok")
+	t.Setenv("OPSKIT_COCKPIT_INGEST_TOKEN", "machine-tok")
+	t.Setenv("OPSKIT_TEST_MODE", "1")
+	if err := cockpit.WriteMetaCache(data, srv.URL, fullMetaWith(cockpitapi.CapabilityRooms), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	raw := func(s string) bool { return strings.ContainsAny(s, "\x1b\u202e") }
+
+	var out, errw bytes.Buffer
+	if code := runWait([]string{"--seat", "poll-seat", "--timeout", "1"}, &out, &errw); code != 0 {
+		t.Fatalf("wait: exit %d\n%s", code, errw.String())
+	}
+	if raw(out.String()) || strings.Count(out.String(), "\n") != 1 || !strings.Contains(out.String(), "r1") {
+		t.Errorf("stdout is not one filtered line: %q", out.String())
+	}
+
+	status, body = http.StatusForbidden, `{"error":"no\u001b[31m seat\n\u202ehere"}`
+	out.Reset()
+	errw.Reset()
+	if code := runWait([]string{"--seat", "poll-seat", "--timeout", "1"}, &out, &errw); code != 1 {
+		t.Fatalf("refused wait: exit %d", code)
+	}
+	if raw(errw.String()) || strings.Count(errw.String(), "\n") != 1 || !strings.Contains(errw.String(), "seat") {
+		t.Errorf("stderr carries the server's text raw: %q", errw.String())
+	}
+}

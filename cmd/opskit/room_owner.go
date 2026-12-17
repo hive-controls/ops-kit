@@ -6,8 +6,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,23 +20,37 @@ import (
 	"github.com/hive-controls/ops-kit/internal/rooms"
 )
 
-// ownerFlagHelp is the help of each input of an owner action (rooms.In*), with
-// the value it takes ("" for a switch).
-var ownerFlagHelp = map[string][2]string{
-	rooms.InRoom:    {"<room>", "the room id"},
-	rooms.InSeat:    {"<handle>", "the seat handle"},
-	rooms.InName:    {"<name>", "the room's name (its id is made from it)"},
-	rooms.InPurpose: {"<text>", "what the room is for"},
-	rooms.InMember:  {"<handle>", "a seat to put in the room (repeat it)"},
-	rooms.InBudget:  {"<n>", fmt.Sprintf("seat-started turns allowed since you last spoke, 0-%d", cockpitapi.RoomMaxTurnBudget)},
-	rooms.InListed:  {"", "offer the room to join requests"},
-	rooms.InText:    {"<text>", "the message (or --text-file <path>)"},
-	rooms.InID:      {"<id>", "the id of the message: repeat a send whose answer was lost with the id it printed"},
-	rooms.InOff:     {"", "undo it (resume, unmute)"},
-	rooms.InSeq:     {"<n>", "the seq of the ask"},
-	rooms.InTurn:    {"<n>", "the id of the failed turn"},
-	rooms.InRequest: {"<id>", "the request id (opskit room requests)"},
-	rooms.InReason:  {"<text>", "why, shown to the seat"},
+// ownerFlag is one input flag of the owner actions: its name (a rooms.In*
+// input, or text-file), the value it takes ("" for a switch) and its help.
+type ownerFlag struct{ name, value, help string }
+
+// ownerFlags is every input flag, in help order: the one list the flag set, the
+// synopses and the help are made from.
+var ownerFlags = []ownerFlag{
+	{rooms.InRoom, "<room>", "the room id"},
+	{rooms.InSeat, "<handle>", "the seat handle"},
+	{rooms.InName, "<name>", "the room's name (its id is made from it)"},
+	{rooms.InPurpose, "<text>", "what the room is for"},
+	{rooms.InMember, "<handle>", "a seat to put in the room (repeat it)"},
+	{rooms.InBudget, "<n>", fmt.Sprintf("seat-started turns allowed since you last spoke, 0-%d", cockpitapi.RoomMaxTurnBudget)},
+	{rooms.InListed, "", "offer the room to join requests"},
+	{rooms.InText, "<text>", "the message (or --text-file <path>)"},
+	{"text-file", "<path>", "read the message from this file"},
+	{rooms.InID, "<id>", "the id of the message: repeat a send whose answer was lost with the id it printed"},
+	{rooms.InOff, "", "undo it (resume, unmute)"},
+	{rooms.InSeq, "<n>", "the seq of the ask"},
+	{rooms.InTurn, "<n>", "the id of the failed turn"},
+	{rooms.InRequest, "<id>", "the request id (opskit room requests)"},
+	{rooms.InReason, "<text>", "why, shown to the seat"},
+}
+
+func ownerFlagOf(name string) ownerFlag {
+	for _, f := range ownerFlags {
+		if f.name == name {
+			return f
+		}
+	}
+	return ownerFlag{name: name}
 }
 
 // ownerSynopsis is one action's inputs as a usage line: required ones bare,
@@ -42,7 +58,7 @@ var ownerFlagHelp = map[string][2]string{
 func ownerSynopsis(a rooms.OwnerAction) string {
 	part := func(in string) string {
 		s := "--" + in
-		if v := ownerFlagHelp[in][0]; v != "" {
+		if v := ownerFlagOf(in).value; v != "" {
 			s += " " + v
 		}
 		if in == rooms.InText {
@@ -71,15 +87,14 @@ func roomOwnerUsage() string {
 	sb.WriteString("Acts as the owner of the Cockpit's rooms, with the admin token\n")
 	sb.WriteString("(cockpit.admin_token_ref in profile.yaml). Only a person may run it, at\n")
 	sb.WriteString("their own terminal: agent tool calls are refused. The Cockpit must offer\n")
-	sb.WriteString("the owner actions (capability rooms.owner). close and delete-seat cannot\n")
-	sb.WriteString("be undone and ask you to type yes.\n\nActions:\n")
+	sb.WriteString("the owner actions (capability rooms.owner). Every action shows what it\n")
+	sb.WriteString("will do and asks you to type yes; close and delete-seat cannot be undone.\n\nActions:\n")
 	for _, a := range rooms.OwnerActions {
 		fmt.Fprintf(&sb, "  %-16s %s\n  %-16s   %s\n", a.Verb, a.Summary, "", ownerSynopsis(a))
 	}
 	sb.WriteString("\nFlags:\n")
-	for _, in := range []string{rooms.InRoom, rooms.InSeat, rooms.InName, rooms.InPurpose, rooms.InMember, rooms.InBudget, rooms.InListed,
-		rooms.InText, rooms.InID, rooms.InOff, rooms.InSeq, rooms.InTurn, rooms.InRequest, rooms.InReason} {
-		fmt.Fprintf(&sb, "  --%-10s %s\n", in, ownerFlagHelp[in][1])
+	for _, f := range ownerFlags {
+		fmt.Fprintf(&sb, "  --%-10s %s\n", f.name, f.help)
 	}
 	return strings.TrimRight(sb.String(), "\n")
 }
@@ -99,8 +114,8 @@ func runRoomOwner(res paths.Resolver, args []string, stdout, stderr io.Writer, e
 // runRoomOwnerWithDeps is `opskit room owner <action>`. The order is fixed: the
 // arguments are read (a usage error needs no terminal), the person is checked
 // (a terminal, no agent among the parent processes), the Cockpit must offer the
-// owner actions, an action that cannot be undone needs a typed yes, and only
-// then is it sent.
+// owner actions, the person reads what the action will do and types yes, and
+// only then is it sent. No action skips the typed yes.
 func runRoomOwnerWithDeps(
 	res paths.Resolver,
 	args []string,
@@ -137,21 +152,20 @@ func runRoomOwnerWithDeps(
 	fs := flag.NewFlagSet(verb, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var members stringSliceFlag
-	room := fs.String("room", "", ownerFlagHelp[rooms.InRoom][1])
-	seat := fs.String("seat", "", ownerFlagHelp[rooms.InSeat][1])
-	name := fs.String("name", "", ownerFlagHelp[rooms.InName][1])
-	purpose := fs.String("purpose", "", ownerFlagHelp[rooms.InPurpose][1])
-	fs.Var(&members, "member", ownerFlagHelp[rooms.InMember][1])
-	budget := fs.Int("budget", 0, ownerFlagHelp[rooms.InBudget][1])
-	listed := fs.Bool("listed", false, ownerFlagHelp[rooms.InListed][1])
-	text := fs.String("text", "", ownerFlagHelp[rooms.InText][1])
-	textFile := fs.String("text-file", "", "read the message from this file")
-	id := fs.String("id", "", ownerFlagHelp[rooms.InID][1])
-	off := fs.Bool("off", false, ownerFlagHelp[rooms.InOff][1])
-	seq := fs.Int("seq", 0, ownerFlagHelp[rooms.InSeq][1])
-	turn := fs.Int64("turn", 0, ownerFlagHelp[rooms.InTurn][1])
-	request := fs.String("request", "", ownerFlagHelp[rooms.InRequest][1])
-	reason := fs.String("reason", "", ownerFlagHelp[rooms.InReason][1])
+	var listed, off *bool
+	val := map[string]*string{}
+	for _, f := range ownerFlags {
+		switch f.name {
+		case rooms.InMember:
+			fs.Var(&members, f.name, f.help)
+		case rooms.InListed:
+			listed = fs.Bool("listed", false, f.help)
+		case rooms.InOff:
+			off = fs.Bool("off", false, f.help)
+		default:
+			val[f.name] = fs.String(f.name, "", f.help)
+		}
+	}
 	jsonFlag := fs.Bool("json", false, "output JSON: {action, id, response} (response is the Cockpit's own answer)")
 	positional, parseExit := parseInterleavedFlags(fs, args)
 	if parseExit != 0 {
@@ -181,17 +195,29 @@ func runRoomOwnerWithDeps(
 	if misplaced != "" {
 		return usage(fmt.Sprintf("--%s is not an input of %s", misplaced, action.Verb))
 	}
-	if name, val, bad := flagLikeValue(fs, "room", "seat", "name", "purpose", "text", "text-file", "id", "request", "reason"); bad {
-		return usage(fmt.Sprintf("--%s needs a value, got %q (another flag?)", name, val))
+	if name, v, bad := flagLikeValue(fs, "room", "seat", "name", "purpose", "text", "text-file", "id", "request", "reason"); bad {
+		return usage(fmt.Sprintf("--%s needs a value, got %q (another flag?)", name, v))
 	}
-
+	nums := map[string]int64{}
+	for _, in := range []string{rooms.InBudget, rooms.InSeq, rooms.InTurn} {
+		if !flagGiven(fs, in) {
+			continue
+		}
+		n, err := strconv.ParseInt(strings.TrimSpace(*val[in]), 10, 64)
+		if err != nil || n < 0 || n > math.MaxInt32 && in != rooms.InTurn {
+			return usage(fmt.Sprintf("--%s needs a whole number, got %q", in, *val[in]))
+		}
+		nums[in] = n
+	}
+	str := func(in string) string { return strings.TrimSpace(*val[in]) }
 	req := cockpitapi.RoomOwnerRequest{
-		Room: strings.TrimSpace(*room), Seat: strings.TrimSpace(*seat), Name: strings.TrimSpace(*name), Purpose: *purpose,
-		Members: members, Listed: *listed, ID: strings.TrimSpace(*id), Seq: *seq, TurnID: *turn,
-		Request: strings.TrimSpace(*request), Reason: *reason, Text: *text,
+		Room: str(rooms.InRoom), Seat: str(rooms.InSeat), Name: str(rooms.InName), Purpose: *val[rooms.InPurpose],
+		Members: members, Listed: *listed, ID: str(rooms.InID), Seq: int(nums[rooms.InSeq]), TurnID: nums[rooms.InTurn],
+		Request: str(rooms.InRequest), Reason: *val[rooms.InReason], Text: *val[rooms.InText],
 	}
-	if flagGiven(fs, "budget") {
-		req.Budget = budget
+	if flagGiven(fs, rooms.InBudget) {
+		b := int(nums[rooms.InBudget])
+		req.Budget = &b
 	}
 	if action.Takes(rooms.InOff) {
 		on := !*off
@@ -201,7 +227,7 @@ func runRoomOwnerWithDeps(
 		if flagGiven(fs, "text") {
 			return usage("--text and --text-file are mutually exclusive")
 		}
-		raw, err := readFile(*textFile)
+		raw, err := readFile(*val["text-file"])
 		if err != nil {
 			return usage(fmt.Sprintf("--text-file: %v", err))
 		}
@@ -226,13 +252,8 @@ func runRoomOwnerWithDeps(
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), roomCallTimeout)
 	defer cancel()
-	confirm := func(warning string) bool {
-		fmt.Fprintln(stderr, termText(warning))
-		if !gate.typedYes("Type yes to go on: ", stderr) {
-			fmt.Fprintln(stderr)
-			return false
-		}
-		return true
+	confirm := func(plan []string) bool {
+		return gate.ask(strings.TrimSpace(verb), "will", plan, "do it", "nothing was sent", stderr)
 	}
 	out, err := rooms.Owner(ctx, client, dataDir, action, req, confirm)
 	if err != nil {
@@ -246,7 +267,7 @@ func runRoomOwnerWithDeps(
 		env.payload(kindRoomOwner, roomOwnerResult{Action: action.Action, ID: req.ID, Response: out})
 		return 0
 	}
-	fmt.Fprintln(stdout, termText(action.Done(req, out)))
+	fmt.Fprintln(stdout, redact.OneLine(action.Done(req, out)))
 	return 0
 }
 
