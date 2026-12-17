@@ -383,6 +383,9 @@ func TestClaudeResyncUpgradesOlderProjectionAndRemovalLeavesNothing(t *testing.T
 	if n := strings.Count(got, "opskit hook claude PreToolUse"); n != 1 {
 		t.Fatalf("re-sync duplicated the policy hook (%d):\n%s", n, got)
 	}
+	if strings.Contains(got, `"Bash|Read|Edit|Write|MultiEdit"`) || strings.Count(got, `"matcher": "Bash|PowerShell|Read|Edit|Write|MultiEdit"`) != 2 {
+		t.Fatalf("re-sync did not bring the PowerShell tool into both matchers:\n%s", got)
+	}
 	pruned := e.prune(t)
 	if strings.Contains(pruned, "onFailure") || strings.Contains(pruned, "opskit") {
 		t.Fatalf("removal left something behind:\n%s", pruned)
@@ -390,8 +393,7 @@ func TestClaudeResyncUpgradesOlderProjectionAndRemovalLeavesNothing(t *testing.T
 }
 
 // TestHookFloorMatchesProjectedMatcher pins the single source: the projected PreToolUse matcher is
-// the floor's matcher, and Claude Code's floor names exactly the tools the brief promises, with
-// PowerShell stated plainly as not hooked.
+// the floor's matcher, and Claude Code's floor names exactly the tools it hooks, PowerShell among them.
 func TestHookFloorMatchesProjectedMatcher(t *testing.T) {
 	for _, c := range hookProjectionCases() {
 		t.Run(c.name, func(t *testing.T) {
@@ -418,12 +420,12 @@ func TestHookFloorMatchesProjectedMatcher(t *testing.T) {
 	}
 
 	floor := claude.New().HookFloor()
-	if floor.Matcher() != "Bash|Read|Edit|Write|MultiEdit" {
+	if floor.Matcher() != "Bash|PowerShell|Read|Edit|Write|MultiEdit" {
 		t.Fatalf("claude matcher = %q", floor.Matcher())
 	}
 	hooked, unhooked, everyOther := floor.Coverage()
-	if len(unhooked) != 1 || unhooked[0] != "PowerShell" || everyOther || len(hooked) != 5 {
-		t.Fatalf("claude must hook five tools and say PowerShell and every other tool are not hooked, got %v / %v every-other-hooked=%v", hooked, unhooked, everyOther)
+	if len(unhooked) != 0 || everyOther || len(hooked) != 6 {
+		t.Fatalf("claude must hook six tools, PowerShell among them, and say every other tool is not hooked, got %v / %v every-other-hooked=%v", hooked, unhooked, everyOther)
 	}
 	if !floor.FailsClosed() {
 		t.Fatal("claude's floor must fail closed")
