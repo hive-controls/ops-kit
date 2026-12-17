@@ -165,29 +165,32 @@ func (s *scan) walkStmt(stmt *syntax.Stmt, env map[string]string, depth int, bas
 			continue
 		}
 		if redir.Word != nil {
-			// A word that cannot be resolved is judged by its literal text, as an argument is.
 			target, ok := resolveWord(redir.Word, env)
-			if what, hit := s.guardFile(baseDir, target, redirPosition(redir.Op)); hit {
-				s.add(&ruleFinding{
-					RuleID:    ruleOverrideTamper,
-					Reason:    fmt.Sprintf("shell redirection targets %s %q", what, target),
-					ActionKey: "override-tamper:redir",
-					Guidance:  guardGuidance,
-				})
-			}
-			if ok {
-				if isSecretTarget(baseDir, target, s.pol.ExtraSecretPaths) {
-					s.add(&ruleFinding{
-						RuleID:    ruleSecretFileAccess,
-						Reason:    fmt.Sprintf("shell redirection references protected secret file %q", target),
-						ActionKey: "secret:redir:" + target,
-					})
-				}
-			}
+			s.checkRedirTarget(baseDir, target, ok, redirPosition(redir.Op))
 		}
 	}
 
 	s.walkCmd(stmt.Cmd, env, depth+1, baseDir)
+}
+
+// checkRedirTarget judges the target of a redirection. A word that cannot be resolved is judged by its literal
+// text for the guard's files, as an argument is; a secret file only when it resolved.
+func (s *scan) checkRedirTarget(baseDir, target string, ok bool, pos guardPosition) {
+	if what, hit := s.guardFile(baseDir, target, pos); hit {
+		s.add(&ruleFinding{
+			RuleID:    ruleOverrideTamper,
+			Reason:    fmt.Sprintf("shell redirection targets %s %q", what, target),
+			ActionKey: "override-tamper:redir",
+			Guidance:  guardGuidance,
+		})
+	}
+	if ok && isSecretTarget(baseDir, target, s.pol.ExtraSecretPaths) {
+		s.add(&ruleFinding{
+			RuleID:    ruleSecretFileAccess,
+			Reason:    fmt.Sprintf("shell redirection references protected secret file %q", target),
+			ActionKey: "secret:redir:" + target,
+		})
+	}
 }
 
 func (s *scan) walkCmd(cmd syntax.Command, env map[string]string, depth int, baseDir string) {
@@ -325,10 +328,13 @@ func (s *scan) evalCallExpr(call *syntax.CallExpr, env map[string]string, depth 
 		return
 	}
 
-	s.evalUnwrappedCommand(resolvedArgs[0], resolvedArgs[1:], argOK[1:], localAssigns, env, depth, baseDir)
+	s.evalUnwrappedCommand(resolvedArgs[0], resolvedArgs[1:], argOK[1:], localAssigns, env, depth, baseDir, DialectBash)
 }
 
-func (s *scan) evalUnwrappedCommand(cmdName string, args []string, argOK []bool, assigns, env map[string]string, depth int, baseDir string) {
+// evalUnwrappedCommand strips wrappers and launchers from one command and judges what runs. d is the dialect of
+// the text the command came from: from PowerShell (and cmd text inside it) a nested text is read in its runner's
+// dialect and a value that cannot be known is left unjudged (Dialect.byRunner); from bash, as before.
+func (s *scan) evalUnwrappedCommand(cmdName string, args []string, argOK []bool, assigns, env map[string]string, depth int, baseDir string, d Dialect) {
 	curCmd := cmdName
 	curArgs := args
 	curOK := argOK
@@ -337,7 +343,7 @@ func (s *scan) evalUnwrappedCommand(cmdName string, args []string, argOK []bool,
 
 	for step := 0; step < maxWrapperDepth; step++ {
 		norm := normalizeCommandName(curCmd)
-		if norm == "env" {
+		if norm == "env" && !d.byRunner() {
 			s.evalEnvSplitStrings(curArgs, curOK, env, depth, baseDir)
 		}
 		if wrapperCommands[norm] {
@@ -357,10 +363,16 @@ func (s *scan) evalUnwrappedCommand(cmdName string, args []string, argOK []bool,
 			continue
 		}
 
+		if d.byRunner() && (norm == "pwsh" || norm == "powershell") {
+			s.psCLI(norm, curArgs, curOK, depth, baseDir)
+			s.commandRules(curCmd, curArgs, curAssigns, baseDir)
+			return
+		}
+
 		// A launcher, or `cmd /c` / PowerShell -Command given several words, runs the rest as a command of its own.
 		if argv, argvOK, found := innerCommand(norm, curArgs, curOK); found {
 			if !argvOK[0] {
-				if !s.disabled["indirect-shell-exec"] {
+				if !s.disabled["indirect-shell-exec"] && !d.byRunner() {
 					s.add(&ruleFinding{
 						RuleID:    "indirect-shell-exec",
 						Reason:    fmt.Sprintf("%s runs a command whose name cannot be read in advance", norm),
@@ -370,14 +382,26 @@ func (s *scan) evalUnwrappedCommand(cmdName string, args []string, argOK []bool,
 				return
 			}
 			if len(argv) == 1 && strings.ContainsAny(argv[0], " \t") {
-				s.evalShell(argv[0], copyEnv(env), depth+1, baseDir) // one word holding a command line: runas "..."
+				if d.byRunner() {
+					s.evalCmdText(argv[0], depth+1, baseDir)
+				} else {
+					s.evalShell(argv[0], copyEnv(env), depth+1, baseDir) // one word holding a command line: runas "..."
+				}
 				return
 			}
 			curCmd, curArgs, curOK = argv[0], argv[1:], argvOK[1:]
 			continue
 		}
 
-		if subshellCommands[norm] {
+		if subshellCommands[norm] && d.byRunner() {
+			if inline, isStatic, hasInline := extractSubshellInline(norm, curArgs, curOK); hasInline && isStatic && norm != "eval" {
+				if norm == "cmd" {
+					s.evalCmdText(inline, depth+1, baseDir)
+				} else {
+					s.evalShell(inline, copyEnv(env), depth+1, baseDir)
+				}
+			}
+		} else if subshellCommands[norm] {
 			if inline, isStatic, hasInline := extractSubshellInline(norm, curArgs, curOK); hasInline {
 				if !isStatic && !s.disabled["indirect-shell-exec"] {
 					s.add(&ruleFinding{

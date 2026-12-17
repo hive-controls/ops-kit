@@ -145,7 +145,11 @@ func isSecretAccessCommand(normCmd, rawArg string) bool {
 		"base64", "xxd", "od", "hexdump", "strings", "tee", "cp", "mv", "rm", "del", "touch",
 		"truncate", "chmod", "chown", "ln", "curl", "wget", "http", "xh", "scp", "rsync", "sftp",
 		"tar", "zip", "unzip", "gzip", "python", "python3", "node", "ruby", "perl", "php",
-		"psql", "sqlite3", "source", ".", "type", "gc", "get-content":
+		"psql", "sqlite3", "source", ".", "type", "gc", "get-content",
+		// PowerShell commands, by the names the PowerShell front-end gives them (psCommandName)
+		"select-string", "copy-item", "move-item", "rename-item", "remove-item", "set-content", "add-content",
+		"clear-content", "out-file", "new-item", "tee-object", "format-hex", "import-csv", "compress-archive",
+		"invoke-webrequest", "invoke-restmethod":
 		return true
 	}
 	return false
@@ -402,6 +406,8 @@ func interpreterCommentSyntax(norm string) (hashComments, slashComments bool) {
 		return false, true
 	case "php":
 		return true, true
+	case "powershell":
+		return true, false
 	default:
 		return true, true
 	}
@@ -550,7 +556,7 @@ func splitInlineSubTokens(s string) []string {
 func evaluateDestructiveFS(norm string, args []string, baseDir, scopeRoot string) []*ruleFinding {
 	var out []*ruleFinding
 	switch norm {
-	case "mkfs", "mkfs.ext4", "mkfs.xfs", "mkfs.vfat", "format":
+	case "mkfs", "mkfs.ext4", "mkfs.xfs", "mkfs.vfat", "format", "format-volume", "clear-disk":
 		out = append(out, &ruleFinding{
 			RuleID:    "destructive-fs",
 			Reason:    fmt.Sprintf("filesystem formatting command %q is blocked", norm),
@@ -651,16 +657,21 @@ func isCatastrophicTarget(target, baseDir, scopeRoot string) bool {
 		return false
 	}
 	cleaned := path.Clean(t)
+	if isDriveRoot(cleaned) {
+		return true
+	}
 	if cleaned == "/" || cleaned == "/*" || cleaned == "*" || cleaned == "." || cleaned == ".." ||
 		cleaned == "~" || strings.HasPrefix(cleaned, "~/") && path.Clean(cleaned) == "~" ||
 		cleaned == "$HOME" || cleaned == "${HOME}" || strings.HasSuffix(strings.ToLower(cleaned), ":/") ||
 		cleaned == "$USERPROFILE" || cleaned == "%USERPROFILE%" {
 		return true
 	}
-	if strings.HasPrefix(t, "$HOME") || strings.HasPrefix(t, "${HOME}") || t == "~" || t == "~/" {
-		rest := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(t, "${HOME}"), "$HOME"), "~"), "/")
-		if rest == "" || rest == "*" {
-			return true
+	for _, home := range []string{"${HOME}", "$HOME", "${USERPROFILE}", "$USERPROFILE", "~"} {
+		if rest, ok := strings.CutPrefix(t, home); ok {
+			if rest = strings.TrimPrefix(rest, "/"); rest == "" || rest == "*" {
+				return true
+			}
+			break
 		}
 	}
 	sysRoots := map[string]bool{
@@ -680,6 +691,12 @@ func isCatastrophicTarget(target, baseDir, scopeRoot string) bool {
 		}
 	}
 	return false
+}
+
+// isDriveRoot reports a Windows drive root, or everything in it, as path.Clean leaves it ("C:", "C:/*").
+func isDriveRoot(cleaned string) bool {
+	l := strings.TrimSuffix(strings.ToLower(cleaned), "/*")
+	return len(l) == 2 && l[1] == ':' && l[0] >= 'a' && l[0] <= 'z'
 }
 
 // gitRunsHooks are the git subcommands that run git-gate's hooks.

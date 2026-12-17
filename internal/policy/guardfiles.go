@@ -480,7 +480,7 @@ func (s *scan) writes(norm string, args []string, baseDir string) []written {
 		for _, op := range ops {
 			out = append(out, written{path: op})
 		}
-	case "tee", "touch", "truncate", "set-content", "sc", "add-content", "ac", "out-file", "new-item", "ni":
+	case "tee", "tee-object", "touch", "truncate", "set-content", "sc", "add-content", "ac", "out-file", "new-item", "ni":
 		for _, op := range ops {
 			out = append(out, written{path: op, creates: true})
 		}

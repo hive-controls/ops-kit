@@ -154,6 +154,7 @@ func Run(opts Options, stdin io.Reader, stdout, stderr io.Writer) (code int) {
 	decision := policy.Decide(policy.Request{
 		ToolName:     payload.ToolName,
 		Command:      payload.Command,
+		Dialect:      DialectFor(harnessName, payload.ToolName, res.GOOS),
 		Paths:        payload.Paths,
 		Cwd:          cwd,
 		RepoRoot:     repoRoot,

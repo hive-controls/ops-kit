@@ -1,0 +1,55 @@
+package hookrt
+
+import (
+	"runtime"
+
+	"github.com/hive-controls/ops-kit/internal/policy"
+)
+
+// ShellDialect is one row of the table that says which shell runs a tool's command text (ADR-0009 Decision 3).
+// A tool call that matches no row is read as bash, as every call was before the table existed; ADR-0009 step 4
+// turns that default into "not understood". Rows are added only with evidence, and each has a test that feeds a
+// real payload through Run.
+type ShellDialect struct {
+	Harness string
+	Tool    string
+	GOOS    string // "" for every operating system
+	Dialect policy.Dialect
+	// Evidence says how the row is known, for opskit doctor.
+	Evidence string
+}
+
+// shellDialects is the table.
+var shellDialects = []ShellDialect{
+	// Claude Code's PowerShell tool passes its script in tool_input.command (hooks reference, ADR-0009 C15).
+	{Harness: "claude", Tool: "PowerShell", Dialect: policy.DialectPowerShell, Evidence: "documented"},
+	// Antigravity's run_command runs its CommandLine with PowerShell 7 on Windows (measured, ADR-0009 C16).
+	{Harness: "antigravity", Tool: "run_command", GOOS: "windows", Dialect: policy.DialectPowerShell, Evidence: "measured"},
+}
+
+// DialectFor returns the dialect of a tool call's command text.
+func DialectFor(harnessName, tool, goos string) policy.Dialect {
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	for _, r := range shellDialects {
+		if r.Harness == harnessName && r.Tool == tool && (r.GOOS == "" || r.GOOS == goos) {
+			return r.Dialect
+		}
+	}
+	return policy.DialectBash
+}
+
+// ShellDialects returns the table's rows for one harness on one operating system, for opskit doctor.
+func ShellDialects(harnessName, goos string) []ShellDialect {
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	var out []ShellDialect
+	for _, r := range shellDialects {
+		if r.Harness == harnessName && (r.GOOS == "" || r.GOOS == goos) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
