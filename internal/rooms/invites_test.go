@@ -261,7 +261,7 @@ func TestReadShowsTheLeadItsAsksAndStartLines(t *testing.T) {
 		}, Asks: []cockpitapi.RoomPinLine{
 			{ID: 2, Seq: 2, Author: "impl-a", Text: "@owner: which\nbranch?"},
 			{ID: 4, Seq: 4, Author: "impl-b", Text: "@owner which db?"},
-		}},
+		}, Lead: "planner"},
 	}
 	s := inviteSession(t, f, false, v17...)
 	out, err := s.Read(context.Background(), rooms.ReadInput{Room: "auth", Seat: "planner"})
@@ -377,7 +377,8 @@ func TestRequestCarriesInvites(t *testing.T) {
 }
 
 // Every read of the room's lead says it leads, also when it was made lead
-// after its first read; a member is not told so. Nothing is remembered.
+// after its first read; a member is not told so. The read names the lead
+// (ReadRoomResponse.Lead), so no read asks for the room again.
 func TestEveryReadTellsTheLeadItLeads(t *testing.T) {
 	f := &inviteCockpit{detail: cockpitapi.RoomDetailResponse{Room: cockpitapi.RoomSummary{ID: "auth", Name: "Auth", State: "working"}}}
 	s := inviteSession(t, f, false, v17...)
@@ -385,12 +386,18 @@ func TestEveryReadTellsTheLeadItLeads(t *testing.T) {
 		t.Fatalf("a member was told it leads (%v):\n%s", err, out)
 	}
 	f.mu.Lock()
-	f.detail.Room.Lead = "coord" // set-lead after the seat's first read
+	f.read.Lead = "coord" // set-lead after the seat's first read
 	f.mu.Unlock()
 	for i := 0; i < 2; i++ {
 		if out, _ := s.Read(context.Background(), rooms.ReadInput{Room: "auth", Seat: "coord"}); !strings.Contains(out, "You lead this room: ") {
 			t.Fatalf("read %d of the new lead does not say it leads:\n%s", i+2, out)
 		}
+	}
+	if n := len(f.sent(cockpitapi.RouteRooms + "/auth")); n != 1 {
+		t.Errorf("three reads asked for the room %d times, want once (the intro)", n)
+	}
+	if out, _ := inviteSession(t, f, false, v17...).Read(context.Background(), rooms.ReadInput{Room: "auth", Seat: "writer"}); strings.Contains(out, "You lead this room") {
+		t.Errorf("a member was told it leads:\n%s", out)
 	}
 }
 
@@ -402,7 +409,7 @@ func TestAnAskToTheOwnerIsTaggedForTheLead(t *testing.T) {
 		read: cockpitapi.ReadRoomResponse{Messages: []cockpitapi.RoomMessageRecord{
 			{Seq: 21, Author: "writer", Body: "@owner ship it?", Ask: cockpitapi.AskOpen},
 			{Seq: 22, Author: "writer", Body: "@owner ok", Ask: cockpitapi.AskAnswered},
-		}},
+		}, Lead: "coord"},
 	}
 	out, err := inviteSession(t, f, false, v17...).Read(context.Background(), rooms.ReadInput{Room: "auth", Seat: "coord"})
 	if err != nil || !strings.Contains(out, "#21 writer [ask to the owner]: @owner ship it?\n") || strings.Contains(out, "#22 writer [ask to") {
@@ -433,7 +440,7 @@ func TestTheLeadSeesTheWholeFirstLineOfAnAsk(t *testing.T) {
 	f := &inviteCockpit{read: cockpitapi.ReadRoomResponse{Asks: []cockpitapi.RoomPinLine{
 		{ID: 2, Seq: 2, Author: "writer", Text: "@owner: " + line + "\nmore detail"},
 		{ID: 3, Seq: 3, Author: "writer", Text: long},
-	}}}
+	}, Lead: "coord"}}
 	out, err := inviteSession(t, f, false, v17...).Read(context.Background(), rooms.ReadInput{Room: "install-text", Seat: "coord"})
 	if err != nil {
 		t.Fatal(err)

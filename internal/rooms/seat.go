@@ -45,10 +45,9 @@ func (s *Session) Read(ctx context.Context, in ReadInput) (string, error) {
 	}
 	var sb strings.Builder
 	first := !s.wasIntroduced(in.Room)
-	intro, detail := s.intro(ctx, in.Room, target.Seat)
-	sb.WriteString(intro)
+	sb.WriteString(s.intro(ctx, in.Room, target.Seat))
 	invites := s.invitesKnown()
-	leads := invites && s.readerLeads(ctx, target, resp, detail)
+	leads := invites && resp.Lead != "" && strings.EqualFold(resp.Lead, target.Seat)
 	if resp.Text != "" {
 		sb.WriteString(SanitizePeerText(resp.Text))
 	} else {
@@ -106,32 +105,10 @@ func (s *Session) readExtras(ctx context.Context, target cockpitapi.RoomTarget, 
 	return out
 }
 
-// readerLeads reports whether the reader leads the room. It is read each time,
-// never remembered, so a seat made lead later is told at its next read: only
-// the lead gets asks (ReadRoomResponse.Asks); else the room tells, from the
-// intro's GET or one more.
-func (s *Session) readerLeads(ctx context.Context, target cockpitapi.RoomTarget, resp cockpitapi.ReadRoomResponse, detail *cockpitapi.RoomDetailResponse) bool {
-	if len(resp.Asks) > 0 {
-		return true
-	}
-	if target.Seat == "" {
-		return false
-	}
-	if detail == nil {
-		d, err := s.Client.GetRoom(ctx, target.Room)
-		if err != nil {
-			return false
-		}
-		detail = &d
-	}
-	return strings.EqualFold(detail.Room.Lead, target.Seat)
-}
-
 // intro is FormatIntro for the first read of a room in this session, read with
 // GET /v1/rooms/{id} (which moves no cursor), and "" for every later read. It is
-// tried once per room: when the GET fails the read goes on without it. It also
-// returns the room it read, nil when it read none.
-func (s *Session) intro(ctx context.Context, room, seat string) (string, *cockpitapi.RoomDetailResponse) {
+// tried once per room: when the GET fails the read goes on without it.
+func (s *Session) intro(ctx context.Context, room, seat string) string {
 	s.mu.Lock()
 	done := s.introduced[room]
 	if s.introduced == nil {
@@ -140,13 +117,13 @@ func (s *Session) intro(ctx context.Context, room, seat string) (string, *cockpi
 	s.introduced[room] = true
 	s.mu.Unlock()
 	if done {
-		return "", nil
+		return ""
 	}
 	d, err := s.Client.GetRoom(ctx, room)
 	if err != nil {
-		return "", nil
+		return ""
 	}
-	return FormatIntro(d, seat), &d
+	return FormatIntro(d, seat)
 }
 
 // PostInput is a seat's message to one room.
