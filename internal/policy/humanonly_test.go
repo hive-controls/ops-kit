@@ -94,8 +94,9 @@ func TestHumanOnlyCommandsDeniedInToolCalls(t *testing.T) {
 	}
 }
 
-// cmd /c and PowerShell -Command run the rest of the line as a command: only its command word has to resolve, so
+// cmd /c and the launchers run the rest of the line as a command: only its command word has to resolve, so
 // arguments that are variables stay allowed, while a command name that is a variable is not readable in advance.
+// (pwsh started from bash joins every word into code: TestPowerShellTextFromBash.)
 func TestCmdAndCommandRunTheRestAsACommand(t *testing.T) {
 	repo := t.TempDir()
 	eval := func(cmd string) policy.Result {
@@ -106,7 +107,6 @@ func TestCmdAndCommandRunTheRestAsACommand(t *testing.T) {
 		`cmd /c dir $TEMP`,
 		`cmd /c go test ./... -run $T`,
 		`cmd.exe /d /c echo %PATH% $HOME`,
-		`pwsh -NoProfile -Command Get-ChildItem $env:TEMP`,
 		`cmd /c "dir /b"`,
 		`start "" notepad.exe $FILE`,
 		`Start-Process -FilePath code -ArgumentList $DIR`,

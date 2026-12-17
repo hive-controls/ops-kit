@@ -212,3 +212,41 @@ Five steps, about 7,000 lines including tests. **Order of work:** step 2 and ste
 6. **Secret reads through an unknown value:** ask; if the step 4 replay shows more than 1%, downgrade and return to the maintainers.
 7. **Gemini CLI and Antigravity (2026-12-16).** Antigravity CLI 1.5.32 was probed on macOS (C16): `PreToolUse`, `run_command`, command at `toolCall.args.CommandLine`, run as `zsh -c <text>`; hooks run through `sh` with the workspace's `.agents` folder as working directory; a deny blocks only as exit 0 with the decision JSON; exit 2, exit 1, invalid JSON, a timeout and a missing program all let the call continue. Its macOS row is therefore zsh (bash parser, zsh divergences refused) and `doctor` reports `timeout: fail-open`. Antigravity on Windows was probed later the same day (CLI 1.5.32; C16): its row is PowerShell 7, and the same fail-open results hold. Gemini CLI: the maintainers decided not to probe it for now, so it stays `unknown` (ask) and `timeout: fail-open`, documented only. step 1 no longer waits for the probe.
 8. **zsh:** parse as bash and refuse the zsh divergences; `LangZsh` is not used (Decision 3).
+
+---
+
+## Amendment (2026-12-17): Step 4 Outcome
+
+**Status of this amendment: Proposed, waiting for the maintainer.** It records what was measured; the maintainer has not decided yet.
+
+**Three designs were built and measured** against one corpus of about 60,000 bash commands from real agent sessions (replayed privately, then deleted; none of it is in this repository):
+
+1. **The full refusing walk** of Decision 2 (not merged): about 3,000 new production lines. It asked on 4.8% of commands with every `cd` target taken to exist, and on 25.9% with real existence checks. A review found further ways for a value to become code that the walk did not yet refuse.
+2. **A smaller walk** with the full command table and roles (not merged): 3,601 new production lines against a limit of 2,400, and asks on 11.2% of commands (17.8% with real directories) against a limit of 4%. Decision 7's estimate of 1–3% does not hold.
+3. **Today's reading with small fixes** (this amendment's pull request): 243 added production lines in existing files. Replayed on the commit that carries this amendment against d7dadf4, on the corpus rebuilt on 2026-12-17 (56,666 distinct commands), it turns 4 allowed commands into denies and 127 false denies into allows (120 PowerShell texts started from bash, 7 long `&&` chains counted as nesting). Each new deny was checked: two set `core.hooksPath`, one reads the real trust ledgers through a wildcard, and one pipes a download through a later stage into an interpreter, which today's rule already refuses when the download is the first stage.
+
+**Why the full reading was not adopted.** At the measured ask rate an agent would stop for a person about 37 times on a median active day, and 288 times on a busy one (90th percentile); people approve what they are asked to approve too often for that to be a safety gain. The walk is also several thousand lines of security code that must track how bash and zsh read text, which a small project cannot keep honest. The floor stays what SECURITY.md says it is: a check for plainly written mistakes and planted commands, not a sandbox.
+
+**Fixes in step 4** (each with a test that fails without it):
+
+- Every `pwsh` or `powershell` command started from bash is read by the PowerShell front-end with PowerShell's own command-line rules (`-Command`, `-EncodedCommand`, `powershell`'s positional text), not parsed as bash; a word of its text that cannot be read in advance makes it `indirect-shell-exec`, as for `bash -c`, because PowerShell joins every word into code. Text that bash refused only because it could not parse it is now read as the PowerShell tool reads it, so what that tool only name-scans (limit 6) is only name-scanned here too; this is accepted.
+- The two sides of `&&`, `||` and `|` are the same level: a long chain is not nesting. Real nesting keeps the 32-level limit.
+- A wildcard read in the data directory counts as reading the guard files. The guard-file name a wildcard matches no longer depends on map order. (A fix that let a wildcard after `cd` through where its directory has another name was built and removed: it needed two rounds of repair for spellings of the data directory and saved 15 false denies in 59,000 commands.)
+- Setting git's `core.hooksPath` (`git config`, `git -c`, `GIT_CONFIG_KEY_*`) is refused (`git-no-verify`); the message tells a person to run it themselves, or to use `opskit git-gate install`.
+- Settings that make git run a program (`core.pager`, `core.sshCommand`, `core.editor`, `sequence.editor`, `diff.external`, `pager.*`, and a `!` alias or credential helper), and the variables that make git, `less` or the shell run a program (`GIT_SSH_COMMAND`, `GIT_PAGER`, `EDITOR`, `PAGER`, `LESSOPEN`, `PROMPT_COMMAND` and similar), are judged as the command they hold. The program hands the value to a shell, so a value that cannot be read in advance is `indirect-shell-exec`; a variable kept with a literal default (`EDITOR="${EDITOR:-vi}"`) is read as that default.
+- A download in a stage of a pipeline followed by a shell in a later stage is `pipe-to-shell`; before, only the first stage counted. A pipeline is read once, in time linear in its length; a stage in parentheses or braces is not looked into.
+- zsh's `noglob`, `nocorrect`, `-` and `repeat` are read as wrappers of the command that follows.
+- `${!name}`, where the variable it points through holds an index, has that index judged as the command bash runs.
+
+**What today's reading does not see**, beyond SECURITY.md limits 1 to 9:
+
+- A program variable, or a git setting given through the environment, set in one call and used by a later one, or set through `env`; zsh's array forms of `PATH`.
+- Other git settings that make git run a program, such as a file-system monitor, a signing program, content filters, diff text converters and per-site credential helpers, and settings given with `--config-env` or exported earlier in the same text: they are not judged.
+- Text a shell or PowerShell reads from a pipe when no download feeds it.
+- Other places where bash evaluates a variable's value as arithmetic, and zsh's own subscript and modifier forms.
+- A read whose place depends on an earlier `cd` in the same command, and an archive that packs the whole data directory.
+- Code run by an interpreter, a container's mounted folders, and links (as SECURITY.md already says).
+
+An owner who needs more than this should run the agent in a sandbox or a container with least-privilege credentials, as SECURITY.md advises.
+
+**Step 4 ends with these fixes.** If the maintainer accepts this amendment, Decision 2's walk, Decision 7's ask budget and Decision 9's step 4 row are withdrawn; `ast.go`, `unparsed-shell` and `indirect-shell-exec` stay; step 5b (cmd front-end) is unchanged.

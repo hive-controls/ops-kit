@@ -1107,7 +1107,7 @@ func (s *scan) runCommand(cmd string, args []string, ok []bool, assigns map[stri
 			})
 		}
 		s.noBraces = true
-		s.commandRules(cmd, args, assigns, baseDir)
+		s.commandRules(cmd, args, ok, assigns, baseDir)
 		s.noBraces = false
 		s.chargeLookups()
 		return
@@ -1124,10 +1124,23 @@ func (s *scan) runCommand(cmd string, args []string, ok []bool, assigns map[stri
 // what follows. -File runs a script, a program outside the analysis (ADR-0009 Decision 1). The text runs in a new
 // process: no variables, the environment inherited.
 func (s *scan) psCLI(norm string, args []string, ok []bool, assigns map[string]string, depth int, baseDir string) {
+	// unread: started from bash, a word of the text it runs, words from..to, cannot be read in advance; pwsh joins
+	// every word into code.
+	unread := func(from, to int) bool {
+		for j := from; s.psUnreadRefused && j < to && j < len(ok); j++ {
+			if !ok[j] {
+				if !s.disabled["indirect-shell-exec"] {
+					s.add(&ruleFinding{RuleID: "indirect-shell-exec", Reason: "dynamic " + norm + " execution cannot be statically verified", ActionKey: "indirect-shell-exec:" + norm})
+				}
+				return true
+			}
+		}
+		return false
+	}
 	for i := 0; i < len(args); i++ {
 		a := strings.ToLower(args[i])
 		if !strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "/") {
-			if norm == "powershell" {
+			if norm == "powershell" && !unread(i, len(args)) {
 				s.evalPowerShell(strings.Join(args[i:], " "), psChildEnv(assigns), depth+1, baseDir)
 			}
 			return
@@ -1138,17 +1151,17 @@ func (s *scan) psCLI(norm string, args []string, ok []bool, assigns map[string]s
 			return
 		case p == "cwa" || len(p) >= 8 && strings.HasPrefix("commandwithargs", p):
 			// The text is the next word; the words after it are its $args.
-			if i+1 < len(args) {
+			if i+1 < len(args) && !unread(i+1, i+2) { // -cwa: the words after the text are data ($args)
 				s.evalPowerShell(args[i+1], psChildEnv(assigns), depth+1, baseDir)
 			}
 			return
 		case isPwshCommandParam("-" + p):
-			if i+1 < len(args) && args[i+1] != "-" {
+			if i+1 < len(args) && args[i+1] != "-" && !unread(i+1, len(args)) {
 				s.evalPowerShell(strings.Join(args[i+1:], " "), psChildEnv(assigns), depth+1, baseDir)
 			}
 			return
 		case p == "e" || p == "ec" || len(p) >= 2 && strings.HasPrefix("encodedcommand", p):
-			if i+1 < len(args) && ok[i+1] {
+			if i+1 < len(args) && !unread(i+1, i+2) && ok[i+1] {
 				if text, decoded := decodePSEncoded(args[i+1]); decoded {
 					s.evalPowerShell(text, psChildEnv(assigns), depth+1, baseDir)
 				}

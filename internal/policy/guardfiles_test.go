@@ -299,3 +299,19 @@ func TestGitDataDirRedirectIsHookBypass(t *testing.T) {
 		}
 	}
 }
+
+// A wildcard in the data directory that the shell expands to a guard file reads it, as its name does.
+func TestGuardWildcards(t *testing.T) {
+	_, dataDir, repo, eval := guardEnv(t)
+	data := filepath.ToSlash(dataDir)
+	for _, cmd := range []string{"cat " + data + "/*", "cat " + data + "/daemon.*", "grep x " + data + "/*", "cp " + data + "/* /tmp/x/"} {
+		if res := eval("Bash", repo, cmd); res.Decision != policy.DecisionDeny || res.RuleID != "override-tamper" {
+			t.Errorf("%q: got %s %s, want deny override-tamper", cmd, res.Decision, res.RuleID)
+		}
+	}
+	for _, cmd := range []string{"cat " + data + "/*.log"} {
+		if res := eval("Bash", repo, cmd); res.Decision != policy.DecisionAllow {
+			t.Errorf("%q must be allowed, got %+v", cmd, res)
+		}
+	}
+}
