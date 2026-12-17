@@ -209,6 +209,7 @@ func surfaceCases() []surfaceCase {
 		roomSurfaceCase("room-list", "runRoomList", kindRoomList, "list"),
 		roomSurfaceCase("room-read", "runRoomRead", kindRoomRead, "read", "surface-room"),
 		roomSurfaceCase("room-requests", "runRoomRequests", kindRoomRequests, "requests"),
+		roomOwnerSurfaceCase(),
 		cliCase("outbox-list-empty", "runOutboxList", kindOutboxList, 0, false, plain("outbox", "list", "--json")),
 		{name: "outbox-list", fn: "runOutboxList", kind: kindOutboxList, run: func(fx *surfaceFx) (int, string) {
 			seedSurfaceRefused(fx)

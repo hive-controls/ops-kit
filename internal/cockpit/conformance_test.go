@@ -143,9 +143,11 @@ package cockpit_test
 //	GET    RouteRooms              ListRooms, ListClosedRooms rooms/*, rooms-owner/*
 //	GET    RouteRooms/{id}         GetRoom                    rooms/detail-*, rooms/only-a-seats-own-read-*
 //	GET    RouteRooms/{id}/messages GetRoomMessages           rooms/messages-pages, rooms/size-limits
+//	POST   RouteRoomsRequest       RequestRoom                rooms/a-create-request-shows-what-it-proposes
+//	GET    RouteRoomsRequests      ListRoomRequests           rooms/a-create-request-shows-what-it-proposes
 //	POST   RouteRoomsOwner/{action} (raw: no client method)  rooms-owner/*, and the arrangement of every room case
 //	rooms routes not exercised: RouteRoomsListed, RouteRoomsJoin, RouteRoomsLeave, RouteRoomsPass, RouteRoomsPin,
-//	                               RouteRoomsRequest, RouteRoomsRequests, RouteRoomsRequestConfirm, RouteRoomsReact
+//	                               RouteRoomsRequestConfirm, RouteRoomsReact
 //	                               (see conformance_rooms_test.go for what the rooms families leave out)
 //	RouteEvents                    the client never calls it; not part of the contract
 //
@@ -612,12 +614,15 @@ func suiteFamilies() []family {
 				http.MethodPost + " " + cockpitapi.RouteRoomsRelayClaim,
 				http.MethodPost + " " + cockpitapi.RouteRoomsRelayDone,
 				http.MethodGet + " " + cockpitapi.RouteRooms,
+				http.MethodPost + " " + cockpitapi.RouteRoomsRequest,
+				http.MethodGet + " " + cockpitapi.RouteRoomsRequests,
 			},
 			events:  []string{cockpitapi.StreamEventRooms, cockpitapi.StreamEventRelay},
 			tierOps: (*suite).roomsTierOps,
-			// The probes reach every route of the family with no credential, an unknown one
-			// and the read tier, so the route-coverage check holds on a server that
-			// advertises rooms and not rooms.owner (the cases that need a room are skipped).
+			// The probes reach every route of the family that only a case needing a room
+			// would otherwise call, with no credential, an unknown one and the read tier, so
+			// the route-coverage check holds on a server that advertises rooms and not
+			// rooms.owner (the cases that need a room are skipped).
 			tierProbes: roomTierProbes(),
 			run:        (*suite).roomsFamily},
 		{name: "rooms-owner", caps: []string{cockpitapi.CapabilityRoomsOwner},

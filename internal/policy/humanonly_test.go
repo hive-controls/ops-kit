@@ -52,6 +52,12 @@ func TestHumanOnlyCommandsDeniedInToolCalls(t *testing.T) {
 		`runas /user:me "opskit override --rule x --action y --reason z"`,
 		`start /min /d C:/repo opskit hook trust`,
 		`echo ok && opskit override --rule x --action y --reason z`,
+		`opskit room owner send --room r --text hi`,
+		`opskit room owner confirm-request --request q1`,
+		`opskit room owner close --room r --json`,
+		`opskit room owner`,
+		`sh -c 'opskit room owner deny-request --request q1'`,
+		`go run ./cmd/opskit room owner create --name x`,
 	}
 	for _, cmd := range denied {
 		res := eval(cmd)
@@ -68,6 +74,11 @@ func TestHumanOnlyCommandsDeniedInToolCalls(t *testing.T) {
 		`opskit git-gate trust --help`,
 		`opskit hook trust -h`,
 		`opskit fleet trust --help`,
+		`opskit room owner --help`,
+		`opskit room list`,
+		`opskit room read r --json`,
+		`opskit room requests`,
+		`echo "opskit room owner send --room r --text hi"`,
 		`opskit hook claude PreToolUse`,
 		`opskit git-gate install`,
 		`opskit fleet status`,
@@ -114,6 +125,41 @@ func TestCmdAndCommandRunTheRestAsACommand(t *testing.T) {
 	} {
 		if res := eval(cmd); res.Decision != policy.DecisionDeny {
 			t.Errorf("%s: must be denied, got %+v", cmd, res)
+		}
+	}
+}
+
+// The PowerShell tool reaches the same human-only list: `opskit room owner` is refused however PowerShell starts
+// it, no repository setting releases it, and its help stays allowed.
+func TestRoomOwnerIsHumanOnlyInPowerShell(t *testing.T) {
+	repo := t.TempDir()
+	pol := formats.PolicyConfig{DisabledRules: []string{"override-tamper", "unparsed-shell", "indirect-shell-exec"}}
+	eval := func(cmd string) policy.Result {
+		return policy.Evaluate(policy.Request{ToolName: "PowerShell", Dialect: policy.DialectPowerShell, Command: cmd, Cwd: repo, RepoRoot: repo, Policy: pol})
+	}
+	for _, cmd := range []string{
+		`opskit room owner send --room r --text hi`,
+		`opskit.exe room owner close --room r`,
+		`& opskit.exe room owner delete-seat --seat s`,
+		`& 'C:\tools\opskit.exe' room owner confirm-request --request q1`,
+		`Start-Process opskit -ArgumentList 'room owner pause --room r'`,
+		`Start-Process -FilePath opskit.exe -ArgumentList room,owner,force-turn,--room,r,--seat,s -WindowStyle Hidden`,
+		`Get-Date; opskit room owner set-budget --room r --budget 3`,
+	} {
+		res := eval(cmd)
+		if res.Decision != policy.DecisionDeny || res.RuleID != "override-tamper" || !strings.Contains(res.Reason, `"opskit room owner" is for a person only`) {
+			t.Errorf("%s: must be denied as human-only, got %+v", cmd, res)
+		}
+	}
+	for _, cmd := range []string{
+		`opskit room owner --help`,
+		`& opskit.exe room owner --help`,
+		`opskit room list`,
+		`opskit room read r --json`,
+		`Write-Output 'opskit room owner send --room r --text hi'`,
+	} {
+		if res := eval(cmd); res.Decision != policy.DecisionAllow {
+			t.Errorf("%s: must stay allowed, got %+v", cmd, res)
 		}
 	}
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/hive-controls/ops-kit/cockpitapi"
 	"github.com/hive-controls/ops-kit/internal/cockpit"
+	"github.com/hive-controls/ops-kit/internal/redact"
 	"github.com/hive-controls/ops-kit/internal/store"
 )
 
@@ -234,11 +235,33 @@ func FormatList(rooms []cockpitapi.RoomSummary, listed bool) string {
 	return sb.String()
 }
 
-// FormatRequests is one line per request, with no trailing newline.
+// FormatRequests is each request with what it asks for, with no trailing
+// newline: a line with its id, status, kind, the room it names and the seat that
+// asked, then, indented, what a create proposes (purpose, members), the note,
+// and the reason it was decided with. Every value is kept to one line
+// (redact.OneLine), so none can start a line of its own.
 func FormatRequests(reqs []cockpitapi.RoomRequestSummary) string {
 	var sb strings.Builder
 	for _, r := range reqs {
-		fmt.Fprintf(&sb, "- %s [%s] %s\n", r.ID, r.Status, nonEmptyOr(r.RoomName, nonEmptyOr(r.Name, r.Room)))
+		one := redact.OneLine
+		room := nonEmptyOr(r.RoomName, nonEmptyOr(r.Name, r.Room))
+		fmt.Fprintf(&sb, "- %s [%s] %s %s", one(r.ID), one(r.Status), one(nonEmptyOr(r.Kind, "request")), one(room))
+		if r.Seat != "" {
+			fmt.Fprintf(&sb, ", asked by @%s", one(r.Seat))
+		}
+		sb.WriteByte('\n')
+		if r.Purpose != "" {
+			fmt.Fprintf(&sb, "    purpose: %s\n", one(r.Purpose))
+		}
+		if len(r.Members) > 0 {
+			fmt.Fprintf(&sb, "    members: %s\n", one(strings.Join(r.Members, ", ")))
+		}
+		if r.Note != "" {
+			fmt.Fprintf(&sb, "    note: %s\n", one(r.Note))
+		}
+		if r.Reason != "" {
+			fmt.Fprintf(&sb, "    reason: %s\n", one(r.Reason))
+		}
 	}
 	return strings.TrimRight(sb.String(), "\n")
 }
@@ -259,13 +282,7 @@ func FormatTranscript(t Transcript) string {
 	if d.Room.Purpose != "" {
 		fmt.Fprintf(&sb, "Purpose: %s\n", SanitizePeerText(d.Room.Purpose))
 	}
-	if d.Brief != nil && d.Brief.Summary != "" {
-		by := ""
-		if d.Brief.Author != "" {
-			by = " by " + d.Brief.Author
-		}
-		fmt.Fprintf(&sb, "Briefing%s (%d message(s) since): %s\n", by, d.Brief.MessagesSince, strings.ReplaceAll(SanitizePeerText(d.Brief.Summary), "\n", "\n  | "))
-	}
+	sb.WriteString(briefLine(d.Brief))
 	members := d.Members
 	if len(members) == 0 {
 		members = d.Room.Members
@@ -334,3 +351,21 @@ func FormatTranscript(t Transcript) string {
 	}
 	return strings.TrimRight(sb.String(), "\n")
 }
+
+// briefLine is a room's briefing as the detail view and room_read show it, its
+// later lines indented so peer text cannot start a line; "" for none.
+func briefLine(b *cockpitapi.RoomBrief) string {
+	if b == nil || b.Summary == "" {
+		return ""
+	}
+	by := ""
+	if b.Author != "" {
+		by = " by " + b.Author
+	}
+	return fmt.Sprintf("Briefing%s (%d message(s) since): %s\n", by, b.MessagesSince, strings.ReplaceAll(SanitizePeerText(b.Summary), "\n", "\n  | "))
+}
+
+// OwnerAsked is what a seat is told when its turn was forced by the owner
+// (cockpitapi.TurnTriggerOwner, contract 1.6): the room may hold nothing new,
+// and that is no reason to pass. The daemon's wake and room_read both say it.
+const OwnerAsked = "The owner asked you to take this turn now, even if nothing in the room is new: act on the room rather than passing."

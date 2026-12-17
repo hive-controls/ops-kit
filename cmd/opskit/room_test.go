@@ -276,7 +276,7 @@ func TestRoomRequestsHumanAndJSON(t *testing.T) {
 	stub := &roomStub{}
 	env := fx.withCockpit(stub.handler)
 	res := fx.room(env, "requests", "--seat", "surface-seat")
-	if res.code != 0 || !strings.Contains(res.stdout, "- rq-1 [pending] Surface room") {
+	if res.code != 0 || !strings.Contains(res.stdout, "- rq-1 [pending] join Surface room, asked by @surface-seat") {
 		t.Fatalf("requests output: exit %d\n%s\n%s", res.code, res.stdout, res.err)
 	}
 	res = fx.room(env, "requests", "--json")

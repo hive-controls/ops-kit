@@ -169,6 +169,11 @@ func TestMarshalGolden(t *testing.T) {
 		{"RoomOwnerResponseForceTurn", RoomOwnerResponse{Room: "r", TurnID: 5}, func() any { return new(RoomOwnerResponse) }},
 		{"RoomOwnerResponseRequest", RoomOwnerResponse{Room: "r", Request: &RoomRequestSummary{ID: "q1", Status: RequestStatusApproved, Kind: RequestKindCreate}}, func() any { return new(RoomOwnerResponse) }},
 		{"RoomOwnerResponseEmpty", RoomOwnerResponse{}, func() any { return new(RoomOwnerResponse) }},
+
+		// Contract 1.6 additions. Every entry above must stay byte-identical.
+		{"RoomRequestSummaryCreate", RoomRequestSummary{ID: "q1", Status: RequestStatusPending, Kind: RequestKindCreate, Name: "n", Seat: "a", Note: "n", CreatedAt: "2026-01-02T03:04:05Z", Purpose: "p", Members: []string{"a", "b"}}, func() any { return new(RoomRequestSummary) }},
+		{"RelayTurnForced", RelayTurn{TurnID: int64(7), Room: "r", Handle: "h", WakeKind: WakeKindT3, Prompt: "p", Trigger: TurnTriggerOwner}, func() any { return new(RelayTurn) }},
+		{"ReadRoomResponseForced", ReadRoomResponse{TurnTrigger: TurnTriggerOwner}, func() any { return new(ReadRoomResponse) }},
 	}
 	goldens := loadTypeGoldens(t)
 	if len(goldens) != len(cases) {
@@ -313,7 +318,7 @@ func TestErrorBodyAndMeta(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = `{"contract_version":"1.5","server_version":"1.2.3","mode":"standalone","capabilities":["bus","rooms"]}`
+	const want = `{"contract_version":"1.6","server_version":"1.2.3","mode":"standalone","capabilities":["bus","rooms"]}`
 	if string(got) != want {
 		t.Fatalf("meta JSON\n got: %s\nwant: %s", got, want)
 	}
@@ -361,8 +366,8 @@ func TestRoutes(t *testing.T) {
 			t.Errorf("route = %q, want %q", got, want)
 		}
 	}
-	if ContractVersion != "1.5" {
-		t.Errorf("ContractVersion = %q, want 1.5", ContractVersion)
+	if ContractVersion != "1.6" {
+		t.Errorf("ContractVersion = %q, want 1.6", ContractVersion)
 	}
 }
 
@@ -567,5 +572,18 @@ func TestRoomOwnerActionsAreDistinct(t *testing.T) {
 	}
 	if len(actions) != 13 {
 		t.Errorf("%d owner actions, want 13", len(actions))
+	}
+}
+
+func TestReservedHandles(t *testing.T) {
+	for _, h := range []string{OwnerMention, "all", "here", "you"} {
+		if !ReservedHandle(h) {
+			t.Errorf("%q must be reserved", h)
+		}
+	}
+	for _, h := range []string{"", "owners", "you-2", "You", "alpha"} {
+		if ReservedHandle(h) {
+			t.Errorf("%q must not be reserved", h)
+		}
 	}
 }

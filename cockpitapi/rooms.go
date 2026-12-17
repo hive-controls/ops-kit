@@ -35,7 +35,8 @@ type WatcherInfo struct {
 // when it is free, or when its holder is on the same machine and silent (no
 // contact for 24 hours and no queued or running turn); a handle whose holder is
 // live is 409. Lane and Alias are plain attributes of the seat; Repo and
-// Runtime are kept for display. A MachineID that is not the one the machine
+// Runtime are kept for display. A Handle or Alias that is a reserved handle
+// (ReservedHandle) is 400, and a default handle the server makes is never one. A MachineID that is not the one the machine
 // token is bound to is 403, as on every machine-tier write.
 type TakeSeatRequest struct {
 	Repo        string `json:"repo"`
@@ -205,6 +206,12 @@ type RoomDetailResponse struct {
 // sends structured Messages and Brief and no Text; a client formats them. Text
 // is what an earlier server sent. Skipped is the number of unread messages left
 // out because there were more than RoomReadMaxUnread.
+//
+// A poll seat's own read starts its queued turn in the room, or ends it as
+// skipped when nothing is unread from others, unless the owner forced it
+// (contract 1.6). TurnTrigger (contract 1.6, optional) is the trigger of the
+// turn this read started; TurnTriggerOwner tells the seat that the owner asked
+// it to act now, even when nothing is new. Absent when the read started no turn.
 type ReadRoomResponse struct {
 	Text     string              `json:"text,omitempty"`
 	Messages []RoomMessageRecord `json:"messages,omitempty"`
@@ -212,6 +219,8 @@ type ReadRoomResponse struct {
 	Watcher  *WatcherInfo        `json:"watcher,omitempty"`
 	Brief    *RoomBrief          `json:"brief,omitempty"`
 	Skipped  int                 `json:"skipped,omitempty"`
+	// TurnTrigger: see the type comment.
+	TurnTrigger string `json:"turn_trigger,omitempty"`
 }
 
 // PostRoomRequest posts a room message; ID makes the post idempotent. ID, Text
@@ -297,19 +306,27 @@ type RequestRoomResponse struct {
 // RequestKindCreate. Seat is the handle that asked and Note its note (at most
 // RoomMaxNoteBytes), CreatedAt when it asked (RFC 3339 UTC). A pending request
 // older than 24 hours reads as expired.
+//
+// Purpose and Members (contract 1.6) are what a create request proposes: the
+// purpose of the new room and the seat handles it would hold besides the seat
+// that asked, as the request sent them (RequestRoomPayload). A server sends
+// them for a create request wherever the request is shown, so that the owner
+// sees what they approve; a join request has neither.
 type RoomRequestSummary struct {
-	ID          string `json:"id"`
-	Status      string `json:"status"`
-	Kind        string `json:"kind"`
-	Room        string `json:"room,omitempty"`
-	RoomName    string `json:"room_name,omitempty"`
-	Name        string `json:"name,omitempty"`
-	ApprovedVia string `json:"approved_via,omitempty"`
-	ResultRoom  string `json:"result_room,omitempty"`
-	Reason      string `json:"reason,omitempty"`
-	Seat        string `json:"seat,omitempty"`
-	Note        string `json:"note,omitempty"`
-	CreatedAt   string `json:"created_at,omitempty"`
+	ID          string   `json:"id"`
+	Status      string   `json:"status"`
+	Kind        string   `json:"kind"`
+	Room        string   `json:"room,omitempty"`
+	RoomName    string   `json:"room_name,omitempty"`
+	Name        string   `json:"name,omitempty"`
+	ApprovedVia string   `json:"approved_via,omitempty"`
+	ResultRoom  string   `json:"result_room,omitempty"`
+	Reason      string   `json:"reason,omitempty"`
+	Seat        string   `json:"seat,omitempty"`
+	Note        string   `json:"note,omitempty"`
+	CreatedAt   string   `json:"created_at,omitempty"`
+	Purpose     string   `json:"purpose,omitempty"`
+	Members     []string `json:"members,omitempty"`
 }
 
 // RoomRequestListResponse is the reply to GET RouteRoomsRequests.

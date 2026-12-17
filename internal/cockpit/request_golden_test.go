@@ -77,6 +77,8 @@ func TestClientRequestGoldens(t *testing.T) {
 					return "read", true
 				case "OPSKIT_COCKPIT_INGEST_TOKEN":
 					return "ingest", true
+				case "OPSKIT_COCKPIT_ADMIN_TOKEN":
+					return "admin", true
 				}
 				return "", false
 			},
@@ -165,6 +167,18 @@ func TestClientRequestGoldens(t *testing.T) {
 			_, _ = c.GetRoomMessages(ctx, "r1", cockpit.RoomMessagesQuery{SinceSeq: &five, BeforeSeq: &five})
 		}},
 		{"GetRoomMessages/empty-id", func(c *cockpit.Client) { _, _ = c.GetRoomMessages(ctx, "  ", cockpit.RoomMessagesQuery{}) }},
+		{"RoomOwner/send", func(c *cockpit.Client) {
+			_, _ = c.RoomOwner(ctx, cockpitapi.RoomOwnerSend, cockpitapi.RoomOwnerRequest{Room: "r1", ID: "own-1", Text: "hello @mac-codex"})
+		}},
+		{"RoomOwner/create-full", func(c *cockpit.Client) {
+			b := 0
+			_, _ = c.RoomOwner(ctx, cockpitapi.RoomOwnerCreate, cockpitapi.RoomOwnerRequest{Name: "n", Purpose: "p", Members: []string{"a", "b"}, Budget: &b, Listed: true})
+		}},
+		{"RoomOwner/pause-off", func(c *cockpit.Client) {
+			off := false
+			_, _ = c.RoomOwner(ctx, cockpitapi.RoomOwnerPause, cockpitapi.RoomOwnerRequest{Room: "r1", On: &off})
+		}},
+		{"RoomOwner/escaped-action", func(c *cockpit.Client) { _, _ = c.RoomOwner(ctx, "a b/../c", cockpitapi.RoomOwnerRequest{}) }},
 		{"ReadRoom/zero", func(c *cockpit.Client) { _, _ = c.ReadRoom(ctx, cockpitapi.ReadRoomRequest{}) }},
 		{"ReadRoom/since-zero", func(c *cockpit.Client) {
 			_, _ = c.ReadRoom(ctx, cockpitapi.ReadRoomRequest{RoomTarget: seatOnly, SinceSeq: &zero})

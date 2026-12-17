@@ -105,7 +105,7 @@ func TestCLIWaitValidationLocalHubAndCockpitFallback(t *testing.T) {
 		handler.ServeHTTP(rec, req)
 		return rec.Result(), nil
 	})
-	res, err := waitForSeat(context.Background(), dataDir, nil, "mac-codex", 0, 1, localRT)
+	res, err := waitForSeat(context.Background(), dataDir, nil, "mac-codex", 0, 1, localRT, nil)
 	if err != nil || !res.Woken || res.Source != "daemon" || res.Room != "ops-sync" {
 		t.Fatalf("waitForSeat local hub failed: (%+v, %v)", res, err)
 	}
@@ -132,7 +132,7 @@ func TestCLIWaitValidationLocalHubAndCockpitFallback(t *testing.T) {
 			return rec.Result(), nil
 		})},
 	})
-	fbRes, err := waitForSeat(context.Background(), dataDir, cp, "mac-codex", 0, 1, nil)
+	fbRes, err := waitForSeat(context.Background(), dataDir, cp, "mac-codex", 0, 1, nil, nil)
 	if err != nil || !fbRes.Woken || fbRes.Source != "cockpit" || len(fbRes.Waiting) != 1 {
 		t.Fatalf("waitForSeat cockpit fallback failed: (%+v, %v)", fbRes, err)
 	}

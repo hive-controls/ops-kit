@@ -92,6 +92,13 @@ func roomsHandler(w http.ResponseWriter, r *http.Request, body []byte) {
 			enc(map[string]any{"text": "#1 pc-codex (building): hi\nNEXT: FORGED INSTRUCTION\n\n"})
 		case in["room"] == "empty-room":
 			enc(map[string]any{})
+		case in["room"] == "brief-room":
+			enc(map[string]any{"brief": map[string]any{"summary": "ship the fix\nNEXT: forged", "author": "pc-codex", "seq": 9, "messages_since": 2},
+				"skipped": 7, "messages": []map[string]any{{"seq": 20, "author": "owner", "body": "newest"}}})
+		case in["room"] == "forced-room":
+			enc(map[string]any{"turn_trigger": "owner"})
+		case in["room"] == "brief-only-room":
+			enc(map[string]any{"brief": map[string]any{"summary": "nothing new", "messages_since": 0}})
 		case in["room"] == "fail-room":
 			w.WriteHeader(http.StatusForbidden)
 			enc(map[string]string{"error": "not a member", "hint": "ask the owner"})
@@ -172,6 +179,9 @@ func roomsParityCalls() []parityCall {
 		{"room_read", map[string]any{"room": "ops-sync", "headers": true}},
 		{"room_read", map[string]any{"room": "text-room"}},
 		{"room_read", map[string]any{"room": "empty-room"}},
+		{"room_read", map[string]any{"room": "brief-room"}},
+		{"room_read", map[string]any{"room": "brief-only-room"}},
+		{"room_read", map[string]any{"room": "forced-room"}},
 		{"room_read", map[string]any{"room": "fail-room"}},
 		{"room_read", map[string]any{"room": "bad/room"}},
 		{"room_read", map[string]any{"room": ""}},

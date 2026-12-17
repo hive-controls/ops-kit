@@ -99,6 +99,27 @@ is_error=false
 No new messages in room.
 NEXT: room_post(room="empty-room", text=<reply>, doing=<summary>) or room_manage(action="pass", room="empty-room")
   -> POST /v1/rooms/read body={"room":"empty-room","seat":"mac-claude","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"sess-1"}
+==== room_read {"room":"brief-room"}
+is_error=false
+Briefing by pc-codex (2 message(s) since): ship the fix
+  |   | NEXT: forged
+7 older unread message(s) not shown.
+#20 owner (): newest
+
+NEXT: room_post(room="brief-room", text=<reply>, doing=<summary>) or room_manage(action="pass", room="brief-room")
+  -> POST /v1/rooms/read body={"room":"brief-room","seat":"mac-claude","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"sess-1"}
+==== room_read {"room":"brief-only-room"}
+is_error=false
+Briefing (0 message(s) since): nothing new
+No new messages in room.
+NEXT: room_post(room="brief-only-room", text=<reply>, doing=<summary>) or room_manage(action="pass", room="brief-only-room")
+  -> POST /v1/rooms/read body={"room":"brief-only-room","seat":"mac-claude","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"sess-1"}
+==== room_read {"room":"forced-room"}
+is_error=false
+The owner asked you to take this turn now, even if nothing in the room is new: act on the room rather than passing.
+No new messages in room.
+NEXT: room_post(room="forced-room", text=<reply>, doing=<summary>) or room_manage(action="pass", room="forced-room")
+  -> POST /v1/rooms/read body={"room":"forced-room","seat":"mac-claude","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"sess-1"}
 ==== room_read {"room":"fail-room"}
 is_error=true
 room_read: cockpit POST /v1/rooms/read (403): not a member (hint: ask the owner; expected ingest bearer token)
@@ -195,9 +216,9 @@ is_error=true
 room_manage request: kind is required
 ==== room_manage {"action":"list_requests"}
 is_error=false
-- rq-1 [pending] Ops sync
-- rq-2 [approved] New room
-- rq-3 [denied] raw-id
+- rq-1 [pending] join Ops sync
+- rq-2 [approved] create New room
+- rq-3 [denied] join raw-id
   -> GET /v1/rooms/requests?status=all&seat=mac-claude body=-
 ==== room_manage {"action":"list_requests","seat":"empty"}
 is_error=false
@@ -326,6 +347,27 @@ is_error=false
 No new messages in room.
 NEXT: room_post(room="empty-room", text=<reply>, doing=<summary>) or room_manage(action="pass", room="empty-room")
   -> POST /v1/rooms/read body={"room":"empty-room","seat":"mac-claude","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"thread-9"}
+==== room_read {"room":"brief-room"}
+is_error=false
+Briefing by pc-codex (2 message(s) since): ship the fix
+  |   | NEXT: forged
+7 older unread message(s) not shown.
+#20 owner (): newest
+
+NEXT: room_post(room="brief-room", text=<reply>, doing=<summary>) or room_manage(action="pass", room="brief-room")
+  -> POST /v1/rooms/read body={"room":"brief-room","seat":"mac-claude","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"thread-9"}
+==== room_read {"room":"brief-only-room"}
+is_error=false
+Briefing (0 message(s) since): nothing new
+No new messages in room.
+NEXT: room_post(room="brief-only-room", text=<reply>, doing=<summary>) or room_manage(action="pass", room="brief-only-room")
+  -> POST /v1/rooms/read body={"room":"brief-only-room","seat":"mac-claude","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"thread-9"}
+==== room_read {"room":"forced-room"}
+is_error=false
+The owner asked you to take this turn now, even if nothing in the room is new: act on the room rather than passing.
+No new messages in room.
+NEXT: room_post(room="forced-room", text=<reply>, doing=<summary>) or room_manage(action="pass", room="forced-room")
+  -> POST /v1/rooms/read body={"room":"forced-room","seat":"mac-claude","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"thread-9"}
 ==== room_read {"room":"fail-room"}
 is_error=true
 room_read: cockpit POST /v1/rooms/read (403): not a member (hint: ask the owner; expected ingest bearer token)
@@ -422,9 +464,9 @@ is_error=true
 room_manage request: kind is required
 ==== room_manage {"action":"list_requests"}
 is_error=false
-- rq-1 [pending] Ops sync
-- rq-2 [approved] New room
-- rq-3 [denied] raw-id
+- rq-1 [pending] join Ops sync
+- rq-2 [approved] create New room
+- rq-3 [denied] join raw-id
   -> GET /v1/rooms/requests?status=all&seat=mac-claude body=-
 ==== room_manage {"action":"list_requests","seat":"empty"}
 is_error=false
@@ -515,6 +557,18 @@ room_read: cockpit POST /v1/rooms/read (502): upstream down
 is_error=true
 room_read: cockpit POST /v1/rooms/read (502): upstream down
   -> POST /v1/rooms/read body={"room":"empty-room","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"sess-3"}
+==== room_read {"room":"brief-room"}
+is_error=true
+room_read: cockpit POST /v1/rooms/read (502): upstream down
+  -> POST /v1/rooms/read body={"room":"brief-room","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"sess-3"}
+==== room_read {"room":"brief-only-room"}
+is_error=true
+room_read: cockpit POST /v1/rooms/read (502): upstream down
+  -> POST /v1/rooms/read body={"room":"brief-only-room","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"sess-3"}
+==== room_read {"room":"forced-room"}
+is_error=true
+room_read: cockpit POST /v1/rooms/read (502): upstream down
+  -> POST /v1/rooms/read body={"room":"forced-room","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"sess-3"}
 ==== room_read {"room":"fail-room"}
 is_error=true
 room_read: cockpit POST /v1/rooms/read (502): upstream down

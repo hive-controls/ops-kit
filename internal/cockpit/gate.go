@@ -70,6 +70,8 @@ func capabilityOfRoute(route string) string {
 	switch {
 	case p == cockpitapi.RouteBusMessages || strings.HasPrefix(p, "/v1/bus/"):
 		return cockpitapi.CapabilityBus
+	case p == cockpitapi.RouteRoomsOwner || strings.HasPrefix(p, cockpitapi.RouteRoomsOwner+"/"):
+		return cockpitapi.CapabilityRoomsOwner
 	case p == cockpitapi.RouteRooms || strings.HasPrefix(p, cockpitapi.RouteRooms+"/"):
 		return cockpitapi.CapabilityRooms
 	case p == cockpitapi.RouteMemory || strings.HasPrefix(p, cockpitapi.RouteMemory+"/"):
@@ -171,6 +173,25 @@ func formatHandshakeAge(d time.Duration) string {
 	default:
 		return fmt.Sprintf("%dh%02dm", int(d.Hours()), int(d.Minutes())%60)
 	}
+}
+
+// Advertises is the strict reading of the handshake, for a feature that is used
+// only when the Cockpit has said it serves it (Offers is the lenient one, for a
+// route every older server served too): nil only when the full-form meta lists
+// capability, otherwise a *NotServedError. It reads the cache under dataDir and
+// re-checks a refusal the way every gate does (decideWithRefresh): a cache that
+// is missing or older than HandshakeRefreshInterval is fetched once, under
+// HandshakeProbeTimeout and ctx, and a failed fetch refuses.
+func Advertises(ctx context.Context, c *Client, dataDir, capability string) error {
+	if c == nil || !c.Configured() {
+		return ErrUnconfigured
+	}
+	return c.decideWithRefresh(ctx, dataDir, func(hs Handshake) error {
+		if hs.Capable(capability) {
+			return nil
+		}
+		return &NotServedError{Capability: capability, Reason: fmt.Sprintf("this Cockpit does not advertise capability %q", capability)}
+	})
 }
 
 // HandshakeProbeTimeout bounds the one live GET /v1/meta a probe makes. It is

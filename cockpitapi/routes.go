@@ -102,6 +102,8 @@ const (
 	// RouteRoomsJoin: POST, machine tier. Body RoomTarget, reply RoomActionResponse.
 	RouteRoomsJoin = "/v1/rooms/join"
 	// RouteRoomsLeave: POST, machine tier. Body RoomTarget, reply RoomActionResponse.
+	// Leaving ends the seat's running turn in the room as RoomOwnerRemoveMember
+	// says (contract 1.6).
 	RouteRoomsLeave = "/v1/rooms/leave"
 	// RouteRoomsPass: POST, machine tier. Body RoomTarget, reply RoomActionResponse.
 	RouteRoomsPass = "/v1/rooms/pass"
@@ -115,6 +117,9 @@ const (
 	// and QuerySeat. Returns RoomRequestListResponse.
 	RouteRoomsRequests = "/v1/rooms/requests"
 	// RouteRoomsRequestConfirm: POST, machine tier. Body ConfirmRoomRequest, reply RoomActionResponse.
+	// It is a seat route of capability CapabilityRooms (the kit's client sends it with the machine
+	// token, as room_manage confirm), not an owner action: the owner decides a request with
+	// RoomOwnerConfirmRequest and RoomOwnerDenyRequest (capability CapabilityRoomsOwner).
 	RouteRoomsRequestConfirm = "/v1/rooms/request/confirm"
 	// RouteRoomsReact: POST, machine tier. Body ReactRoomRequest, reply RoomActionResponse.
 	RouteRoomsReact = "/v1/rooms/react"

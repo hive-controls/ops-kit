@@ -90,6 +90,18 @@ const (
 // lists it in Mentions and as the Author of an owner's message.
 const OwnerMention = "owner"
 
+// ReservedHandle reports whether h is one of the handles no seat may take, as
+// its handle or its alias: OwnerMention, "all", "here" and "you" (contract 1.6
+// adds "you", which a person's client may use for the owner). The list is
+// part of the contract; a server refuses each of them (TakeSeatRequest).
+func ReservedHandle(h string) bool {
+	switch h {
+	case OwnerMention, "all", "here", "you":
+		return true
+	}
+	return false
+}
+
 // Ask states, RoomMessageRecord.Ask: a seat's message that mentions OwnerMention
 // is open until it is answered, by a later message from the owner that mentions
 // the asking seat ("@handle"), or dismissed (RoomOwnerDismiss). An owner message
@@ -127,6 +139,11 @@ const (
 // A turn that has been running for more than 20 minutes with no result is
 // expired: a GET reports it as failed (with a reason saying so), and the next
 // write that touches the room stores that. No GET writes anything.
+// A queued turn whose seat has not checked in for 24 hours is cancelled, with a
+// reason saying so, reported and stored the same way (contract 1.6). Checking
+// in is a poll seat's own read or wait, and for a t3 seat a relay claim by its
+// machine; a queued turn is never handed to a seat that has been away that
+// long.
 // Times are RFC 3339 UTC and empty until the event happens. Reason says why a
 // turn ended without a reply (at most 160 bytes).
 type RoomTurn struct {

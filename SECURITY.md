@@ -19,11 +19,11 @@ Include the `opskit` version (`opskit --version`), your operating system and har
 
 It protects three kinds of target. The threat model is in [ADR-0009](docs/adr/0009-policy-floor-shell-analysis.md), Decision 1.
 
-- **The guard's own files and the commands that grant approvals** (rule `override-tamper`): its override tokens, its trust ledgers and the local daemon's token (limit 9). An agent tool call may not run `opskit override`, `opskit hook trust`, `opskit git-gate trust` or `opskit fleet trust`, however it is wrapped. Asking for their `--help`, and text that only mentions them (`echo`, `grep`, a commit message), are allowed. This rule is permanent: no override and no repository setting releases it. The wrappers it sees through are listed in [commands only a person can run](#details-commands-only-a-person-can-run).
+- **The guard's own files and the commands that grant approvals** (rule `override-tamper`): its override tokens, its trust ledgers and the local daemon's token (limit 9). An agent tool call may not run `opskit override`, `opskit hook trust`, `opskit git-gate trust`, `opskit fleet trust` or `opskit room owner`, however it is wrapped. Asking for their `--help`, and text that only mentions them (`echo`, `grep`, a commit message), are allowed. This rule is permanent: no override and no repository setting releases it. The wrappers it sees through are listed in [commands only a person can run](#details-commands-only-a-person-can-run).
 - **Secret files** such as `.env` files, private keys, cloud credential files and `settings.local.json` (rule `secret-file-access`). This rule is permanent too. For shell commands it covers only a fixed list of reader commands (limit 8).
 - **Destructive operations**, each with its own rule: a recursive delete of a [protected delete target](#details-protected-delete-targets) such as a root, the home directory, a system folder, the repository itself or its `.git` folder (`rm -rf src` is allowed), formatting a disk or writing to a raw device, force pushes, deleting a protected branch, a direct push to a protected branch, skipping git hooks, destructive working-tree commands such as `git reset --hard`, a download piped into a shell or interpreter, and shell text the analyser cannot parse or that starts another shell. A single-use override releases each of these. A repository's own config can ask to switch most of them off; that takes effect only once a human has approved it at a terminal on this machine (limit 7).
 
-An override is single use and is bound to one rule and one action. It is minted by `opskit override`. That command, `opskit hook trust`, `opskit git-gate trust` and `opskit fleet trust` run only for a person at a terminal. They check that standard input is a terminal, that no known agent program is a parent process, and that the person types `yes`. [Details and what these checks do not cover](#details-commands-only-a-person-can-run).
+An override is single use and is bound to one rule and one action. It is minted by `opskit override`. That command, `opskit hook trust`, `opskit git-gate trust`, `opskit fleet trust` and `opskit room owner` run only for a person at a terminal. They check that standard input is a terminal, that no known agent program is a parent process, and that the person types `yes`. [Details and what these checks do not cover](#details-commands-only-a-person-can-run).
 
 `opskit git-gate` is a separate check at `git commit` and `git push` time. It looks at the staged content of a commit and, for a public repository or when you configure a private word list, at everything a push would publish.
 
@@ -48,7 +48,7 @@ If you find a command that gets past the floor, please report it privately as ab
 Each part below says what is protected, how the check decides, and what is not covered.
 ### Details: commands only a person can run
 
-**What is protected.** Four commands grant what the floor withholds: `opskit override`, `opskit hook trust`, `opskit git-gate trust` (including `--policy`) and `opskit fleet trust`. An override they mint is single use and bound to one rule and one action.
+**What is protected.** Four commands grant what the floor withholds: `opskit override`, `opskit hook trust`, `opskit git-gate trust` (including `--policy`) and `opskit fleet trust`. An override they mint is single use and bound to one rule and one action. A fifth, `opskit room owner`, acts as the owner of a Cockpit's rooms with the admin token, in every one of its actions; it is one of the human-only commands and has the same checks.
 
 **How it decides.** An agent tool call (rule `override-tamper`, permanent):
 
@@ -59,9 +59,9 @@ The commands themselves run only for a person. All three checks must pass:
 
 1. **Terminal.** Standard input must be a terminal: a console, a terminal device, or a Git Bash terminal. The null device, a file or a pipe is not one.
 2. **No agent parent.** No known agent program, or one of its helper processes, may be among the parent processes. The Windows sandbox service that Codex runs commands through is one such helper. A terminal built into an agent app (T3 Code's, for example) is refused. Run these commands from a terminal that no agent app started, such as Windows Terminal, Terminal.app or a Linux terminal emulator. If the parent processes cannot be checked, the command is refused.
-3. **Typed `yes`.** After showing what it grants, the command asks the person to type `yes`. Anything else, an empty line or the end of input grants nothing. No flag or environment variable skips the question.
+3. **Typed `yes`.** After showing what it grants or will do, the command asks the person to type `yes`. Anything else, an empty line or the end of input grants nothing. No flag or environment variable skips the question.
 
-The third check is what stops a program that opens a console of its own, such as a hidden `Start-Process` window or a process whose agent parent has exited. That console passes the first two checks, but nobody is there to type.
+The third check is what stops a program that opens a console of its own, such as a hidden `Start-Process` window or a process whose agent parent has exited. That console passes the first two checks, but nobody is there to type. This is also what stops such a program from running an `opskit room owner` action: every action shows what it will do and asks for `yes`.
 
 **Not covered.**
 

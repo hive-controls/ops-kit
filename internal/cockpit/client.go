@@ -769,6 +769,20 @@ func (c *Client) ReactRoom(ctx context.Context, target cockpitapi.RoomTarget, se
 	return resp, err
 }
 
+// RoomOwner sends one owner action, POST /v1/rooms/owner/<action>, with the admin
+// token (cockpit.admin_token_ref): the owner tier a machine token never has. It is
+// not retried: a send carries its own idempotency id, so its caller retries it.
+func (c *Client) RoomOwner(ctx context.Context, action string, req cockpitapi.RoomOwnerRequest) (cockpitapi.RoomOwnerResponse, error) {
+	var resp cockpitapi.RoomOwnerResponse
+	if c == nil {
+		return resp, ErrUnconfigured
+	}
+	err := c.doJSONAuth(ctx, "admin", func(force bool) (string, error) {
+		return c.getAdminToken(ctx, force)
+	}, c.cfg.APIURL, http.MethodPost, cockpitapi.RouteRoomsOwner+"/"+url.PathEscape(action), req, &resp)
+	return resp, err
+}
+
 // RelayClaim polls POST /v1/rooms/relay/claim as machine heartbeat + turn claim.
 func (c *Client) RelayClaim(ctx context.Context, payload cockpitapi.RelayClaimRequest) ([]cockpitapi.RelayTurn, error) {
 	var resp cockpitapi.RelayClaimResponse

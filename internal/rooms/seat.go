@@ -44,12 +44,20 @@ func (s *Session) Read(ctx context.Context, in ReadInput) (string, error) {
 	var sb strings.Builder
 	if resp.Text != "" {
 		sb.WriteString(SanitizePeerText(resp.Text))
-	} else if len(resp.Messages) > 0 {
+	} else {
+		if resp.TurnTrigger == cockpitapi.TurnTriggerOwner {
+			sb.WriteString(OwnerAsked + "\n")
+		}
+		sb.WriteString(briefLine(resp.Brief))
+		if resp.Skipped > 0 {
+			fmt.Fprintf(&sb, "%d older unread message(s) not shown.\n", resp.Skipped)
+		}
+		if len(resp.Messages) == 0 {
+			sb.WriteString("No new messages in room.")
+		}
 		for _, m := range resp.Messages {
 			sb.WriteString(FormatMessage(m))
 		}
-	} else {
-		sb.WriteString("No new messages in room.")
 	}
 	sb.WriteByte('\n')
 	if in.SinceSeq != nil || in.Headers {
