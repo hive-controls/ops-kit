@@ -224,6 +224,9 @@ func (s *Session) Manage(ctx context.Context, in ManageInput) (string, error) {
 		}
 		return FormatList(rooms, in.Listed) + s.nextLine(s.seatOrPlaceholder(in.Seat), nil, true), nil
 	case "join", "leave", "pass", "brief", "pin", "react", "busy":
+		if action == "join" && strings.EqualFold(strings.TrimSpace(in.Kind), "create") {
+			return "", errors.New("room_manage join: join enters a room that exists; " + askForRoom)
+		}
 		return s.act(ctx, action, in)
 	case "accept":
 		return s.accept(ctx, in)
@@ -302,7 +305,10 @@ func (s *Session) Manage(ctx context.Context, in ManageInput) (string, error) {
 }
 
 func (s *Session) register(ctx context.Context, in ManageInput) (string, error) {
-	wakeKind, wakeAddr := s.wake()
+	wakeKind, wakeAddr, err := s.wake()
+	if err != nil {
+		return "", fmt.Errorf("room_manage register: %w", err)
+	}
 	repo, err := s.Project(ctx)
 	if err != nil {
 		return "", fmt.Errorf("room_manage register: %w", err)

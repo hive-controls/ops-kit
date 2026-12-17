@@ -51,11 +51,12 @@ func validCode(code string) bool {
 const startHow = "Give each line only to the session you start for it, as its first message: a T3 thread, or a terminal session, which keeps its seat with `opskit wait`. Never post a line or a code in the room. If you cannot start sessions, tell @owner which seats wait; the owner copies each line in the Cockpit page (\"Copy start line\"). A line works once, on its machine, until it expires."
 
 // youLead tells the reader that it leads the room and what that means.
-const youLead = "You lead this room: members' @owner questions come to you first. A question only the owner can decide is never yours, also when a member asks you without @owner: pass it on with forward=<seq> if it is listed, else ask @owner yourself, in the room only, not also in your session. Mention @owner only with such a question, or with the result the owner asked for."
+const youLead = "You lead this room: members' @owner questions come to you first. Pass on what only the owner can decide (forward=<seq>, else ask @owner in the room); never decide it, and never ask it again. [ask to the owner] needs nothing from you. Give @owner the final result once."
 
 // memberAsks tells a member who is not the lead how to ask the owner: as
-// usual, with @owner; the lead named sees it first.
-const memberAsks = "Ask the owner with @owner; the lead @%s sees it first and answers or passes it on.\n"
+// usual, with @owner; the lead named sees it first. Results go to the lead,
+// or each one would wait on the owner as a question.
+const memberAsks = "Ask the owner with @owner; the lead @%[1]s sees it first and answers or passes it on. Give your results to @%[1]s, not to @owner.\n"
 
 // passOn is how the lead handles an ask: shown above the asks that wait.
 const passOn = "If a question is the owner's to decide, pass it on with its call below; do not decide it. Otherwise answer the asker by mentioning them."
@@ -117,7 +118,10 @@ func (s *Session) accept(ctx context.Context, in ManageInput) (string, error) {
 	if err := s.invitesServed(ctx); err != nil {
 		return fail(err)
 	}
-	wakeKind, wakeAddr := s.wake()
+	wakeKind, wakeAddr, err := s.wake()
+	if err != nil {
+		return fail(err)
+	}
 	repo, err := s.Project(ctx)
 	if err != nil {
 		return fail(err)

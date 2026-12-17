@@ -73,6 +73,15 @@ func (f *inviteCockpit) sent(path string) []string {
 // it a session in a T3 thread.
 func inviteSession(t *testing.T, f *inviteCockpit, t3 bool, caps ...string) *rooms.Session {
 	t.Helper()
+	if t3 {
+		return threadSession(t, f, "thread-9", caps...)
+	}
+	return threadSession(t, f, "", caps...)
+}
+
+// threadSession is inviteSession in the T3 thread id, or in none for "".
+func threadSession(t *testing.T, f *inviteCockpit, id string, caps ...string) *rooms.Session {
+	t.Helper()
 	client, _ := clientFor(t, f.handle)
 	dir := t.TempDir()
 	meta := &cockpitapi.Meta{ContractVersion: cockpitapi.ContractVersion, ServerVersion: "2.0.0", Mode: cockpitapi.MetaModeFleet, Capabilities: caps}
@@ -86,8 +95,8 @@ func inviteSession(t *testing.T, f *inviteCockpit, t3 bool, caps ...string) *roo
 		Runtime:   func() string { return "claude" },
 		SessionID: func() string { return "sess-1" },
 		Env: func(k string) (string, bool) {
-			if t3 && k == "T3CODE_THREAD_ID" {
-				return "thread-9", true
+			if id != "" && k == "T3CODE_THREAD_ID" {
+				return id, true
 			}
 			return "", false
 		},
@@ -117,6 +126,34 @@ func TestStartLineIsOneLineInFixedWords(t *testing.T) {
 
 // accept takes the seat as register does: same session key, wake kind and NEXT
 // line, then the room, its purpose, the lead and the task.
+// A seat takes a T3 thread id only if this machine's T3 adapter can wake it:
+// a delegated child's id is taken; one the adapter refuses is refused at accept
+// and register, before anything is sent, with the way to start instead.
+func TestAcceptAndRegisterTakeOnlyAWakeableThread(t *testing.T) {
+	child := "thread:delegated-task:command%3Amcp%3A0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0%3Adelegate-task%3A1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"
+	f := &inviteCockpit{}
+	if _, err := threadSession(t, f, child, v17...).Manage(context.Background(), rooms.ManageInput{Action: "accept", Code: "Zx9-k_2"}); err != nil {
+		t.Fatal(err)
+	}
+	var req cockpitapi.AcceptInviteRequest
+	_ = json.Unmarshal([]byte(f.sent(cockpitapi.RouteRoomsAccept)[0]), &req)
+	if req.WakeKind != cockpitapi.WakeKindT3 || req.WakeAddress != child {
+		t.Errorf("accept of a delegated child sent %q %q", req.WakeKind, req.WakeAddress)
+	}
+	for _, bad := range []string{"thread%zz", "thread:" + strings.Repeat("a", 300)} {
+		f := &inviteCockpit{}
+		s := threadSession(t, f, bad, v17...)
+		for _, in := range []rooms.ManageInput{{Action: "accept", Code: "Zx9-k_2"}, {Action: "register"}} {
+			if _, err := s.Manage(context.Background(), in); err == nil || !strings.Contains(err.Error(), "start the session as a top-level T3 thread, or ask for auto_start") {
+				t.Errorf("%s in thread %.20q: err = %v, want a refusal naming the way to start", in.Action, bad, err)
+			}
+		}
+		if n := len(f.sent(cockpitapi.RouteRoomsAccept)) + len(f.sent(cockpitapi.RouteRoomsSeatsTake)); n != 0 {
+			t.Errorf("a refused thread sent %d requests", n)
+		}
+	}
+}
+
 func TestAcceptTakesTheSeatLikeRegister(t *testing.T) {
 	for _, t3 := range []bool{false, true} {
 		f := &inviteCockpit{}
@@ -141,7 +178,7 @@ func TestAcceptTakesTheSeatLikeRegister(t *testing.T) {
 		if s.Seat() != "impl-a" {
 			t.Errorf("t3=%v: the session holds %q after accept, want impl-a", t3, s.Seat())
 		}
-		for _, want := range []string{"You are @impl-a in room auth (Auth refactor)", "Purpose: split the auth module", "Ask the owner with @owner; the lead @planner sees it first and answers or passes it on.", "Task from @planner: move the token code", `NEXT: call room_read(room="auth")`} {
+		for _, want := range []string{"You are @impl-a in room auth (Auth refactor)", "Purpose: split the auth module", "Ask the owner with @owner; the lead @planner sees it first and answers or passes it on. Give your results to @planner, not to @owner.\n", "Task from @planner: move the token code", `NEXT: call room_read(room="auth")`} {
 			if !strings.Contains(out, want) {
 				t.Errorf("t3=%v: accept answered\n%s\nwithout %q", t3, out, want)
 			}
@@ -247,8 +284,9 @@ func TestInvitesListGivesStartLines(t *testing.T) {
 	}
 }
 
-// invites only lists: a call that carries a request's fields, or an action
-// create, is refused with the call that asks for a room, and sends nothing.
+// invites only lists and join enters a room that exists: invites with a
+// request's fields, join with kind=create, and an action create are refused
+// with the call that asks for a room, and send nothing.
 func TestInvitesWithRequestFieldsNamesTheRequest(t *testing.T) {
 	f := &inviteCockpit{}
 	s := inviteSession(t, f, false, v17...)
@@ -257,13 +295,14 @@ func TestInvitesWithRequestFieldsNamesTheRequest(t *testing.T) {
 		{Action: "invites", Name: "Auth"},
 		{Action: "invites", Invites: []cockpitapi.InviteSpec{{Seat: "impl-a"}}},
 		{Action: "create", Name: "Auth"},
+		{Action: "join", Kind: "create", Name: "Auth"},
 	} {
 		_, err := s.Manage(context.Background(), in)
 		if err == nil || !strings.Contains(err.Error(), "to ask for a room with new seats use action=request, kind=create") {
 			t.Errorf("%+v: err = %v, want it to name action=request, kind=create", in, err)
 		}
 	}
-	if n := len(f.sent(cockpitapi.RouteRoomsSeatInvites)) + len(f.sent(cockpitapi.RouteRoomsRequest)); n != 0 {
+	if n := len(f.sent(cockpitapi.RouteRoomsSeatInvites)) + len(f.sent(cockpitapi.RouteRoomsRequest)) + len(f.sent(cockpitapi.RouteRoomsJoin)); n != 0 {
 		t.Errorf("a refused call sent %d requests", n)
 	}
 }
@@ -295,7 +334,7 @@ func TestReadShowsTheLeadItsAsksAndStartLines(t *testing.T) {
 		"Invited:\n  - @impl-a open on machine m-1, asked by @planner",
 		"#4 impl-b [ask to @planner]: @owner which db?",
 		"#5 planner [passes #4 to the owner]: @owner which db?",
-		"You lead this room: members' @owner questions come to you first. A question only the owner can decide is never yours, also when a member asks you without @owner: pass it on with forward=<seq> if it is listed, else ask @owner yourself, in the room only, not also in your session. Mention @owner only with such a question, or with the result the owner asked for.\n",
+		"You lead this room: members' @owner questions come to you first. Pass on what only the owner can decide (forward=<seq>, else ask @owner in the room); never decide it, and never ask it again. [ask to the owner] needs nothing from you. Give @owner the final result once.\n",
 		"Waiting for your answer. If a question is the owner's to decide, pass it on with its call below; do not decide it.",
 		"  - #2 @impl-a asks the owner: which\n    pass on: room_post(room=\"auth\", forward=2, text=..., doing=...)\n",
 		"  - #4 @impl-b asks the owner: which db?\n    pass on: room_post(room=\"auth\", forward=4, text=..., doing=...)\n",
@@ -443,7 +482,7 @@ func TestAnAskToTheOwnerIsTaggedForTheLead(t *testing.T) {
 		t.Fatalf("a member's read is tagged:\n%s", out)
 	}
 	// A member is told to ask the owner as usual, not to address the lead.
-	if !strings.Contains(out, "Ask the owner with @owner; the lead @coord sees it first and answers or passes it on.\n") || strings.Contains(out, "Lead: @coord") {
+	if !strings.Contains(out, "Ask the owner with @owner; the lead @coord sees it first and answers or passes it on. Give your results to @coord, not to @owner.\n") || strings.Contains(out, "Lead: @coord") {
 		t.Errorf("a member's first read does not tell it to ask with @owner:\n%s", out)
 	}
 }
