@@ -164,6 +164,10 @@ var brokenRules = []struct{ rule, caseName string }{
 	{"end-always-silent", "close-remove-and-leave-end-a-running-turn"},
 	{"confirm-create-needs-every-seat", "confirming-a-create-skips-seats-deleted-since"},
 	{"delete-seat-keeps-requests", "deleting-a-seat-denies-its-pending-requests"},
+	{"approve-join-queues-nothing", "approving-a-request-wakes-the-seat-that-asked"},
+	{"approve-create-queues-nothing", "approving-a-request-wakes-the-seat-that-asked"},
+	{"approve-queues-mention", "approving-a-request-wakes-the-seat-that-asked"},
+	{"deny-queues-turn", "approving-a-request-wakes-the-seat-that-asked"},
 }
 
 func TestConformanceRoomsCasesFailWhenTheirRuleIsBroken(t *testing.T) {

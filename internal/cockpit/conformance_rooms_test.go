@@ -104,6 +104,7 @@ func (s *suite) roomsOwnerCases() []roomCase {
 		{"close-remove-and-leave-end-a-running-turn", append([]string{cockpitapi.CapabilityRooms}, owner...), (*suite).caseEndsRunningTurn},
 		{"confirming-a-create-skips-seats-deleted-since", append([]string{cockpitapi.CapabilityRooms}, owner...), (*suite).caseConfirmSkipsDeletedSeats},
 		{"deleting-a-seat-denies-its-pending-requests", append([]string{cockpitapi.CapabilityRooms}, owner...), (*suite).caseDeleteSeatDeniesRequests},
+		{"approving-a-request-wakes-the-seat-that-asked", append([]string{cockpitapi.CapabilityRooms}, owner...), (*suite).caseApprovalWakesTheAsker},
 	}
 }
 
@@ -1678,4 +1679,78 @@ func (s *suite) caseDeleteSeatDeniesRequests(t testT) {
 		}
 	}
 	t.Errorf("request %s is not listed after its seat was deleted", resp.Request.ID)
+}
+
+// caseApprovalWakesTheAsker: approving a request queues a turn with the owner's
+// trigger for the seat that asked, in the room it joined or made, so a poll seat
+// whose wait is held when the owner approves is answered with that room, and its
+// read starts the turn although nothing in the room is new. A denied request
+// queues nothing.
+func (s *suite) caseApprovalWakesTheAsker(t testT) {
+	c := s.machineClient()
+	listed := s.owner(t, cockpitapi.RoomOwnerCreate, cockpitapi.RoomOwnerRequest{Name: s.uniq("listed"), Purpose: "conformance", Listed: true}).Room
+	if listed == "" {
+		t.Fatal("create answered no room id")
+	}
+	ask := func(seat string, in cockpitapi.RequestRoomPayload) string {
+		t.Helper()
+		in.RoomTarget.Seat = seat
+		resp, err := c.RequestRoom(s.ctx(t), in)
+		if err != nil {
+			t.Fatalf("RequestRoom %s: %v", in.Kind, err)
+		}
+		return resp.Request.ID
+	}
+	// approved holds a wait of the seat, approves the request while it is held, and
+	// requires the wait to name the room the approval answered.
+	approved := func(kind, seat, request string) {
+		t.Helper()
+		type result struct {
+			w   cockpitapi.WatcherInfo
+			err error
+		}
+		ch := make(chan result, 1)
+		go func() {
+			w, err := c.WaitRoom(context.Background(), seat, 20)
+			ch <- result{w, err}
+		}()
+		time.Sleep(200 * time.Millisecond)
+		room := s.owner(t, cockpitapi.RoomOwnerConfirmRequest, cockpitapi.RoomOwnerRequest{Request: request}).Room
+		if room == "" {
+			t.Fatalf("confirm_request of a %s answered no room", kind)
+		}
+		s.trackRoom(room)
+		select {
+		case r := <-ch:
+			if r.err != nil || !contains(r.w.Waiting, room) {
+				t.Errorf("the wait of the seat whose %s was approved while it was held: %+v, %v; want it to name %s", kind, r.w, r.err, room)
+			}
+		case <-time.After(s.waitCapOf() + s.waitSlackOf() + 2*time.Second):
+			t.Fatalf("the wait of the seat whose %s was approved did not return", kind)
+		}
+		resp, err := c.ReadRoom(s.ctx(t), cockpitapi.ReadRoomRequest{RoomTarget: target(room, seat)})
+		if err != nil {
+			t.Fatalf("ReadRoom: %v", err)
+		}
+		if resp.TurnTrigger != cockpitapi.TurnTriggerOwner {
+			t.Errorf("the read of the seat whose %s was approved reported turn_trigger %q, want %q", kind, resp.TurnTrigger, cockpitapi.TurnTriggerOwner)
+		}
+	}
+
+	joiner := s.newSeat(t, cockpitapi.WakeKindPoll)
+	approved("join", joiner, ask(joiner, cockpitapi.RequestRoomPayload{RoomTarget: cockpitapi.RoomTarget{Room: listed}, Kind: cockpitapi.RequestKindJoin}))
+	creator := s.newSeat(t, cockpitapi.WakeKindPoll)
+	approved("create", creator, ask(creator, cockpitapi.RequestRoomPayload{Kind: cockpitapi.RequestKindCreate, Name: s.uniq("proposed"), Purpose: "conformance"}))
+
+	refused := s.newSeat(t, cockpitapi.WakeKindPoll)
+	id := ask(refused, cockpitapi.RequestRoomPayload{RoomTarget: cockpitapi.RoomTarget{Room: listed}, Kind: cockpitapi.RequestKindJoin})
+	s.owner(t, cockpitapi.RoomOwnerDenyRequest, cockpitapi.RoomOwnerRequest{Request: id})
+	if w, err := c.WaitRoom(s.ctx(t), refused, 1); err != nil || len(w.Waiting) != 0 {
+		t.Errorf("the wait of a seat whose request was denied: %+v, %v; want nothing waiting", w, err)
+	}
+	for _, tu := range s.detail(t, listed).Turns {
+		if tu.Seat == refused {
+			t.Errorf("a denied request queued turn %+v", tu)
+		}
+	}
 }
