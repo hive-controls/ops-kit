@@ -1068,6 +1068,9 @@ func (f *roomsFake) owner(w http.ResponseWriter, r *http.Request, who fkWho, act
 		out := cockpitapi.RoomOwnerResponse{}
 		if action == cockpitapi.RoomOwnerDenyRequest {
 			q.Status, q.Reason = cockpitapi.RequestStatusDenied, in.Reason
+			if f.brk["deny-queues-turn"] && f.rooms[q.Room] != nil {
+				f.turns = append(f.turns, &fkTurn{id: int64(len(f.turns) + 1), room: q.Room, seat: q.Seat, status: cockpitapi.TurnQueued, trigger: cockpitapi.TurnTriggerOwner})
+			}
 		} else if out.Room = f.approve(w, q); out.Room == "" {
 			return
 		}
@@ -1151,6 +1154,9 @@ func (f *roomsFake) approve(w http.ResponseWriter, q *cockpitapi.RoomRequestSumm
 			room.members = append(room.members, q.Seat)
 		}
 		q.Status = cockpitapi.RequestStatusApproved
+		if !f.brk["approve-join-queues-nothing"] {
+			f.ownerTurn(room, q.Seat)
+		}
 		return room.id
 	default:
 		id := slug(q.Name)
@@ -1170,6 +1176,23 @@ func (f *roomsFake) approve(w http.ResponseWriter, q *cockpitapi.RoomRequestSumm
 		}
 		f.rooms[id] = nr
 		q.Status = cockpitapi.RequestStatusApproved
+		if !f.brk["approve-create-queues-nothing"] {
+			f.ownerTurn(nr, q.Seat)
+		}
 		return id
 	}
+}
+
+// ownerTurn queues the turn an approval gives the seat that asked, as an owner's
+// mention would: none in a room that is not open, and none when the seat has one
+// queued there already.
+func (f *roomsFake) ownerTurn(room *fkRoom, seat string) {
+	if room.status != cockpitapi.RoomStatusOpen || !room.member(seat) || f.queued(room.id, seat) != nil {
+		return
+	}
+	trigger := cockpitapi.TurnTriggerOwner
+	if f.brk["approve-queues-mention"] {
+		trigger = cockpitapi.TurnTriggerMention
+	}
+	f.turns = append(f.turns, &fkTurn{id: int64(len(f.turns) + 1), room: room.id, seat: seat, status: cockpitapi.TurnQueued, trigger: trigger})
 }

@@ -306,3 +306,33 @@ func TestWaitFiltersServerTextOnTheTerminal(t *testing.T) {
 		t.Errorf("stderr carries the server's text raw: %q", errw.String())
 	}
 }
+
+// Every answer of a wait ends in the NEXT line an agent acts on: a wake names the
+// room to read (only a safe id: it came from a server), and no wake says to wait
+// again and where the owner's answer to a request is, since a denial wakes nobody.
+func TestWaitTellsTheAgentWhatToDoNext(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		res  waitOutcome
+		next string
+	}{
+		{"cockpit wake", waitOutcome{Source: "cockpit", Woken: true, Seat: "s", Waiting: []string{"r1", "r2"}}, `NEXT: room_read(room="r1")`},
+		{"daemon wake", waitOutcome{Source: "daemon", Woken: true, Seat: "s", Seq: 4, Room: "r3", Reason: "mention"}, `NEXT: room_read(room="r3")`},
+		{"unsafe room id", waitOutcome{Source: "cockpit", Woken: true, Seat: "s", Waiting: []string{"../r"}}, ""},
+		{"daemon wake with no room", waitOutcome{Source: "daemon", Woken: true, Seat: "s", Seq: 4}, ""},
+		{"no wake", waitOutcome{Source: "cockpit", Seat: "s", TimedOut: true}, waitAgainLine},
+	} {
+		var out bytes.Buffer
+		writeWaitText(&out, c.res)
+		lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+		switch {
+		case c.next == "" && (len(lines) != 1 || strings.Contains(out.String(), "NEXT")):
+			t.Errorf("%s: %q, want one line and no NEXT", c.name, out.String())
+		case c.next != "" && (len(lines) != 2 || lines[1] != c.next):
+			t.Errorf("%s: %q, want its second and last line %q", c.name, out.String(), c.next)
+		}
+	}
+	if !strings.Contains(waitAgainLine, `room_manage(action="list_requests")`) || strings.Contains(waitAgainLine, "\n") {
+		t.Errorf("the no-wake line must name list_requests on one line: %q", waitAgainLine)
+	}
+}

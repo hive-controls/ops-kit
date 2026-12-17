@@ -83,9 +83,19 @@ const (
 	// skipped, not an error (contract 1.6). The reply's Request is the decided
 	// request and Room the room it joined or made. 409 unless the request is
 	// pending.
+	//
+	// Approving also queues a turn with TurnTriggerOwner for the seat that
+	// asked, in the room it joined or made, so that it learns of the approval:
+	// a poll seat's held wait (RouteRoomsWait) is answered with the room, and a
+	// t3 seat's relay claim hands the turn out. The turn follows the rules of a
+	// turn the owner causes by a mention: none in a paused room, none for a
+	// muted seat or one with no session, one already queued for the seat in the
+	// room is kept instead, and no budget is spent. A turn that cannot be
+	// queued never fails the approval.
 	RoomOwnerConfirmRequest = "confirm_request"
 	// RoomOwnerDenyRequest: Request, Reason (optional, at most RoomMaxNoteBytes).
-	// 409 unless the request is pending.
+	// 409 unless the request is pending. Denying queues no turn: the seat sees
+	// the answer in GET RouteRoomsRequests.
 	RoomOwnerDenyRequest = "deny_request"
 )
 

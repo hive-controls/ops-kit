@@ -273,42 +273,9 @@ func FormatRequests(reqs []cockpitapi.RoomRequestSummary) string {
 func FormatTranscript(t Transcript) string {
 	var sb strings.Builder
 	d := t.Room
-	fmt.Fprintf(&sb, "Room %s  %s [%s]", d.Room.ID, d.Room.Name, nonEmptyOr(d.Room.State, d.Room.Status))
-	if d.TurnBudget != nil && d.TurnsUsed != nil {
-		fmt.Fprintf(&sb, "  turns %d of %d used", *d.TurnsUsed, *d.TurnBudget)
-	}
-	if d.LastSeq > 0 {
-		fmt.Fprintf(&sb, "  last #%d", d.LastSeq)
-	}
-	sb.WriteByte('\n')
-	if d.Room.Purpose != "" {
-		fmt.Fprintf(&sb, "Purpose: %s\n", SanitizePeerText(d.Room.Purpose))
-	}
+	sb.WriteString(roomTitle(d))
 	sb.WriteString(briefLine(d.Brief))
-	members := d.Members
-	if len(members) == 0 {
-		members = d.Room.Members
-	}
-	if len(members) > 0 {
-		sb.WriteString("Members:\n")
-		for _, m := range members {
-			fmt.Fprintf(&sb, "  - %s", m.Handle)
-			if m.State != "" {
-				fmt.Fprintf(&sb, " [%s", m.State)
-				if m.StateDetail != "" {
-					fmt.Fprintf(&sb, ": %s", m.StateDetail)
-				}
-				sb.WriteByte(']')
-			}
-			if m.BusyUntil != "" {
-				fmt.Fprintf(&sb, " busy until %s", m.BusyUntil)
-			}
-			if m.Doing != "" {
-				fmt.Fprintf(&sb, " — %s", SanitizePeerText(m.Doing))
-			}
-			sb.WriteByte('\n')
-		}
-	}
+	sb.WriteString(memberLines(d, ""))
 	if len(d.Prompts) > 0 {
 		sb.WriteString("Waiting on the owner:\n")
 		for _, p := range d.Prompts {
@@ -352,6 +319,83 @@ func FormatTranscript(t Transcript) string {
 		sb.WriteString(FormatMessage(m))
 	}
 	return strings.TrimRight(sb.String(), "\n")
+}
+
+// FormatIntro is what a seat is told of a room the first time it reads it in a
+// session: the room, its purpose and its members with who each is, the reader's
+// own seat marked. The briefing is not in it: the seat's read carries it.
+func FormatIntro(d cockpitapi.RoomDetailResponse, self string) string {
+	return roomTitle(d) + memberLines(d, self)
+}
+
+// roomTitle is the room's first line (id, name, state, turns used, newest seq)
+// and its purpose, each line ending in a newline.
+func roomTitle(d cockpitapi.RoomDetailResponse) string {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "Room %s  %s [%s]", d.Room.ID, redact.OneLine(d.Room.Name), nonEmptyOr(d.Room.State, d.Room.Status))
+	if d.TurnBudget != nil && d.TurnsUsed != nil {
+		fmt.Fprintf(&sb, "  turns %d of %d used", *d.TurnsUsed, *d.TurnBudget)
+	}
+	if d.LastSeq > 0 {
+		fmt.Fprintf(&sb, "  last #%d", d.LastSeq)
+	}
+	sb.WriteByte('\n')
+	if d.Room.Purpose != "" {
+		fmt.Fprintf(&sb, "Purpose: %s\n", SanitizePeerText(d.Room.Purpose))
+	}
+	return sb.String()
+}
+
+// memberLines lists the room's members, one line each: the handle, "(you)" for
+// self, who the seat is (runtime, repository, lane, alias, each kept to one line),
+// its state and what it is doing. "" when the room reports none.
+func memberLines(d cockpitapi.RoomDetailResponse, self string) string {
+	members := d.Members
+	if len(members) == 0 {
+		members = d.Room.Members
+	}
+	if len(members) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString("Members:\n")
+	for _, m := range members {
+		fmt.Fprintf(&sb, "  - %s", m.Handle)
+		if self != "" && strings.EqualFold(m.Handle, self) {
+			sb.WriteString(" (you)")
+		}
+		var who []string
+		for _, v := range []string{m.Runtime, m.Repo, labelled("lane", m.Lane), labelled("alias", m.Alias)} {
+			if v = redact.OneLine(v); v != "" {
+				who = append(who, v)
+			}
+		}
+		if len(who) > 0 {
+			fmt.Fprintf(&sb, " (%s)", strings.Join(who, ", "))
+		}
+		if m.State != "" {
+			fmt.Fprintf(&sb, " [%s", m.State)
+			if m.StateDetail != "" {
+				fmt.Fprintf(&sb, ": %s", m.StateDetail)
+			}
+			sb.WriteByte(']')
+		}
+		if m.BusyUntil != "" {
+			fmt.Fprintf(&sb, " busy until %s", m.BusyUntil)
+		}
+		if m.Doing != "" {
+			fmt.Fprintf(&sb, " — %s", SanitizePeerText(m.Doing))
+		}
+		sb.WriteByte('\n')
+	}
+	return sb.String()
+}
+
+func labelled(label, v string) string {
+	if strings.TrimSpace(v) == "" {
+		return ""
+	}
+	return label + " " + v
 }
 
 // briefLine is a room's briefing as the detail view and room_read show it, its

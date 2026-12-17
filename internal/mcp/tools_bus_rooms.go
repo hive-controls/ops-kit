@@ -512,7 +512,7 @@ func registerRoomTools(srv *Server, d *ServerDeps) {
 
 	srv.RegisterTool(ToolDef{
 		Name:        "room_post",
-		Description: "Post a message with a status summary (doing) to a Cockpit chat room.",
+		Description: "Post a message with a status summary (doing) to a Cockpit chat room. @name wakes that seat and @owner asks the owner; write a name you only refer to without the @.",
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"room", "text", "doing"},
@@ -553,8 +553,7 @@ func registerRoomTools(srv *Server, d *ServerDeps) {
 			"properties": map[string]any{
 				"action":     map[string]any{"type": "string", "enum": []string{"register", "list", "join", "leave", "brief", "busy", "pass", "pin", "react", "request", "list_requests", "confirm"}},
 				"room":       map[string]any{"type": "string"},
-				"seat":       map[string]any{"type": "string"},
-				"handle":     map[string]any{"type": "string"},
+				"seat":       map[string]any{"type": "string", "description": "Your seat's name; register takes it."},
 				"alias":      map[string]any{"type": "string"},
 				"lane":       map[string]any{"type": "string"},
 				"listed":     map[string]any{"type": "boolean"},

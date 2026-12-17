@@ -43,12 +43,14 @@ type SessionDeps struct {
 	Now func() time.Time
 }
 
-// Session is one agent session at a Cockpit: the identity its seat verbs send
-// and the seat handle it learned when it registered.
+// Session is one agent session at a Cockpit: the identity its seat verbs send,
+// the seat handle it learned when it registered, and the rooms it has been
+// introduced to (see Read).
 type Session struct {
 	SessionDeps
-	mu   sync.Mutex
-	seat string
+	mu         sync.Mutex
+	seat       string
+	introduced map[string]bool
 }
 
 // NewSession returns a session over deps.
@@ -110,15 +112,17 @@ func nonEmptyOr(v, fallback string) string {
 	return fallback
 }
 
-func (s *Session) nextLine(seat string, w *cockpitapi.WatcherInfo, afterTurn bool) string {
+// nextLine is the next step an agent is told. waits is true when the seat has nothing left to do here, so it waits;
+// false after an action inside a turn, which still needs its reply or its pass.
+func (s *Session) nextLine(seat string, w *cockpitapi.WatcherInfo, waits bool) string {
 	if !s.hasT3() {
 		if w != nil && len(w.Waiting) > 0 {
 			return fmt.Sprintf("NEXT: turn waiting in room %q -> call room_read(room=%q)", w.Waiting[0], w.Waiting[0])
 		}
-		if afterTurn {
-			return fmt.Sprintf("NEXT: wait for mentions via `opskit wait --seat %s` (or check room_read when woken).", seat)
+		if waits {
+			return fmt.Sprintf("NEXT: run `opskit wait --seat %s --timeout 100`. It returns when a room needs you; run it again when it times out.", seat)
 		}
-		return "NEXT: if finished replying, call room_post or room_manage(action=\"pass\"); otherwise wait for next wake."
+		return "NEXT: if finished replying, call room_post or room_manage(action=\"pass\"); otherwise carry on with your turn."
 	}
 	return "NEXT: nothing more to do; T3 Code delivers your next room mention directly."
 }

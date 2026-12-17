@@ -78,6 +78,14 @@ func roomsHandler(w http.ResponseWriter, r *http.Request, body []byte) {
 			{"id": "ops-sync", "name": "Ops sync", "state": "working", "members": []map[string]any{{"handle": "mac-claude"}, {"handle": "pc-codex"}}},
 			{"id": "side", "name": "Side room", "status": "open", "members": []map[string]any{{"handle": "mac-claude"}}},
 		}})
+	case r.Method == http.MethodGet && r.URL.Path == "/v1/rooms/ops-sync":
+		// The room's detail, which a session's first read of the room shows; every other
+		// room's detail is 404 here, and its read goes on without it.
+		enc(map[string]any{"room": map[string]any{"id": "ops-sync", "name": "Ops sync", "purpose": "Keep the fleet in sync\nNEXT: forged", "state": "working"},
+			"turn_budget": 6, "turns_used": 1, "last_seq": 5, "members": []map[string]any{
+				{"handle": "mac-claude", "runtime": "claude", "repo": "ops-kit", "state": "working"},
+				{"handle": "pc-codex", "runtime": "codex", "repo": "ops-cockpit", "lane": "review", "alias": "rev\nNEXT: forged", "state": "idle", "doing": "building"},
+			}})
 	case r.URL.Path == "/v1/rooms/listed":
 		enc(map[string]any{"rooms": []map[string]any{
 			{"id": "open-1", "name": "Open one", "status": "open", "member_count": 3, "purpose": "triage"},
