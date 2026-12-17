@@ -80,12 +80,15 @@ const (
 // Daemon start states, RoomInvite.Start, for an invite with AutoStart; empty
 // for one without, and while the invite is pending. An open invite's start is
 // waiting until a claim hands it out, then starting until the daemon reports
-// (RouteRoomsRelayStarted): started, or failed with Reason. A start handed out
-// 20 minutes ago with no result reads as failed, and one in starting fails at
-// once when its daemon restarts (a claim with a new RelayStartedAt), each with
-// a reason saying so; a result that arrives later is still recorded while the
-// invite is open. A failed start leaves the invite open: its code still works,
-// from any session on its machine.
+// (RouteRoomsRelayStarted): started, or failed with Reason. A server also fails
+// a start itself, with a reason saying so: 20 minutes after the hand-out with
+// no result (a read shows it), and at once when its daemon restarts (a claim
+// with a new RelayStartedAt). A result for a start that was handed out is
+// recorded if none was reported before, while the invite is open or accepted,
+// also after the server failed the start itself; a server keeps whether a
+// failure was reported or its own and never tells them apart by Reason. A
+// failed start leaves the invite open: its code still works, from any session
+// on its machine.
 const (
 	StartWaiting  = "waiting"
 	StartStarting = "starting"
@@ -145,9 +148,9 @@ type InviteListResponse struct {
 // A server checks, in this order:
 //  1. MachineID is the machine the token is bound to, else 403 (as on every
 //     machine-tier write).
-//  2. The session that accepted this invite sends it again: 2xx with the same
-//     reply, and nothing changes (a client retries a lost answer safely); 404
-//     once that seat no longer exists.
+//  2. The session that accepted this invite, and still holds its seat, sends
+//     it again: 2xx with the same reply, and nothing changes (a client retries
+//     a lost answer safely). Otherwise the code is used: 404 (step 3).
 //  3. Code is the code of an open invite, else 404, whether the code is
 //     unknown, used, expired or revoked.
 //  4. The invite's MachineID is MachineID, else 403, naming the invite's
@@ -207,7 +210,7 @@ type RelayStart struct {
 // Reason (at most 160 bytes kept) and leaves the invite open. ThreadID is the
 // session the daemon started, when it has one. MachineID and OK are always
 // sent. A server answers 2xx when it recorded the result and also when there
-// is nothing to record (a repeat, or an invite that ended), so the client stops
+// is nothing to record (a repeat, or an invite expired or revoked), so the client stops
 // retrying; 403 for an invite of another machine; 404 for an invite it does
 // not know or whose start it never handed out. Fields are in sorted JSON-key
 // order.

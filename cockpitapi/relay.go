@@ -91,7 +91,8 @@ type RelayDonePayload struct {
 //   - RelayStartedAt is an opaque epoch: a value the daemon chose when it
 //     started. The server compares it by equality only. A claim whose value
 //     differs from the machine's previous one means the daemon restarted, and the
-//     machine's running turns fail with a reason saying so. It never compares
+//     machine's running turns fail with a reason saying so, as do its daemon
+//     starts in starting (contract 1.7, rooms_invites.go). It never compares
 //     it with its own clock, with one exception: a value that parses as an RFC
 //     3339 time more than five minutes in the future is 422, which the client
 //     logs as clock skew. The kit's daemon sends the time of its start in RFC
