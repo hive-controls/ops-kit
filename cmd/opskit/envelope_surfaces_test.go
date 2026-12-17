@@ -203,6 +203,12 @@ func surfaceCases() []surfaceCase {
 			code := runFleetNodes(paths.Default(), []string{"--json"}, &out, &errBuf, surfaceCockpitEnv(srv.URL), nil)
 			return code, out.String()
 		}},
+		withFailure(cliCase("room-list-unconfigured", "runRoomList", kindRoomList, 1, false, plain("room", "list", "--json")), "cockpit_unconfigured", false),
+		withFailure(cliCase("room-read-unconfigured", "runRoomRead", kindRoomRead, 1, false, plain("room", "read", "surface-room", "--json")), "cockpit_unconfigured", false),
+		withFailure(cliCase("room-requests-unconfigured", "runRoomRequests", kindRoomRequests, 1, false, plain("room", "requests", "--json")), "cockpit_unconfigured", false),
+		roomSurfaceCase("room-list", "runRoomList", kindRoomList, "list"),
+		roomSurfaceCase("room-read", "runRoomRead", kindRoomRead, "read", "surface-room"),
+		roomSurfaceCase("room-requests", "runRoomRequests", kindRoomRequests, "requests"),
 		cliCase("outbox-list-empty", "runOutboxList", kindOutboxList, 0, false, plain("outbox", "list", "--json")),
 		{name: "outbox-list", fn: "runOutboxList", kind: kindOutboxList, run: func(fx *surfaceFx) (int, string) {
 			seedSurfaceRefused(fx)
@@ -241,6 +247,53 @@ func surfaceCases() []surfaceCase {
 		upgradeCase("upgrade-apply", kindUpgradeApply, "--yes"),
 		upgradeManagedCase(),
 		docsLintFailedCase(),
+	}
+}
+
+// roomSurfaceCase runs one room verb against a stub Cockpit that serves the room
+// routes with fixed answers.
+func roomSurfaceCase(name, fn, kind string, verb ...string) surfaceCase {
+	return surfaceCase{name: name, fn: fn, kind: kind, golden: true, run: func(fx *surfaceFx) (int, string) {
+		srv := httptest.NewServer(http.HandlerFunc(surfaceRoomsHandler))
+		defer srv.Close()
+		var out, errBuf bytes.Buffer
+		code := runRoomWithDeps(append(append([]string{}, verb...), "--json"), &out, &errBuf, paths.Default(), surfaceCockpitEnv(srv.URL), nil)
+		return code, out.String()
+	}}
+}
+
+// surfaceRoomsHandler is a rooms server of one room, "surface-room".
+func surfaceRoomsHandler(w http.ResponseWriter, r *http.Request) {
+	budget, used := 6, 1
+	switch r.URL.Path {
+	case cockpitapi.RouteRooms:
+		_ = json.NewEncoder(w).Encode(cockpitapi.RoomListResponse{Rooms: []cockpitapi.RoomSummary{{
+			ID: "surface-room", Name: "Surface room", State: cockpitapi.RoomStateWaiting, Status: cockpitapi.RoomStatusOpen,
+			Members: []cockpitapi.SeatInfo{{Handle: "surface-seat"}},
+		}}})
+	case cockpitapi.RouteRoomsRequests:
+		_ = json.NewEncoder(w).Encode(cockpitapi.RoomRequestListResponse{Requests: []cockpitapi.RoomRequestSummary{{
+			ID: "rq-1", Status: cockpitapi.RequestStatusPending, Kind: cockpitapi.RequestKindJoin, Seat: "surface-seat", RoomName: "Surface room",
+		}}})
+	case cockpitapi.RouteRooms + "/surface-room":
+		_ = json.NewEncoder(w).Encode(cockpitapi.RoomDetailResponse{
+			Room:       cockpitapi.RoomSummary{ID: "surface-room", Name: "Surface room", Purpose: "Surface purpose", State: cockpitapi.RoomStateWaiting, Status: cockpitapi.RoomStatusOpen},
+			Brief:      &cockpitapi.RoomBrief{Summary: "Briefing text", Author: "surface-seat", Seq: 1, MessagesSince: 1},
+			Members:    []cockpitapi.SeatInfo{{Handle: "surface-seat", State: cockpitapi.SeatStateIdle, WakeKind: cockpitapi.WakeKindPoll, Doing: "reading"}},
+			TurnBudget: &budget, TurnsUsed: &used, LastSeq: 2,
+			Turns:   []cockpitapi.RoomTurn{{ID: 4, Seat: "surface-seat", Status: cockpitapi.TurnFailed, Reason: "daemon restarted"}},
+			Prompts: []cockpitapi.RoomPrompt{{Kind: cockpitapi.PromptAsk, Seq: 2, Seat: "surface-seat"}},
+		})
+	case cockpitapi.RouteRooms + "/surface-room" + cockpitapi.RoomsMessagesSuffix:
+		_ = json.NewEncoder(w).Encode(cockpitapi.RoomMessagesResponse{
+			Messages: []cockpitapi.RoomMessageRecord{
+				{Seq: 1, Author: "owner", Kind: cockpitapi.MessageKindOwner, Body: "Start here"},
+				{Seq: 2, Author: "surface-seat", Kind: cockpitapi.MessageKindSeat, Doing: "reading", Body: "Question?", Mentions: []string{cockpitapi.OwnerMention}, Ask: cockpitapi.AskOpen},
+			},
+			LastSeq: 2,
+		})
+	default:
+		w.WriteHeader(http.StatusNotFound)
 	}
 }
 

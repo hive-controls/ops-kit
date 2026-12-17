@@ -237,6 +237,9 @@ func surfaceInvokers() map[string]func(args []string, out, errw io.Writer) int {
 		"runPackList":           cli("pack", "list"),
 		"runPackShow":           cli("pack", "show"),
 		"runProfile":            cli("profile", "show"),
+		"runRoomList":           cli("room", "list"),
+		"runRoomRead":           cli("room", "read"),
+		"runRoomRequests":       cli("room", "requests"),
 		"runSync":               cli("sync"),
 		"runWait":               cli("wait"),
 		"runHookTrustWithDeps": func(args []string, out, errw io.Writer) int {
