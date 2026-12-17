@@ -106,11 +106,17 @@ func guardNameOf(base string) (string, bool) {
 		return "trust ledger or daemon token", true
 	}
 	if strings.ContainsAny(base, "*?[") {
+		// A glob may match files of both kinds: the answer must not depend on the map's order.
+		found := ""
 		for name, what := range guardFileNames {
 			if ok, _ := path.Match(base, name); ok {
-				return what, true
+				if found != "" && found != what {
+					return "trust ledger or daemon token", true
+				}
+				found = what
 			}
 		}
+		return found, found != ""
 	}
 	return "", false
 }
@@ -340,8 +346,8 @@ func (s *scan) judgeRead(baseDir, p string) (string, bool) {
 	if isOverrideTokenPath(baseDir, p) {
 		return "override token path", true
 	}
-	what, named := guardFileNames[guardBase(p)]
-	if !named && !guardShortName.MatchString(guardBase(p)) {
+	what, named := guardNameOf(guardBase(p)) // a wildcard the shell expands to a guard file reads it too
+	if !named {
 		return "", false // another name reaches a guard file only through a link: limit 9
 	}
 	if !s.placeKnown(p) {
@@ -355,7 +361,7 @@ func (s *scan) judgeRead(baseDir, p string) (string, bool) {
 		return "", false
 	}
 	r := s.resolved(baseDir, p)
-	if what, ok := guardFileNames[guardBase(r)]; ok && foldPath(path.Dir(r)) == foldPath(dataDir) {
+	if what, ok := guardNameOf(guardBase(r)); ok && foldPath(path.Dir(r)) == foldPath(dataDir) {
 		return "protected " + what, true
 	}
 	return "", false

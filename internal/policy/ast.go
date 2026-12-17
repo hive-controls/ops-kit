@@ -21,6 +21,8 @@ var (
 		"env": true, "sudo": true, "command": true, "builtin": true,
 		"exec": true, "nohup": true, "nice": true, "ionice": true,
 		"time": true, "stdbuf": true, "timeout": true, "xargs": true, "watch": true,
+		// zsh precommands and repeat (Antigravity on macOS runs zsh -c): they run the command that follows.
+		"noglob": true, "nocorrect": true, "-": true, "repeat": true,
 	}
 	subshellCommands = map[string]bool{
 		"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true,
@@ -50,11 +52,14 @@ type scan struct {
 
 	// psNames: the call's text is PowerShell, so its cmdlet names join the rule tables (psSecretReaders and the
 	// like); a bash call never sees them. work is what reading PowerShell has spent of psBudget.
-	psNames    bool
-	work       int
-	overBudget bool
-	noBraces   bool      // the command being judged was run by PowerShell or cmd.exe, which do not expand braces
-	psEach     *psListed // inside a ForEach-Object script block: what $_ stands for
+	psNames bool
+	work    int
+	// psUnreadRefused: pwsh was started from bash, where text run that cannot be read in advance is refused.
+	psUnreadRefused bool
+	pipeStages      int // pipeline stages read for pipe-to-shell: once each, however long the pipeline
+	overBudget      bool
+	noBraces        bool      // the command being judged was run by PowerShell or cmd.exe, which do not expand braces
+	psEach          *psListed // inside a ForEach-Object script block: what $_ stands for
 
 	memo        *paths.Memo // file-system answers for this decision, shared by every path it resolves
 	memoCharged int         // the memo's lookups already charged to work
@@ -212,17 +217,30 @@ func (s *scan) walkCmd(cmd syntax.Command, env map[string]string, depth int, bas
 	case *syntax.CallExpr:
 		s.evalCallExpr(c, env, depth, baseDir)
 	case *syntax.BinaryCmd:
-		if (c.Op == syntax.Pipe || c.Op == syntax.PipeAll) && !s.disabled["pipe-to-shell"] {
-			if isPipeToShell(c.X, c.Y, env) {
-				s.add(&ruleFinding{
-					RuleID:    "pipe-to-shell",
-					Reason:    "piping network or encoded payload directly into a shell/interpreter is blocked",
-					ActionKey: "pipe-to-shell",
-				})
+		// The parts of a list or pipeline are statements of the same level: a long a && b && c chain is not
+		// nesting (the parser builds it as one).
+		stages := []*syntax.Stmt{c.X, c.Y}
+		if c.Op == syntax.Pipe || c.Op == syntax.PipeAll {
+			// A pipeline is read once, at its outermost |: its stages left to right. A download in one stage flows
+			// on to every later stage, so a later shell runs it.
+			stages = pipeStages(c)
+			fetched := false
+			for _, st := range stages {
+				s.pipeStages++
+				name, ok := firstStmtCommandName(st, env)
+				if fetched && ok && shellSinkCommands[name] && !s.disabled["pipe-to-shell"] {
+					s.add(&ruleFinding{
+						RuleID:    "pipe-to-shell",
+						Reason:    "piping network or encoded payload directly into a shell/interpreter is blocked",
+						ActionKey: "pipe-to-shell",
+					})
+				}
+				fetched = fetched || ok && networkFetchCommands[name]
 			}
 		}
-		s.walkStmt(c.X, env, depth+1, baseDir)
-		s.walkStmt(c.Y, env, depth+1, baseDir)
+		for _, st := range stages {
+			s.walkStmt(st, env, depth-1, baseDir)
+		}
 	case *syntax.Subshell:
 		for _, st := range c.Stmts {
 			s.walkStmt(st, copyEnv(env), depth+1, baseDir)
@@ -289,6 +307,7 @@ func (s *scan) walkCmd(cmd syntax.Command, env map[string]string, depth int, bas
 		for _, a := range c.Args {
 			if a.Value != nil {
 				s.inspectWordSubstitutions(a.Value, env, depth+1, baseDir)
+				s.programVar(a, env, depth, baseDir)
 				if val, ok := resolveWord(a.Value, env); ok && a.Name != nil {
 					env[a.Name.Value] = val
 				}
@@ -302,6 +321,7 @@ func (s *scan) evalCallExpr(call *syntax.CallExpr, env map[string]string, depth 
 	for _, a := range call.Assigns {
 		if a.Value != nil {
 			s.inspectWordSubstitutions(a.Value, env, depth+1, baseDir)
+			s.programVar(a, env, depth, baseDir)
 		}
 		if a.Name != nil && a.Value != nil {
 			if val, ok := resolveWord(a.Value, env); ok {
@@ -371,6 +391,17 @@ func (s *scan) evalUnwrappedCommand(cmdName string, args []string, argOK []bool,
 			continue
 		}
 
+		if norm == "pwsh" || norm == "powershell" {
+			// PowerShell's command line is read as PowerShell reads it, with its cmdlet names, not as bash; text it
+			// runs that cannot be read in advance is refused, as for bash -c.
+			ps, unread := s.psNames, s.psUnreadRefused
+			s.psNames, s.psUnreadRefused = true, true
+			s.psCLI(norm, curArgs, curOK, curAssigns, depth, baseDir)
+			s.psNames, s.psUnreadRefused = ps, unread
+			s.commandRules(curCmd, curArgs, curOK, curAssigns, baseDir)
+			return
+		}
+
 		// A launcher, or `cmd /c` / PowerShell -Command given several words, runs the rest as a command of its own.
 		if argv, argvOK, found := innerCommand(norm, curArgs, curOK); found {
 			if !argvOK[0] {
@@ -413,7 +444,7 @@ func (s *scan) evalUnwrappedCommand(cmdName string, args []string, argOK []bool,
 			})
 		}
 
-		s.commandRules(curCmd, curArgs, curAssigns, baseDir)
+		s.commandRules(curCmd, curArgs, curOK, curAssigns, baseDir)
 		return
 	}
 
@@ -422,6 +453,35 @@ func (s *scan) evalUnwrappedCommand(cmdName string, args []string, argOK []bool,
 		Reason:    "command wrapper nesting exceeded safety depth",
 		ActionKey: "indirect-shell-exec:depth",
 	})
+}
+
+// programVars hold a command line that a program the text starts runs (git, ssh, less, man, the shell's prompt).
+var programVars = map[string]bool{
+	"GIT_SSH_COMMAND": true, "GIT_PAGER": true, "GIT_EDITOR": true, "GIT_SEQUENCE_EDITOR": true, "GIT_EXTERNAL_DIFF": true,
+	"GIT_ASKPASS": true, "SSH_ASKPASS": true, "GIT_PROXY_COMMAND": true, "PAGER": true, "EDITOR": true, "VISUAL": true,
+	"MANPAGER": true, "LESSOPEN": true, "LESSCLOSE": true, "BROWSER": true, "PROMPT_COMMAND": true,
+}
+
+// programVar judges the value of a program variable the text sets as the command line it will be (runsProgram).
+// Set to itself with a literal default (EDITOR="${EDITOR:-vi}"), it keeps what it was or is that default.
+func (s *scan) programVar(a *syntax.Assign, env map[string]string, depth int, baseDir string) {
+	if a.Name == nil || !programVars[a.Name.Value] {
+		return
+	}
+	v, ok := resolveWord(a.Value, env)
+	parts := a.Value.Parts
+	if len(parts) == 1 {
+		if dq, isDQ := parts[0].(*syntax.DblQuoted); isDQ {
+			parts = dq.Parts
+		}
+	}
+	if len(parts) == 1 {
+		if p, isPE := parts[0].(*syntax.ParamExp); isPE && p.Param != nil && p.Param.Value == a.Name.Value &&
+			p.Exp != nil && (p.Exp.Op == syntax.DefaultUnset || p.Exp.Op == syntax.DefaultUnsetOrNull) {
+			v, ok = resolveWord(p.Exp.Word, env)
+		}
+	}
+	s.runsProgram(a.Name.Value, v, ok, env, depth, baseDir)
 }
 
 func (s *scan) evalEnvSplitStrings(args []string, ok []bool, env map[string]string, depth int, baseDir string) {
@@ -554,8 +614,10 @@ func stripWrapper(norm string, args []string, ok []bool) (string, []string, []bo
 			}
 			i++
 		}
+	case "repeat":
+		i = 1 // the count
 	default:
-		// command, builtin, exec, nohup, time
+		// command, builtin, exec, nohup, time, noglob, nocorrect, -
 		for i < len(args) && strings.HasPrefix(args[i], "-") {
 			if args[i] == "--" {
 				i++
@@ -598,13 +660,23 @@ func extractSubshellInline(norm string, args []string, ok []bool) (string, bool,
 	return "", false, false
 }
 
-func isPipeToShell(left, right *syntax.Stmt, env map[string]string) bool {
-	leftCmd, okL := firstStmtCommandName(left, env)
-	rightCmd, okR := firstStmtCommandName(right, env)
-	if !okL || !okR {
-		return false
+// pipeStages lists a pipeline's stages left to right. The parser nests a | b | c as (a | b) | c; an inner
+// pipeline is unfolded unless its statement carries something of its own (a redirection, !, &).
+func pipeStages(c *syntax.BinaryCmd) []*syntax.Stmt {
+	var rev []*syntax.Stmt
+	for {
+		rev = append(rev, c.Y)
+		inner, ok := c.X.Cmd.(*syntax.BinaryCmd)
+		if !ok || inner.Op != syntax.Pipe && inner.Op != syntax.PipeAll || len(c.X.Redirs) > 0 || c.X.Negated || c.X.Background {
+			rev = append(rev, c.X)
+			break
+		}
+		c = inner
 	}
-	return networkFetchCommands[leftCmd] && shellSinkCommands[rightCmd]
+	for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
+		rev[i], rev[j] = rev[j], rev[i]
+	}
+	return rev
 }
 
 func firstStmtCommandName(stmt *syntax.Stmt, env map[string]string) (string, bool) {
@@ -657,6 +729,15 @@ func (s *scan) inspectWordSubstitutions(word *syntax.Word, env map[string]string
 			}
 		case *syntax.DblQuoted:
 			s.inspectWordSubstitutions(&syntax.Word{Parts: p.Parts}, env, depth, baseDir)
+		case *syntax.ParamExp:
+			// ${!x} reads the variable x names; bash evaluates a subscript in that name ("a[$(cmd)]"), running
+			// what it holds.
+			if p.Excl && p.Param != nil && p.Index == nil && p.Names == 0 {
+				v := env[p.Param.Value]
+				if i := strings.IndexByte(v, '['); i > 0 && strings.HasSuffix(v, "]") {
+					s.evalShell(v[i+1:len(v)-1], copyEnv(env), depth+1, baseDir)
+				}
+			}
 		}
 	}
 }

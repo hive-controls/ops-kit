@@ -36,7 +36,7 @@ The floor is **not a sandbox**. It does not stop a determined human, and it does
 3. **Calls that never reach the hook.** Tools the harness does not send to the hook (`opskit doctor` lists, per harness, which tools reach it), harnesses without hook support (the README marks several as diagnostic or experimental), and hooks you or a profile have turned off.
 4. **Failure of the hook itself.** What happens when a hook times out or crashes depends on the harness, and in some of them the tool call proceeds. `opskit doctor` reports hook state; do not read a green check as a guarantee.
 5. **Anything outside an agent tool call**, and anything that already runs with your own operating-system rights, including your shell start-up files.
-6. **Shell constructs not analysed yet.** The current analyser allows some shell text it cannot parse or does not recognise, unless a keyword check fires. ADR-0009 replaces this with a walk that asks or denies on anything it does not understand; that work is being delivered in steps and is not complete. Until it is, a plainly written harmful command is the case the floor is built for, and a cleverly written one may pass. PowerShell is read by opskit's own reader: what it does not read is only checked for protected names. [Details](#details-powershell-limit-6).
+6. **Shell constructs not analysed yet.** The current analyser allows some shell text it cannot parse or does not recognise, unless a keyword check fires. ADR-0009 planned a walk that asks or denies on anything it does not understand; built and measured, it would ask too often, and an amendment (waiting for the maintainer) proposes keeping today's reading with small fixes. So a plainly written harmful command is the case the floor is built for, and a cleverly written one may pass. PowerShell is read by opskit's own reader: what it does not read is only checked for protected names. [Details](#details-powershell-limit-6).
 7. **A repository can ask to switch most rules off, and an agent can write that request.** The repository's own `.opskit.yaml` can switch off most destructive-command rules, allow direct pushes to a protected branch and turn git-gate off. Each takes effect only after a person approves exactly that setting at a terminal; until then it is ignored. A person who approves without reading the file approves whatever an agent wrote into it. [Details](#details-repository-settings-limit-7).
 8. **Secret reads through the shell are caught for a fixed list of commands.** `cat .env` and `Get-Content .env` are denied, but `sort .env` or `cut -d= -f1 .env` is allowed, because those commands are not on the list. A secret kept under an ordinary name is not seen. [Details](#details-secret-reads-limit-8).
 9. **The guard's files are protected for a fixed list of writer commands.** A command that is not on the list, and any program that writes files itself, can still change the override tokens, the trust ledgers and the daemon token. [Details](#details-the-guards-files-limit-9).
@@ -105,7 +105,7 @@ Rules a repository cannot switch off: `secret-file-access`, `override-tamper` an
 - A `.git` file planted to point at an approved repository is taken at its word.
 - A setting that is removed and later comes back is in effect again without asking, until the person runs the command again. The command records only what the file asks for at that time.
 - A human who approves without reading the file approves whatever an agent wrote into it. Read the `.opskit.yaml` of a repository you did not write before you approve it.
-- Not built yet: ADR-0009 makes the rules that replace `unparsed-shell` and `indirect-shell-exec` not disableable.
+- `unparsed-shell` and `indirect-shell-exec` can be switched off this way. ADR-0009 planned rules to replace them that could not be; an amendment waiting for the maintainer proposes keeping them.
 
 ### Details: secret reads (limit 8)
 
@@ -124,7 +124,7 @@ Rules a repository cannot switch off: `secret-file-access`, `override-tamper` an
 
 ### Details: PowerShell (limit 6)
 
-**What is read.** Claude Code's PowerShell tool, and Antigravity's `run_command` on Windows, are read as PowerShell. opskit reads the text itself; it never starts PowerShell to do so. It reads:
+**What is read.** Claude Code's PowerShell tool, and Antigravity's `run_command` on Windows, are read as PowerShell. So is what `pwsh` or `powershell` runs when a bash command starts it (`-Command`, `-EncodedCommand`, `powershell`'s positional text); there a word whose value bash cannot know in advance refuses the call (`indirect-shell-exec`). opskit reads the text itself; it never starts PowerShell to do so. It reads:
 
 - statements and pipelines: `;`, `&&`, `||`, `&` (a background job), a pipeline continued on the next line, comments, quoting, backtick escapes (a command name with a backtick is judged both as Windows PowerShell 5.1 reads it and as PowerShell 7 does: ``R`emove-Item`` runs on 5.1, where `` `e `` and `` `u `` are plain letters), here-strings, the `&` and `.` call operators, aliases, parameter prefixes, `-Name:value`, `--%` and redirections;
 - the conditions and blocks of `if`, `foreach` (and the pipeline it loops over), `while`, `do`, `switch`, `try`, `trap`, `data`, `function`, `class` and the other keyword statements, also after a loop label (`:outer`); the pipeline after `return`, `throw` and `exit`, and the label of `break` and `continue` with what follows it; and every `$(...)`, `(...)`, `@(...)`, script block, index and hashtable value;
@@ -200,7 +200,7 @@ A write is denied when the place is not known (a path behind a variable the hook
 - its name is one of these names, a short name, or a glob that can match one; or
 - its text names the data directory: its last two path names, or a variable that leads to it, such as `$OPSKIT_DATA_DIR` or `$XDG_DATA_HOME/ops-kit`.
 
-Reading is denied only for these files in the data directory.
+Reading is denied only for these files in the data directory, also through a glob there that can match one.
 
 **Not covered.**
 
