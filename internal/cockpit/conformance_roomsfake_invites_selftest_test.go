@@ -8,9 +8,11 @@ import (
 	"net/http"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/hive-controls/ops-kit/cockpitapi"
 )
@@ -175,6 +177,44 @@ func (f *roomsFake) settleLeadAsks() {
 			}
 		}
 	}
+}
+
+// leadAsks are the open asks to the seat as the room's lead, as a read shows them.
+func (f *roomsFake) leadAsks(room *fkRoom, seat string, delivered []fkMsg) []cockpitapi.RoomPinLine {
+	var out []cockpitapi.RoomPinLine
+	for _, m := range room.msgs {
+		open := m.ask == cockpitapi.AskOpen || f.brk["asks-stay-after-answer"] && m.ask != ""
+		if !open || m.askTo == "" || m.askTo != seat && !f.brk["asks-to-any-member"] || room.lead != seat && !f.brk["asks-to-any-member"] {
+			continue
+		}
+		if f.brk["asks-only-in-first-read"] && !containsSeq(delivered, m.seq) {
+			continue
+		}
+		text := m.text
+		if len(text) > 200 && !f.brk["asks-uncut"] {
+			text = text[:200]
+			for !utf8.ValidString(text) {
+				text = text[:len(text)-1]
+			}
+		}
+		out = append(out, cockpitapi.RoomPinLine{ID: int64(m.seq), Seq: m.seq, Author: m.author, Text: text})
+	}
+	if f.brk["asks-newest-first"] {
+		slices.Reverse(out)
+	}
+	if len(out) > 20 {
+		out = out[:20]
+	}
+	return out
+}
+
+func containsSeq(ms []fkMsg, seq int) bool {
+	for _, m := range ms {
+		if m.seq == seq {
+			return true
+		}
+	}
+	return false
 }
 
 // canAnswer: the lead is not muted, unreachable or empty (the fake keeps no

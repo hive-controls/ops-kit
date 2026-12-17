@@ -200,6 +200,7 @@ func TestMarshalGolden(t *testing.T) {
 		{"RoomOwnerRequestInvite", RoomOwnerRequest{Invites: []InviteSpec{{MachineID: "m", Seat: "s"}}, Room: "r"}, func() any { return new(RoomOwnerRequest) }},
 		{"RoomOwnerRequestRevokeInvite", RoomOwnerRequest{Invite: "inv-1"}, func() any { return new(RoomOwnerRequest) }},
 		{"RoomOwnerRequestSetLead", RoomOwnerRequest{Room: "r", Seat: "lead"}, func() any { return new(RoomOwnerRequest) }},
+		{"ReadRoomResponseAsks", ReadRoomResponse{Asks: []RoomPinLine{{ID: 4, Author: "a", Seq: 4, Text: "t", At: "2026-01-02T03:04:05Z"}}}, func() any { return new(ReadRoomResponse) }},
 		{"RoomOwnerResponseInvites", RoomOwnerResponse{Room: "r", Invites: []RoomInvite{{ID: "inv-1", Status: InviteOpen, Code: "c0de", InviteSpec: InviteSpec{MachineID: "m", Seat: "s"}}}}, func() any { return new(RoomOwnerResponse) }},
 	}
 	goldens := loadTypeGoldens(t)

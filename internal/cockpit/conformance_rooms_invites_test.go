@@ -23,10 +23,12 @@ package cockpit_test
 import (
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/hive-controls/ops-kit/cockpitapi"
 )
@@ -44,6 +46,7 @@ func (s *suite) roomsInvitesCases() []roomCase {
 		{"the-owner-sets-and-takes-the-lead-and-a-lead-that-goes-hands-back-its-asks", c, (*suite).caseSetLead},
 		{"a-daemon-start-is-checked-approved-by-a-person-handed-out-once-and-reported", c, (*suite).caseDaemonStart},
 		{"the-turn-budget-goes-up-to-the-new-maximum", c, (*suite).caseBudgetMax},
+		{"every-read-of-the-lead-carries-its-open-asks", c, (*suite).caseLeadAsks},
 	}
 }
 
@@ -699,6 +702,50 @@ func (s *suite) caseDaemonStart(t testT) {
 	if got := s.seatInvites(t, lead)[sp2.Seat]; got.Start != cockpitapi.StartStarted || got.ThreadID != "conformance-thread" {
 		t.Errorf("a result that arrived after the start failed left the invite %+v, want it recorded as started", got)
 	}
+}
+
+// caseLeadAsks: every read of the lead carries its open asks, oldest first,
+// their text cut at 200 bytes on a rune boundary, also when nothing is new; an
+// answered ask is gone; a member that is not the lead never gets them.
+func (s *suite) caseLeadAsks(t testT) {
+	lead, member := s.newSeat(t, cockpitapi.WakeKindPoll), s.newSeat(t, cockpitapi.WakeKindPoll)
+	room := s.newRoom(t, lead, member)
+	s.owner(t, cockpitapi.RoomOwnerSetLead, cockpitapi.RoomOwnerRequest{Room: room, Seat: lead})
+	long := "@" + cockpitapi.OwnerMention + " " + strings.Repeat("é", 150)
+	q1 := s.mustPost(t, room, member, long, 0).Seq
+	q2 := s.mustPost(t, room, member, "@"+cockpitapi.OwnerMention+" and the docs? "+s.uniq("q"), 0).Seq
+	read := func(seat string) cockpitapi.ReadRoomResponse {
+		t.Helper()
+		out, err := s.machineClient().ReadRoom(s.ctx(t), cockpitapi.ReadRoomRequest{RoomTarget: target(room, seat)})
+		if err != nil {
+			t.Fatalf("ReadRoom %s: %v", seat, err)
+		}
+		return out
+	}
+	want := func(when string, asks []cockpitapi.RoomPinLine, seqs ...int) {
+		t.Helper()
+		var got []int
+		for _, a := range asks {
+			got = append(got, a.Seq)
+			if a.ID != int64(a.Seq) || a.Author != member || len(a.Text) > 200 || !utf8.ValidString(a.Text) {
+				t.Errorf("%s: ask %+v, want ID and Seq the message's seq, Author %s, Text at most 200 bytes of whole runes", when, a, member)
+			}
+		}
+		if !slices.Equal(got, seqs) {
+			t.Errorf("%s: asks %v, want %v", when, got, seqs)
+		}
+	}
+	first := read(lead)
+	want("the lead's first read", first.Asks, q1, q2)
+	if len(first.Asks) > 0 && (len(first.Asks[0].Text) < 197 || !strings.HasPrefix(long, first.Asks[0].Text)) {
+		t.Errorf("the ask's text is %d bytes, want the first 200 bytes of the message cut on a rune boundary", len(first.Asks[0].Text))
+	}
+	s.mustPost(t, room, lead, "looking into it "+s.uniq("w"), 0)
+	again := read(lead)
+	want("a later read of the lead with nothing new", again.Asks, q1, q2)
+	want("a member's read", read(member).Asks)
+	s.mustPost(t, room, lead, "@"+member+" yes to both "+s.uniq("a"), 0)
+	want("the lead's read after it answered", read(lead).Asks)
 }
 
 // caseBudgetMax: the owner may set a room's budget up to RoomMaxTurnBudget, at

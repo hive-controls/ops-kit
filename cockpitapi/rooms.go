@@ -228,6 +228,12 @@ type RoomDetailResponse struct {
 // (contract 1.6). TurnTrigger (contract 1.6, optional) is the trigger of the
 // turn this read started; TurnTriggerOwner tells the seat that the owner asked
 // it to act now, even when nothing is new. Absent when the read started no turn.
+//
+// Asks (contract 1.7, optional) are the open asks to the reading seat as the
+// room's lead, oldest first, at most 20, in every read while they are open,
+// whether or not their message is in Messages: ID and Seq are the message's
+// seq, Author the asker, At its time, Text at most its first 200 bytes, cut on
+// a rune boundary. Absent for any other seat and when there are none.
 type ReadRoomResponse struct {
 	Text     string              `json:"text,omitempty"`
 	Messages []RoomMessageRecord `json:"messages,omitempty"`
@@ -236,7 +242,8 @@ type ReadRoomResponse struct {
 	Brief    *RoomBrief          `json:"brief,omitempty"`
 	Skipped  int                 `json:"skipped,omitempty"`
 	// TurnTrigger: see the type comment.
-	TurnTrigger string `json:"turn_trigger,omitempty"`
+	TurnTrigger string        `json:"turn_trigger,omitempty"`
+	Asks        []RoomPinLine `json:"asks,omitempty"`
 }
 
 // PostRoomRequest posts a room message; ID makes the post idempotent. ID, Text

@@ -224,6 +224,11 @@ var brokenRules = []struct{ rule, caseName string }{
 	{"waiting-start-code-to-seat", "a-daemon-start-is-checked-approved-by-a-person-handed-out-once-and-reported"},
 	{"claim-change-not-stored", "a-daemon-start-is-checked-approved-by-a-person-handed-out-once-and-reported"},
 	{"restart-keeps-starts", "a-daemon-start-is-checked-approved-by-a-person-handed-out-once-and-reported"},
+	{"asks-only-in-first-read", "every-read-of-the-lead-carries-its-open-asks"},
+	{"asks-to-any-member", "every-read-of-the-lead-carries-its-open-asks"},
+	{"asks-stay-after-answer", "every-read-of-the-lead-carries-its-open-asks"},
+	{"asks-uncut", "every-read-of-the-lead-carries-its-open-asks"},
+	{"asks-newest-first", "every-read-of-the-lead-carries-its-open-asks"},
 	{"late-start-result-dropped", "a-daemon-start-is-checked-approved-by-a-person-handed-out-once-and-reported"},
 }
 
