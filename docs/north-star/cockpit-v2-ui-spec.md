@@ -16,7 +16,7 @@ archetype: spec
 
 ### 0.1 Goal, roles, delivery steps
 
-Cockpit V2 is a single-page app (SPA) embedded in the ops-cockpit server (D1), which lives in a separate repository that is not public yet. It lets the **owner** see what `ops-kit` is doing across machines and, where safe, act. It is optional: every UI action also has a CLI verb (D4.1).
+Cockpit V2 is a single-page app (SPA) embedded in the ops-cockpit server (D1), which lives in a separate repository. It lets the **owner** see what `ops-kit` is doing across machines and, where safe, act. It is optional: every UI action also has a CLI verb (D4.1).
 
 | Role | Needs |
 |---|---|

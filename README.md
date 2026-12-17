@@ -11,26 +11,27 @@
 
 ## Quickstart
 
-**1. Get the binary.** No release has been published yet, so install from source. You need Go `1.26.12` or newer.
+**1. Get the binary.** The installers verify the SHA-256 of the archive against `checksums.txt` and need no Go toolchain.
+
+- macOS / Linux ([`install.sh`](install.sh), installs to `~/.local/bin/opskit`):
+
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/hive-controls/ops-kit/main/install.sh | sh
+  ```
+
+- Windows PowerShell ([`install.ps1`](install.ps1), installs to `%LOCALAPPDATA%\ops-kit\bin\opskit.exe`):
+
+  ```powershell
+  irm https://raw.githubusercontent.com/hive-controls/ops-kit/main/install.ps1 | iex
+  ```
+
+Make sure the install directory is on your `PATH`. Set `OPSKIT_VERSION` to a release tag to install that version instead of the latest. Set `GITHUB_TOKEN` or `GH_TOKEN` (the macOS/Linux installer also tries `gh auth token`) if GitHub rate-limits anonymous requests from your network; the installers do not need a token otherwise. The archives are also on the [releases page](https://github.com/hive-controls/ops-kit/releases).
+
+Or install from source, with Go `1.26.12` or newer:
 
 ```bash
-go install github.com/hive-controls/ops-kit/cmd/opskit@latest
+go install github.com/hive-controls/ops-kit/cmd/opskit@latest   # into $(go env GOBIN), by default $(go env GOPATH)/bin
 ```
-
-This puts `opskit` in `$(go env GOBIN)` (by default `$(go env GOPATH)/bin`). Make sure that directory is on your `PATH`. Or build from a clone:
-
-```bash
-git clone https://github.com/hive-controls/ops-kit.git
-cd ops-kit
-go build -o opskit ./cmd/opskit    # then move `opskit` onto your PATH
-```
-
-> **Prebuilt installers (these work once a release is published; until then they fail because there is no release to download).** They verify the SHA-256 of the archive against `checksums.txt` and need no Go toolchain.
->
-> - macOS / Linux ([`install.sh`](install.sh), installs to `~/.local/bin/opskit`): `curl -fsSL https://raw.githubusercontent.com/hive-controls/ops-kit/main/install.sh | sh`
-> - Windows PowerShell ([`install.ps1`](install.ps1), installs to `%LOCALAPPDATA%\ops-kit\bin\opskit.exe`): `irm https://raw.githubusercontent.com/hive-controls/ops-kit/main/install.ps1 | iex`
->
-> Set `OPSKIT_VERSION` to a release tag to install that version instead of the latest. Set `GITHUB_TOKEN` or `GH_TOKEN` (the macOS/Linux installer also tries `gh auth token`) if GitHub rate-limits anonymous requests from your network; the installers do not need a token otherwise.
 
 **2. Set up a repository.** Run these from the repository root. `opskit sync` writes to the configs of the harnesses installed on this machine; add `--dry-run` to `opskit sync` first to preview it.
 
@@ -96,7 +97,7 @@ make check
 | `opskit fleet` | Manage private fleet overlay repositories (`init`, `status`, `join`, `update`, `trust`); `fleet nodes` lists the machines a Cockpit knows |
 | `opskit local` | Scaffold a repo-local (`.opskit/local-*`) or `--fleet` rule/skill/agent and sync across harnesses |
 | `opskit pack` | List or inspect available embedded, overlay, and local packs (`list`, `show`, `--json`) |
-| `opskit upgrade` | Check for or apply checksum-verified self-upgrades from published releases (`--check`, `--dry-run`, `--pre`, `--version`, `--yes`, `--json`); needs a release to exist |
+| `opskit upgrade` | Check for or apply checksum-verified self-upgrades from published releases (`--check`, `--dry-run`, `--pre`, `--version`, `--yes`, `--json`) |
 | `opskit doctor` | Run budget, schema, denylist, canary, harness, hook, git-gate, docs, and drift checks (`--board`, `--ci`, `--json`) |
 
 ### `--json` envelope
@@ -158,7 +159,7 @@ opskit equip check
 
 ## Cockpit (optional)
 
-A Cockpit server gives a fleet one bus, shared memory search and a machine board; without it everything stays local. The Cockpit server lives in a separate repository, `ops-cockpit`, which is not public yet; this repository holds the client, the wire contract (`cockpitapi/`) and the conformance suite. A workstation needs:
+A Cockpit server gives a fleet one bus, shared memory search and a machine board; without it everything stays local. The Cockpit server lives in a separate repository, [`ops-cockpit`](https://github.com/hive-controls/ops-cockpit); this repository holds the client, the wire contract (`cockpitapi/`) and the conformance suite. A workstation needs:
 
 - `cockpit_url` in `profile.yaml` (one origin; the wake stream URL is derived from it) and `cockpit.machine_id`, this machine's id on the server (no verb sets it yet; edit `profile.yaml`).
 - Two tokens as `equip.yaml` references: the read token and **this machine's own** token, issued for its machine id. No admin token on a workstation.

@@ -11,7 +11,7 @@ This roadmap tracks shipped milestones and upcoming work for `ops-kit` and its s
 - **AST Guardrails, `git-gate` & MCP Proxy:** `mvdan.cc/sh/v3/syntax` shell AST policy engine, process-ancestry + TTY `opskit override`, verified hook sync (`claude`, `gemini`, `antigravity`), staged-only `opskit git-gate`, stdio `opskit mcp --proxy`, and `hooks.wiring` + `gitgate.hooks` diagnostics.
 - **Pure-Go Documentation Knowledge Kernel (`opskit docs`):** `opskit docs lint [--strict] [--update-baseline]` (YAML frontmatter contracts, slug uniqueness, code-fence-aware `[[wikilink]]` checker with ratchet baseline), `opskit docs llms` (idempotent `llms.txt` generator with dead-man's-switch), `opskit docs scaffold`, `opskit docs catchup --audit`, `opskit docs graph` / `opskit docs score` (derived `nodes.tsv`/`edges.tsv`/`scores.tsv` citation graph + deterministic personalized PageRank scoring), and opt-in `docs.lint` doctor check.
 - **Always-On Daemon Self-Heal:** `SessionStart` hooks detect stopped or binary-drifted installed daemon services and trigger a detached, cooldown-guarded `opskit daemon restart --if-installed` without blocking startup or auto-upgrading releases.
-- **Pre-release hardening:** Native 3-OS CI stabilization, GoReleaser configuration, ADR-0006 agents-as-pack-content (`design-review`, `tauri`, `electron`), and `opskit pack` CLI. No release has been published yet; see milestone 3 below.
+- **Pre-release hardening:** Native 3-OS CI stabilization, GoReleaser configuration, ADR-0006 agents-as-pack-content (`design-review`, `tauri`, `electron`), and `opskit pack` CLI. The first release is `v0.1.0`; see milestone 3 below.
 
 ---
 
@@ -19,7 +19,7 @@ This roadmap tracks shipped milestones and upcoming work for `ops-kit` and its s
 
 ### 2. Companion Control Plane (`cockpit`) — Consumer-Choice Deployment
 Decisions in [ADR-0007](../adr/0007-cockpit-v2-control-plane.md) (Accepted 2026-12-14); delivery track and backlog in the [Cockpit V2 Plan](cockpit-v2-plan.md).
-- Deliver Cockpit V2 in the sibling repo `hive-controls/ops-cockpit` (a separate repository that is not public yet): one Go binary (CGo-free SQLite, embedded SPA) serving a network-reachable `fleet` mode (cloud VM, home server or desktop) and a loopback `local` mode. The kit gains no web server.
+- Deliver Cockpit V2 in the sibling repo `hive-controls/ops-cockpit`: one Go binary (CGo-free SQLite, embedded SPA) serving a network-reachable `fleet` mode (cloud VM, home server or desktop) and a loopback `local` mode. The kit gains no web server.
   - Multi-arch container image (`linux/amd64`, `linux/arm64`) and `docker compose` setup, vendor-neutral and relocatable (cloud VM/VPS, private-network host, local Docker, single-board computer).
   - Shipped Go client as the wire contract (`cockpitapi/` package, `GET /v1/meta` handshake, conformance suite in both repos' CI).
   - Fleet Board from daemon-pushed node inventory + doctor summary, live `GET /v1/fleet/index`, Bus v2, and fleet memory search (FTS5 first; client-side vector embeddings and a document-search view are deferred).
@@ -31,7 +31,7 @@ Decisions in [ADR-0007](../adr/0007-cockpit-v2-control-plane.md) (Accepted 2026-
 
 ### 3. `v0.1.0` Public Release & Additional Public Packs
 - **Upcoming Public Packs Roadmap:** Author additional battle-tested real public stack packs (`tauri`, `electron`, and additional frameworks) cleanly without shipping empty placeholder stubs.
-- Cut cross-OS GoReleaser binaries (`darwin/{arm64,amd64}`, `linux/{amd64,arm64}`, `windows/amd64`).
+- **Delivered with `v0.1.0`:** cross-OS binaries (`darwin/{arm64,amd64}`, `linux/{amd64,arm64}`, `windows/amd64`) with checksums, and the installers.
 - Publish Homebrew tap (`hive-controls/tap/opskit`), Scoop bucket, and winget manifests.
 
 ### 4. Phase 4 — Model Tiers, Remote Spawn, Fleet Analytics & Team Policies
