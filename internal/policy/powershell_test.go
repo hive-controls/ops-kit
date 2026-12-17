@@ -158,6 +158,11 @@ func TestPowerShellDenies(t *testing.T) {
 		{`git status || git push --force`, "git-force-push"},
 		{"$s = @'\nx\n'@\ngit push --force", "git-force-push"},
 		{`Remove-Item -Recurse -Force ‘C:\’`, "destructive-fs"}, // typographic quotes
+		// a string piped to Invoke-Expression is run, so it is read as PowerShell
+		{`'Remove-Item -Recurse -Force C:\' | iex`, "destructive-fs"},
+		{`"git push --force" | Invoke-Expression`, "git-force-push"},
+		{"@'\ngit push --force\n'@ | iex", "git-force-push"},
+		{`'.env' | Get-Content`, "secret-file-access"}, // pipeline input binds to -Path
 	}
 	for _, c := range cases {
 		t.Run(c.cmd, func(t *testing.T) {
@@ -237,6 +242,12 @@ func TestPowerShellAllows(t *testing.T) {
 		`Copy-Item -Path .\a.txt -Destination .\b.txt`,
 		`opskit override --help`,
 		`opskit doctor`,
+		// a string alone is output, like echo; a wildcard or a multiplication is not a file name
+		`"=== variant (settings.local.json) ==="`,
+		`'notes: the .env file stays local'`,
+		"@\"\nnotes on settings.local.json for $env:USERNAME\n\"@",
+		`Get-Process | Select-Object *`,
+		`$n = 3; $n * 2`,
 	}
 	for _, c := range cases {
 		t.Run(c, func(t *testing.T) {

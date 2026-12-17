@@ -239,9 +239,20 @@ func (s *scan) judgePSPipeline(elems []*psElem, env *psEnv, depth int, baseDir s
 			}
 		}
 		if !e.command {
-			s.literalNames(e.residual, baseDir)
 			s.judgePSNested(e.nested, env, depth, baseDir)
 			prev = nil
+			if e.value == nil {
+				s.literalNames(e.residual, baseDir)
+				continue
+			}
+			// A string alone is output. Piped on, it may bind to a parameter such as -Path, so its names are
+			// checked; Invoke-Expression runs it, so it is read as PowerShell.
+			if i+1 < len(elems) {
+				s.literalNames(" '"+literalParts(e.value.parts)+"' ", baseDir)
+				if v, ok := env.resolve(e.value); ok && psRunsText(elems[i+1], env) {
+					s.evalPowerShell(v, depth+1, baseDir)
+				}
+			}
 			continue
 		}
 		for _, w := range append([]*psWord{e.name}, e.args...) {
@@ -279,6 +290,15 @@ func psSinkElem(e *psElem, env *psEnv) bool {
 		return strings.Contains(strings.ToLower(strings.ReplaceAll(e.name.src, " ", "")), "scriptblock]::create")
 	}
 	return psSink(psCommandName(name))
+}
+
+// psRunsText reports a pipeline element that is Invoke-Expression, which runs the text piped to it.
+func psRunsText(e *psElem, env *psEnv) bool {
+	if !e.command {
+		return false
+	}
+	name, ok := env.resolve(e.name)
+	return ok && psCommandName(name) == "invoke-expression"
 }
 
 // judgePSCommand judges one command invocation and returns the paths it lists when it is get-childitem or
@@ -814,11 +834,15 @@ func (s *scan) literalNames(text, baseDir string) {
 			if c == "" {
 				continue
 			}
+			// Names only: a glob here is text (a wildcard, a multiplication), not a word a shell expands.
 			what := ""
+			base := guardBase(c)
 			if isOverrideTokenPath("", c) {
 				what = "override token path"
-			} else if g, ok := guardNameOf(guardBase(c)); ok {
+			} else if g, ok := guardFileNames[base]; ok {
 				what = "protected " + g
+			} else if guardShortName.MatchString(base) {
+				what = "protected trust ledger or daemon token"
 			} else if s.namesDataDir(c) {
 				what = "data directory"
 			}

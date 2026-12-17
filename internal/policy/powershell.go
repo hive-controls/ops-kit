@@ -41,13 +41,15 @@ type psRedir struct {
 	target *psWord
 }
 
-// psElem is one pipeline element: a command invocation, or an expression the front-end does not read.
+// psElem is one pipeline element: a command invocation, one quoted string, or an expression the front-end does
+// not read.
 type psElem struct {
 	command  bool
 	name     *psWord
 	args     []*psWord
 	redirs   []psRedir
-	residual string // an expression: its text with nested scripts cut out
+	value    *psWord // a pipeline element that is one quoted string and nothing more
+	residual string  // an expression: its text with nested scripts cut out
 	nested   []*psScript
 }
 
@@ -415,8 +417,10 @@ func (p *psParser) pipeline(closer rune) *psStmt {
 		}
 		var e *psElem
 		if first && p.expressionStart() {
-			res, nested := p.residual(closer, true, false)
-			e = &psElem{residual: res, nested: nested}
+			if e = p.stringValue(closer); e == nil {
+				res, nested := p.residual(closer, true, false)
+				e = &psElem{residual: res, nested: nested}
+			}
 		} else {
 			e = p.command(closer)
 		}
@@ -433,6 +437,26 @@ func (p *psParser) pipeline(closer rune) *psStmt {
 		break
 	}
 	return st
+}
+
+// stringValue reads a pipeline element that is one quoted string or here-string and nothing more ("text" alone,
+// or before "|"), in the whole text or a script block. It returns nil, having read nothing, when more follows (an
+// operator, a member, a redirection) or inside "(...)", "$(...)" and "@(...)", whose value is passed on to
+// whatever encloses it (a method's arguments, an expression).
+func (p *psParser) stringValue(closer rune) *psElem {
+	c := p.peek(0)
+	if closer == ')' || !isPSSingleQuote(c) && !isPSDoubleQuote(c) &&
+		!(c == '@' && (isPSSingleQuote(p.peek(1)) || isPSDoubleQuote(p.peek(1))) && p.hereStringStart()) {
+		return nil
+	}
+	save := p.i
+	w := p.word()
+	p.skipSpace()
+	if p.atStmtEnd(closer) || p.peek(0) == '|' && p.peek(1) != '|' || p.peek(0) == ')' || p.peek(0) == '}' {
+		return &psElem{value: w, nested: w.nested}
+	}
+	p.i = save
+	return nil
 }
 
 // residual reads text the front-end does not parse, up to the end of the statement (or of the pipeline element
