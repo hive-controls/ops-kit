@@ -52,6 +52,12 @@ func TestHumanOnlyCommandsDeniedInToolCalls(t *testing.T) {
 		`runas /user:me "opskit override --rule x --action y --reason z"`,
 		`start /min /d C:/repo opskit hook trust`,
 		`echo ok && opskit override --rule x --action y --reason z`,
+		`opskit room owner send --room r --text hi`,
+		`opskit room owner confirm-request --request q1`,
+		`opskit room owner close --room r --json`,
+		`opskit room owner`,
+		`sh -c 'opskit room owner deny-request --request q1'`,
+		`go run ./cmd/opskit room owner create --name x`,
 	}
 	for _, cmd := range denied {
 		res := eval(cmd)
@@ -68,6 +74,11 @@ func TestHumanOnlyCommandsDeniedInToolCalls(t *testing.T) {
 		`opskit git-gate trust --help`,
 		`opskit hook trust -h`,
 		`opskit fleet trust --help`,
+		`opskit room owner --help`,
+		`opskit room list`,
+		`opskit room read r --json`,
+		`opskit room requests`,
+		`echo "opskit room owner send --room r --text hi"`,
 		`opskit hook claude PreToolUse`,
 		`opskit git-gate install`,
 		`opskit fleet status`,
