@@ -165,19 +165,34 @@ func (f *roomsFake) handBack(room *fkRoom, seat string) {
 	}
 }
 
-// settleLeadAsks hands an ask back when the lead's turn it started or folded
-// into ended with no post of the lead (anything but replied).
+// settleLeadAsks makes the open asks to the lead the owner's once nobody is
+// left to act: no turn queued or running in the room.
 func (f *roomsFake) settleLeadAsks() {
 	for _, room := range f.rooms {
-		for _, m := range room.msgs {
-			if m.ask != cockpitapi.AskOpen || m.askTo == "" || m.leadTurn == 0 || f.brk["silent-lead-keeps-asks"] {
-				continue
-			}
-			if st := f.turns[m.leadTurn-1].status; st != cockpitapi.TurnQueued && st != cockpitapi.TurnRunning && st != cockpitapi.TurnReplied {
-				f.handBack(room, m.askTo)
+		if room.lead == "" || f.brk["silent-lead-keeps-asks"] {
+			continue
+		}
+		live := false
+		for _, t := range f.turns {
+			if t.room == room.id && (t.status == cockpitapi.TurnQueued || t.status == cockpitapi.TurnRunning) &&
+				(t.seat == room.lead || !f.brk["quiet-ignores-other-seats"]) {
+				live = true
 			}
 		}
+		if !live {
+			f.handBack(room, room.lead)
+		}
 	}
+}
+
+// forwarded says whether an open forward passes the ask at seq on.
+func (room *fkRoom) forwarded(seq int) bool {
+	for _, m := range room.msgs {
+		if m.forward == seq && m.ask == cockpitapi.AskOpen {
+			return true
+		}
+	}
+	return false
 }
 
 // leadAsks are the open asks to the seat as the room's lead, as a read shows them.
@@ -324,7 +339,8 @@ func (f *roomsFake) invitesRoute(w http.ResponseWriter, r *http.Request, machine
 		case inv.MachineID != in.MachineID:
 			f.fail(w, http.StatusForbidden, "the invite belongs to another machine")
 		default:
-			late := inv.Start == cockpitapi.StartFailed && !inv.reported && inv.Status == cockpitapi.InviteOpen && !f.brk["late-start-result-dropped"]
+			late := inv.Start == cockpitapi.StartFailed && !inv.reported && !f.brk["late-start-result-dropped"] &&
+				(inv.Status == cockpitapi.InviteOpen || inv.Status == cockpitapi.InviteAccepted && !f.brk["late-result-needs-open"])
 			starting := inv.Start == cockpitapi.StartStarting && (inv.Status != cockpitapi.InviteAccepted || !f.brk["accepted-start-result-dropped"])
 			if (starting || late) && !f.brk["start-result-ignored"] {
 				inv.Start, inv.Reason, inv.ThreadID, inv.reported = cockpitapi.StartStarted, "", in.ThreadID, true
@@ -363,7 +379,7 @@ func (f *roomsFake) accept(w http.ResponseWriter, machine string, in cockpitapi.
 		inv.Status == cockpitapi.InviteRevoked && f.brk["accept-revoked"])
 	switch {
 	case inv != nil && inv.Status == cockpitapi.InviteAccepted && inv.key == key && !f.brk["accept-repeat-404"] &&
-		(f.seats[inv.Seat] != nil || f.brk["accept-repeat-after-delete"]):
+		(f.seats[inv.Seat] != nil && (f.seats[inv.Seat].key == key || f.brk["accept-repeat-any-holder"]) || f.brk["accept-repeat-after-delete"]):
 		answer()
 		return
 	case !usable:

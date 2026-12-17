@@ -13,7 +13,8 @@ package cockpit_test
 //
 // What the family does not cover, and why: the 24-hour expiry of an open invite
 // and of a pending one with its request, the 20 minutes after which a start
-// handed out with no result reads as failed, and a lead that is unreachable,
+// handed out with no result reads as failed, an ask that becomes the owner's
+// when the room's last turn expires, and a lead that is unreachable,
 // empty or silent when an ask is posted (a run cannot move a server's clock or
 // cheaply break a seat; a muted lead is covered); that a code is not stored in
 // clear text and carries 50 bits (not observable); the daemon's cap on starts
@@ -47,6 +48,8 @@ func (s *suite) roomsInvitesCases() []roomCase {
 		{"a-daemon-start-is-checked-approved-by-a-person-handed-out-once-and-reported", c, (*suite).caseDaemonStart},
 		{"the-turn-budget-goes-up-to-the-new-maximum", c, (*suite).caseBudgetMax},
 		{"every-read-of-the-lead-carries-its-open-asks", c, (*suite).caseLeadAsks},
+		{"an-ask-to-the-lead-becomes-the-owners-when-no-turn-is-left", c, (*suite).caseNobodyLeft},
+		{"a-forwarded-ask-is-one-prompt-and-a-forward-answers-nothing", c, (*suite).caseForwardOnce},
 	}
 }
 
@@ -179,8 +182,8 @@ func (s *suite) mustPost(t testT, room, seat, text string, forward int) cockpita
 // to the read tier, and accept: good, repeated, wrong, used, revoked, for another
 // machine, by a session that already holds a seat (made by accept or by take),
 // repeated after its seat was deleted; the handles an invite may not name or
-// holds; and closing the room revokes its invites, which show_invite and
-// revoke_invite still reach.
+// holds, or by the same session once another holds its seat; and closing the
+// room revokes its invites, which show_invite and revoke_invite still reach.
 func (s *suite) caseInviteAccept(t testT) {
 	room := s.newRoom(t)
 	inv := s.invite(t, room, s.spec())[0]
@@ -276,6 +279,15 @@ func (s *suite) caseInviteAccept(t testT) {
 	s.owner(t, cockpitapi.RoomOwnerDeleteSeat, cockpitapi.RoomOwnerRequest{Seat: inv.Seat})
 	r, _ = s.accept(t, inv.Code, sess)
 	wantStatus(t, r, http.StatusNotFound, "the same session accepting again after its seat was deleted")
+	take = s.takeRequest(s.uniq("repo"), s.uniq("sess"), cockpitapi.WakeKindPoll)
+	take.Handle = inv.Seat
+	if ts, err := s.machineClient().TakeSeat(s.ctx(t), take); err != nil {
+		t.Errorf("taking the handle %s of a deleted seat: %v", inv.Seat, err)
+	} else {
+		s.trackSeat(ts.Seat.Handle)
+	}
+	r, _ = s.accept(t, inv.Code, sess)
+	wantStatus(t, r, http.StatusNotFound, "the session that accepted, accepting again while another session holds the seat")
 
 	last := s.invite(t, room, s.spec())[0]
 	s.owner(t, cockpitapi.RoomOwnerClose, cockpitapi.RoomOwnerRequest{Room: room})
@@ -502,7 +514,8 @@ func (s *suite) caseLeadRouting(t testT) {
 
 // caseSetLead: set_lead takes a member only, the owner takes the lead with no
 // seat, and a lead that the owner replaces, mutes, removes or deletes, that
-// leaves, or whose turn ends without a post hands its open asks to the owner;
+// leaves, or whose turn ends without a post with no other turn left hands its
+// open asks to the owner;
 // an ask posted while the lead is muted, or can get no turn because the budget
 // is spent, goes to the owner at once, with a note.
 func (s *suite) caseSetLead(t testT) {
@@ -566,11 +579,14 @@ func (s *suite) caseSetLead(t testT) {
 	}
 	s.owner(t, cockpitapi.RoomOwnerSetBudget, cockpitapi.RoomOwnerRequest{Room: room, Budget: &normal})
 
+	if _, err := s.machineClient().PassRoom(s.ctx(t), target(room, lead)); err != nil { // the turn the old lead still has
+		t.Fatalf("PassRoom: %v", err)
+	}
 	q = ask(third)
 	if _, err := s.machineClient().PassRoom(s.ctx(t), target(room, third)); err != nil {
 		t.Fatalf("PassRoom: %v", err)
 	}
-	handedBack("the lead's turn ended without a post", q)
+	handedBack("the lead's turn ended without a post and no turn was left", q)
 
 	q = ask(third)
 	if _, err := s.machineClient().LeaveRoom(s.ctx(t), target(room, third)); err != nil {
@@ -599,8 +615,8 @@ func (s *suite) caseSetLead(t testT) {
 // the seat sees no code while the daemon may start it; the start is handed out
 // once, only to a claim that allows starts; the result is recorded, a failed
 // start leaves the code usable, a restart fails a start in progress, and a
-// result that arrives after that is still recorded, as is the result of a start
-// whose session accepted first.
+// result that arrives after that is still recorded, also once its session has
+// accepted, as is the result of a start whose session accepted first.
 func (s *suite) caseDaemonStart(t testT) {
 	if s.login == "" {
 		t.Fatalf("the server advertises %s, so %s is required: only a signed-in person approves a daemon start", cockpitapi.CapabilityRoomsInvites, confLoginSecret)
@@ -726,18 +742,23 @@ func (s *suite) caseDaemonStart(t testT) {
 	if got := s.seatInvites(t, lead)[sp3.Seat]; got.Start != cockpitapi.StartFailed || got.Reason == "" {
 		t.Errorf("after its daemon restarted, a start in progress is %+v, want failed with a reason", got)
 	}
-	wantStatus(t, result(inv3.ID, s.machineID, true), 0, "a start result after a restart")
-	if got := s.seatInvites(t, lead)[sp3.Seat]; got.Start != cockpitapi.StartStarted || got.ThreadID != "conformance-thread" {
-		t.Errorf("a result that arrived after the start failed left the invite %+v, want it recorded as started", got)
+	if r, _ := s.accept(t, s.seatInvites(t, lead)[sp3.Seat].Code, s.uniq("sess")); !ok2xx(r) {
+		t.Errorf("accept after the restart failed the start: status %d: %s", r.Status, clip(r.Body))
+	}
+	wantStatus(t, result(inv3.ID, s.machineID, true), 0, "a start result after a restart and an accept")
+	if got := s.owner(t, cockpitapi.RoomOwnerShowInvite, cockpitapi.RoomOwnerRequest{Invite: inv3.ID}).Invites; len(got) != 1 ||
+		got[0].Status != cockpitapi.InviteAccepted || got[0].Start != cockpitapi.StartStarted || got[0].ThreadID != "conformance-thread" {
+		t.Errorf("a result that arrived after the server failed the start and the session accepted left the invite %+v, want accepted, started, with the thread id", got)
 	}
 }
 
 // caseLeadAsks: every read of the lead carries its open asks, oldest first,
 // their text cut at 200 bytes on a rune boundary, also when nothing is new; an
-// answered ask is gone; a member that is not the lead never gets them.
+// answered ask is gone; a member that is not the lead never gets them. The lead
+// asks a helper first, whose turn keeps the asks with the lead.
 func (s *suite) caseLeadAsks(t testT) {
-	lead, member := s.newSeat(t, cockpitapi.WakeKindPoll), s.newSeat(t, cockpitapi.WakeKindPoll)
-	room := s.newRoom(t, lead, member)
+	lead, member, helper := s.newSeat(t, cockpitapi.WakeKindPoll), s.newSeat(t, cockpitapi.WakeKindPoll), s.newSeat(t, cockpitapi.WakeKindPoll)
+	room := s.newRoom(t, lead, member, helper)
 	s.owner(t, cockpitapi.RoomOwnerSetLead, cockpitapi.RoomOwnerRequest{Room: room, Seat: lead})
 	long := "@" + cockpitapi.OwnerMention + " " + strings.Repeat("é", 150)
 	q1 := s.mustPost(t, room, member, long, 0).Seq
@@ -768,12 +789,100 @@ func (s *suite) caseLeadAsks(t testT) {
 	if len(first.Asks) > 0 && (len(first.Asks[0].Text) < 197 || !strings.HasPrefix(long, first.Asks[0].Text)) {
 		t.Errorf("the ask's text is %d bytes, want the first 200 bytes of the message cut on a rune boundary", len(first.Asks[0].Text))
 	}
-	s.mustPost(t, room, lead, "looking into it "+s.uniq("w"), 0)
+	s.mustPost(t, room, lead, "@"+helper+" please check the docs "+s.uniq("w"), 0)
 	again := read(lead)
 	want("a later read of the lead with nothing new", again.Asks, q1, q2)
 	want("a member's read", read(member).Asks)
 	s.mustPost(t, room, lead, "@"+member+" yes to both "+s.uniq("a"), 0)
 	want("the lead's read after it answered", read(lead).Asks)
+}
+
+// caseNobodyLeft: an ask to the lead waits while any turn is queued in the room,
+// also another seat's, and becomes the owner's once none is left; it stays the
+// owner's, and the lead may still answer it.
+func (s *suite) caseNobodyLeft(t testT) {
+	lead, m1, m2 := s.newSeat(t, cockpitapi.WakeKindPoll), s.newSeat(t, cockpitapi.WakeKindPoll), s.newSeat(t, cockpitapi.WakeKindPoll)
+	room := s.newRoom(t, lead, m1, m2)
+	s.owner(t, cockpitapi.RoomOwnerSetLead, cockpitapi.RoomOwnerRequest{Room: room, Seat: lead})
+	ask := "@" + cockpitapi.OwnerMention + " "
+	q1 := s.mustPost(t, room, m1, ask+"keep the v1 API? "+s.uniq("q"), 0).Seq
+	q2 := s.mustPost(t, room, m2, ask+"and the schema? "+s.uniq("q"), 0).Seq
+	s.mustPost(t, room, lead, "@"+m1+" yes, keep it "+s.uniq("a"), 0)
+	if got := s.record(t, room, q1).Ask; got != cockpitapi.AskAnswered {
+		t.Errorf("the ask the lead answered is %q, want %q", got, cockpitapi.AskAnswered)
+	}
+	if m := s.record(t, room, q2); m.AskTo != lead || s.ownerPrompt(t, room, q2) {
+		t.Errorf("while %s still has a turn the other ask is %+v, want it with the lead %s and no prompt of the owner", m1, m, lead)
+	}
+	if _, err := s.machineClient().PassRoom(s.ctx(t), target(room, m1)); err != nil {
+		t.Fatalf("PassRoom: %v", err)
+	}
+	if m := s.record(t, room, q2); m.Ask != cockpitapi.AskOpen || m.AskTo != "" || !s.ownerPrompt(t, room, q2) {
+		t.Errorf("with no turn left in the room the ask the lead did not answer is %+v, want an open ask to the owner", m)
+	}
+	s.say(t, room, "@"+lead+" over to you "+s.uniq("o"))
+	if m := s.record(t, room, q2); m.AskTo != "" {
+		t.Errorf("an ask that became the owner's went back to %q once the lead had a turn again", m.AskTo)
+	}
+	s.mustPost(t, room, lead, "@"+m2+" yes to the schema "+s.uniq("a"), 0)
+	if got := s.record(t, room, q2).Ask; got != cockpitapi.AskAnswered {
+		t.Errorf("an ask that became the owner's, answered by the lead, is %q, want %q", got, cockpitapi.AskAnswered)
+	}
+}
+
+// caseForwardOnce: a forward answers neither the ask it forwards nor other asks
+// of the seats it mentions; a second forward of an ask is 409 naming the first;
+// an ask with an open forward is never a prompt, also once the owner takes the
+// lead; the owner's answer to the asker ends both; dismissing the forward ends
+// both; and deleting the forward's author dismisses its own asks and makes the
+// forwarded ask the owner's.
+func (s *suite) caseForwardOnce(t testT) {
+	lead, m1, m2 := s.newSeat(t, cockpitapi.WakeKindPoll), s.newSeat(t, cockpitapi.WakeKindPoll), s.newSeat(t, cockpitapi.WakeKindPoll)
+	room := s.newRoom(t, lead, m1, m2)
+	setLead := func(seat string) {
+		s.owner(t, cockpitapi.RoomOwnerSetLead, cockpitapi.RoomOwnerRequest{Room: room, Seat: seat})
+	}
+	setLead(lead)
+	ask := "@" + cockpitapi.OwnerMention + " "
+	q1 := s.mustPost(t, room, m1, ask+"keep the v1 API? "+s.uniq("q"), 0).Seq
+	q2 := s.mustPost(t, room, m2, ask+"and the schema? "+s.uniq("q"), 0).Seq
+	f1 := s.mustPost(t, room, lead, "@"+m1+" @"+m2+" I pass the API question on "+s.uniq("f"), q1).Seq
+	if a, b := s.record(t, room, q1), s.record(t, room, q2); a.Ask != cockpitapi.AskOpen || b.Ask != cockpitapi.AskOpen {
+		t.Errorf("a forward that mentions the askers left the asks %q and %q, want both open", a.Ask, b.Ask)
+	}
+	_, err := s.seatPost(t, room, lead, "and again "+s.uniq("f"), q1)
+	if ae := refusedWith(t, err, http.StatusConflict); !strings.Contains(ae.ErrMsg, strconv.Itoa(f1)) {
+		t.Errorf("the refusal of a second forward does not name the open forward %d: %q", f1, ae.ErrMsg)
+	}
+	if s.ownerPrompt(t, room, q1) || !s.ownerPrompt(t, room, f1) {
+		t.Errorf("a forwarded ask must not be a prompt of the owner, its forward must")
+	}
+	setLead("")
+	if s.ownerPrompt(t, room, q1) {
+		t.Errorf("a forwarded ask is a prompt of the owner once the owner took the lead")
+	}
+	s.say(t, room, "@"+m1+" yes, keep it "+s.uniq("o"))
+	if a, f := s.record(t, room, q1).Ask, s.record(t, room, f1).Ask; a != cockpitapi.AskAnswered || f != cockpitapi.AskAnswered {
+		t.Errorf("after the owner answered the asker: ask %q, forward %q; want both %q", a, f, cockpitapi.AskAnswered)
+	}
+
+	setLead(lead)
+	q3 := s.mustPost(t, room, m1, ask+"and the docs? "+s.uniq("q"), 0).Seq
+	f3 := s.mustPost(t, room, lead, "passing it on "+s.uniq("f"), q3).Seq
+	s.owner(t, cockpitapi.RoomOwnerDismiss, cockpitapi.RoomOwnerRequest{Room: room, Seq: f3})
+	if got := s.record(t, room, q3).Ask; got != cockpitapi.AskDismissed {
+		t.Errorf("after the owner dismissed a forward the ask it forwarded is %q, want %q", got, cockpitapi.AskDismissed)
+	}
+	q4 := s.mustPost(t, room, m1, ask+"and the tests? "+s.uniq("q"), 0).Seq
+	f4 := s.mustPost(t, room, lead, "passing it on "+s.uniq("f"), q4).Seq
+	own := s.mustPost(t, room, lead, ask+"may I merge? "+s.uniq("q"), 0).Seq
+	s.owner(t, cockpitapi.RoomOwnerDeleteSeat, cockpitapi.RoomOwnerRequest{Seat: lead})
+	if f, o := s.record(t, room, f4).Ask, s.record(t, room, own).Ask; f != cockpitapi.AskDismissed || o != cockpitapi.AskDismissed {
+		t.Errorf("the forward and the own ask of a deleted seat are %q and %q, want both %q", f, o, cockpitapi.AskDismissed)
+	}
+	if m := s.record(t, room, q4); m.Ask != cockpitapi.AskOpen || m.AskTo != "" || !s.ownerPrompt(t, room, q4) {
+		t.Errorf("an ask whose forward's author was deleted is %+v, want an open ask to the owner", m)
+	}
 }
 
 // caseBudgetMax: the owner may set a room's budget up to RoomMaxTurnBudget, at

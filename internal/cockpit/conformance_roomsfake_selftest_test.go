@@ -42,7 +42,7 @@ type fkMsg struct {
 	ask                       string
 	askTo                     string
 	forward                   int
-	leadTurn                  int64 // the lead's turn this ask started or folded into
+	wentTo                    string // the lead an ask went to, kept after it became the owner's
 }
 
 type fkRoom struct {
@@ -437,7 +437,7 @@ func (f *roomsFake) append(room *fkRoom, m fkMsg) int {
 	var reached []string // askers of forwarded asks the owner answered
 	for i := range room.msgs {
 		q := &room.msgs[i]
-		if q.ask != cockpitapi.AskOpen {
+		if q.ask != cockpitapi.AskOpen || m.forward != 0 && !f.brk["forward-answers"] {
 			continue
 		}
 		switch {
@@ -446,7 +446,8 @@ func (f *roomsFake) append(room *fkRoom, m fkMsg) int {
 			if q.forward != 0 && !f.brk["forward-no-asker-turn"] {
 				reached = append(reached, room.msgs[q.forward-1].author)
 			}
-		case m.kind == cockpitapi.MessageKindSeat && q.askTo == m.author && contains(m.mentions, q.author):
+		case m.kind == cockpitapi.MessageKindSeat && contains(m.mentions, q.author) &&
+			(q.askTo == m.author || q.wentTo == m.author && room.lead == m.author && !f.brk["handed-ask-not-answerable-by-lead"]):
 			f.endAsk(room, q, cockpitapi.AskAnswered)
 		}
 	}
@@ -464,9 +465,6 @@ func (f *roomsFake) append(room *fkRoom, m fkMsg) int {
 		}
 		f.turns = append(f.turns, &fkTurn{id: int64(len(f.turns) + 1), room: room.id, seat: h, status: cockpitapi.TurnQueued, trigger: cockpitapi.TurnTriggerMention,
 			byOwner: m.kind == cockpitapi.MessageKindOwner})
-	}
-	if t := f.queued(room.id, m.askTo); m.askTo != "" && t != nil {
-		room.msgs[len(room.msgs)-1].leadTurn = t.id
 	}
 	return m.seq
 }
@@ -546,9 +544,15 @@ func (f *roomsFake) post(w http.ResponseWriter, seat *fkSeat, in cockpitapi.Post
 			f.fail(w, http.StatusConflict, "that is no open ask to you")
 			return
 		}
+		for _, p := range room.msgs {
+			if p.forward == in.Forward && p.ask == cockpitapi.AskOpen && !f.brk["forward-twice-ok"] {
+				f.fail(w, http.StatusConflict, "ask "+strconv.Itoa(in.Forward)+" has an open forward already: "+strconv.Itoa(p.seq))
+				return
+			}
+		}
 	} else if room.lead != "" && (room.lead != seat.handle || f.brk["lead-own-ask-to-lead"]) && mentionRE.MatchString(text) &&
 		contains(handlesIn(text), cockpitapi.OwnerMention) && !f.ownerCaused(room.id, seat.handle) && !f.brk["ask-to-owner-in-lead-room"] {
-		msg.askTo = room.lead
+		msg.askTo, msg.wentTo = room.lead, room.lead
 		if !f.canAnswer(room, room.lead) && !f.brk["ask-waits-on-muted-lead"] {
 			msg.askTo, leadOut = "", true
 		}
@@ -919,7 +923,7 @@ func (f *roomsFake) detail(w http.ResponseWriter, room *fkRoom) {
 		out.Members = append(out.Members, cockpitapi.SeatInfo{Handle: m, State: state, WakeKind: f.seats[m].wake})
 	}
 	for _, m := range room.msgs {
-		if m.ask == cockpitapi.AskOpen && m.askTo == "" {
+		if m.ask == cockpitapi.AskOpen && m.askTo == "" && (!room.forwarded(m.seq) || f.brk["forwarded-ask-is-prompt"]) {
 			out.Prompts = append(out.Prompts, cockpitapi.RoomPrompt{Kind: cockpitapi.PromptAsk, Seq: m.seq, Seat: m.author})
 		}
 	}
@@ -1190,6 +1194,19 @@ func (f *roomsFake) owner(w http.ResponseWriter, r *http.Request, who fkWho, act
 		for i := range f.requests {
 			if q := &f.requests[i]; q.Seat == in.Seat && q.Status == cockpitapi.RequestStatusPending && !f.brk["delete-seat-keeps-requests"] {
 				q.Status = cockpitapi.RequestStatusDenied
+			}
+		}
+		for _, r := range f.rooms {
+			for i := range r.msgs {
+				m := &r.msgs[i]
+				switch {
+				case m.author != in.Seat || m.ask != cockpitapi.AskOpen || f.brk["deleted-seat-keeps-asks"]:
+				case m.forward != 0 && !f.brk["deleted-forward-ends-ask"]:
+					m.ask = cockpitapi.AskDismissed
+					r.msgs[m.forward-1].askTo = ""
+				default:
+					f.endAsk(r, m, cockpitapi.AskDismissed)
+				}
 			}
 		}
 		for _, inv := range f.invites {

@@ -259,15 +259,13 @@ type ReadRoomResponse struct {
 // closed room is 409.
 //
 // Forward (contract 1.7, optional) is the seq of an open ask to the lead that
-// the lead passes on to the owner. Only the room's lead may send it: 403 for
-// another seat, 409 for a seq that is not an open ask to the poster. The post
-// is then an ask to the owner whatever its text says (Ask open, AskTo empty,
-// Forward set). The forwarded ask stays open, and the two end together:
-// answering or dismissing either, by any route, ends the other. An owner's
-// message that mentions the lead answers every open ask of the lead, and so the
-// asks they forward, and starts a turn for each seat that asked one, as if the
-// message mentioned it. A server without CapabilityRoomsInvites ignores the field, so
-// a client sends it only to one that advertises it.
+// the lead passes on to the owner: the post is an ask to the owner whatever its
+// text says (Ask open, AskTo empty, Forward set), with the rules of forwards on
+// the Ask* states (rooms_state.go). Only the room's lead may send it: 403 for
+// another seat; 409 for a seq that is not an open ask to the poster, and for
+// one that has an open forward already, naming that forward. A server without
+// CapabilityRoomsInvites ignores the field, so a client sends it only to one
+// that advertises it.
 type PostRoomRequest struct {
 	RoomTarget
 	ID      string `json:"id"`

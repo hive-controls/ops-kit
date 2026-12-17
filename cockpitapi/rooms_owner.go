@@ -76,9 +76,11 @@ const (
 	RoomOwnerMute = "mute"
 	// RoomOwnerDeleteSeat: Seat. Removes the seat and its memberships; its
 	// messages and turns stay, they hold the handle as text. 409 while the seat
-	// has a running turn. Its pending requests are denied (contract 1.6); a
-	// room it led has no lead, and the invites it asked for that are pending
-	// or open are revoked (contract 1.7).
+	// has a running turn. Its pending requests are denied (contract 1.6).
+	// Contract 1.7: a room it led has no lead; the invites it asked for that
+	// are pending or open are revoked; its open asks are dismissed, and with
+	// them their forwards, while an ask one of its forwards passed on becomes
+	// the owner's (rooms_state.go).
 	RoomOwnerDeleteSeat = "delete_seat"
 	// RoomOwnerSetBudget: Room, Budget (0 to RoomMaxTurnBudget; a server without
 	// CapabilityRoomsInvites accepts at most 10). Also resets the turns used and
