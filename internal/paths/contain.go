@@ -202,7 +202,18 @@ func IsSecretPath(p string) bool {
 // NewDefaultCanonicalizer returns a Canonicalizer for one decision made by this process: relative paths join to
 // cwd (the process's own working directory when cwd is empty), "~" is the user's home directory, and the lookups
 // are capped at DefaultMaxLookups and DefaultTimeout.
-func NewDefaultCanonicalizer(cwd string) *Canonicalizer {
+func NewDefaultCanonicalizer(cwd string) *Canonicalizer { return newDefaultCanonicalizer(cwd, nil) }
+
+func newDefaultCanonicalizer(cwd string, m *Memo) *Canonicalizer {
+	key := cwd
+	if m != nil {
+		m.mu.Lock()
+		d, ok := m.defaults[key]
+		m.mu.Unlock()
+		if ok {
+			return NewCanonicalizer(Options{Cwd: d[0], Home: d[1], Deadline: time.Now().Add(DefaultTimeout), Memo: m})
+		}
+	}
 	if strings.TrimSpace(cwd) == "" {
 		cwd, _ = os.Getwd()
 	}
@@ -210,7 +221,12 @@ func NewDefaultCanonicalizer(cwd string) *Canonicalizer {
 		cwd = abs
 	}
 	home, _ := os.UserHomeDir()
-	return NewCanonicalizer(Options{Cwd: cwd, Home: home, Deadline: time.Now().Add(DefaultTimeout)})
+	if m != nil {
+		m.mu.Lock()
+		m.defaults[key] = [2]string{cwd, home}
+		m.mu.Unlock()
+	}
+	return NewCanonicalizer(Options{Cwd: cwd, Home: home, Deadline: time.Now().Add(DefaultTimeout), Memo: m})
 }
 
 // IsSecretPathResolved checks p directly and, when resolvable on disk (relative to baseDir), follows symlinks
@@ -222,7 +238,11 @@ func NewDefaultCanonicalizer(cwd string) *Canonicalizer {
 // directory tree could otherwise hide a link to a secret file). When it is a network location, a name rule or
 // a syntax the resolver cannot read, it is checked by its name alone, as far as it was resolved followed by the
 // rest as spelled: nothing is known about it, and refusing every network path would stop people who work on one.
-func IsSecretPathResolved(baseDir, p string) bool {
+func IsSecretPathResolved(baseDir, p string) bool { return IsSecretPathResolvedMemo(nil, baseDir, p) }
+
+// IsSecretPathResolvedMemo is IsSecretPathResolved with the lookups' answers kept in m (nil: none kept), for the
+// many paths of one decision.
+func IsSecretPathResolvedMemo(m *Memo, baseDir, p string) bool {
 	if IsSecretPath(p) {
 		return true
 	}
@@ -239,7 +259,7 @@ func IsSecretPathResolved(baseDir, p string) bool {
 	if cand == "" {
 		return false
 	}
-	return secretVerdict(NewDefaultCanonicalizer(baseDir).Canonicalize(cand))
+	return secretVerdict(newDefaultCanonicalizer(baseDir, m).Canonicalize(cand))
 }
 
 // secretVerdict is whether a resolved or not-understood path is a secret file; see IsSecretPathResolved.

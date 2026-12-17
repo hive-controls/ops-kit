@@ -53,6 +53,10 @@ type scan struct {
 	psNames    bool
 	work       int
 	overBudget bool
+	noBraces   bool // the command being judged was run by PowerShell or cmd.exe, which do not expand braces
+
+	memo        *paths.Memo // file-system answers for this decision, shared by every path it resolves
+	memoCharged int         // the memo's lookups already charged to work
 
 	findings []ruleFinding
 	seen     map[string]bool
@@ -190,7 +194,7 @@ func (s *scan) checkRedirTarget(baseDir, target string, ok bool, pos guardPositi
 			Guidance:  guardGuidance,
 		})
 	}
-	if ok && isSecretTarget(baseDir, target, s.pol.ExtraSecretPaths) {
+	if ok && isSecretTargetMemo(s.lookups(), baseDir, target, s.pol.ExtraSecretPaths) {
 		s.add(&ruleFinding{
 			RuleID:    ruleSecretFileAccess,
 			Reason:    fmt.Sprintf("shell redirection references protected secret file %q", target),

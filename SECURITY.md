@@ -114,7 +114,7 @@ Rules a repository cannot switch off: `secret-file-access`, `override-tamper` an
 **How it decides.**
 
 - **Shell commands.** The rule checks the arguments of readers such as `cat`, `head`, `tail`, `grep`, `sed`, `awk`, `jq`, `base64`, `xxd`, `cp`, `curl`, `tar` and the common interpreters. For every command, it also checks any `<` redirection from a secret file, and an argument that names a file as `@file`, `name=@file` or `file://...`. `cat .env` is denied.
-- **PowerShell.** The same readers, plus `Get-Content`, `Select-String`, `Copy-Item`, `Move-Item`, `Rename-Item`, `Remove-Item`, the `*-Content` commands, `Out-File`, `Tee-Object`, `Format-Hex`, `Import-Csv`, `Compress-Archive`, `Invoke-WebRequest` and `Invoke-RestMethod`. A file that `Get-ChildItem` or `Get-Item` lists and pipes to a reader counts, and so does a reader's `-Filter` or `-Include` name. In text opskit does not read, a secret file named literally is denied ([PowerShell](#details-powershell-limit-6)).
+- **PowerShell.** The same readers, plus `Get-Content`, `Select-String`, `Copy-Item`, `Move-Item`, `Rename-Item`, `Remove-Item`, the `*-Content` commands, `Out-File`, `Tee-Object`, `Format-Hex`, `Import-Csv`, `Compress-Archive`, `Invoke-WebRequest` and `Invoke-RestMethod`. A file that `Get-ChildItem` or `Get-Item` lists counts when it is piped to `Get-Content`, `Select-String`, `Format-Hex` or `Import-Csv`, and so does their `-Filter` or `-Include` name; piped to any other command it does not count yet ([PowerShell](#details-powershell-limit-6)). In text opskit does not read, a secret file named literally is denied ([PowerShell](#details-powershell-limit-6)).
 - **Harness tools.** A tool that is given a file path (a read or write tool) is checked for every path.
 
 **Not covered.**
@@ -126,23 +126,26 @@ Rules a repository cannot switch off: `secret-file-access`, `override-tamper` an
 
 **What is read.** Claude Code's PowerShell tool, and Antigravity's `run_command` on Windows, are read as PowerShell. opskit reads the text itself; it never starts PowerShell to do so. It reads:
 
-- statements and pipelines: `;`, `&&`, `||`, a pipeline continued on the next line, comments, quoting, backtick escapes, here-strings, the `&` and `.` call operators, aliases, parameter prefixes, `-Name:value`, `--%` and redirections;
-- the conditions and blocks of `if`, `foreach`, `while`, `try`, `function` and the other keyword statements, and every `$(...)`, `(...)`, `@(...)` and script block;
-- variables set earlier in the same text, `$env:` variables set anywhere in it, and `$HOME`, `$PWD`, `$env:USERPROFILE`, `$env:SystemRoot`, `$env:windir` and `$env:SystemDrive`;
-- text that a command runs: `Invoke-Expression` (also a string piped to it), `pwsh -Command`, `-EncodedCommand`, `cmd /c`, `bash -c` and `Start-Process`. A part of that text whose value is not known stays unknown, and the rest of the text is still judged;
+- statements and pipelines: `;`, `&&`, `||`, `&` (a background job), a pipeline continued on the next line, comments, quoting, backtick escapes, here-strings, the `&` and `.` call operators, aliases, parameter prefixes, `-Name:value`, `--%` and redirections;
+- the conditions and blocks of `if`, `foreach` (and the pipeline it loops over), `while`, `do`, `switch`, `try`, `trap`, `data`, `function`, `class` and the other keyword statements, also after a loop label (`:outer`); the pipeline after `return`, `throw` and `exit`, and the label of `break` and `continue` with what follows it; and every `$(...)`, `(...)`, `@(...)`, script block, index and hashtable value;
+- the right side of every assignment: to a variable, a member (`$x.y = ...`), an index, a typed variable, several variables (`$a, $b = ...`) or a chain (`$x = $y = ...`);
+- variables set earlier in the same text, `$env:` variables set anywhere in it, and `$HOME`, `$PWD` (also `$PWD.Path` and `(Get-Location)`), `$env:USERPROFILE`, `$env:SystemRoot`, `$env:windir` and `$env:SystemDrive`; a `\\?\` path is the path it names;
+- text that a command runs: `Invoke-Expression` (also a string piped to it), `pwsh -Command`, `-CommandWithArgs`, `-EncodedCommand`, `cmd /c` (with `call` and parentheses), `bash -c` and `Start-Process`. A part of that text whose value is not known stays unknown, and the rest of the text is still judged;
 - what `Get-ChildItem` or `Get-Item` lists, when it is piped to `Remove-Item` or to a reader.
 
-Each command it reads meets the same rules as a bash command. A download kept in a variable and then run (`$c = irm ...; iex $c`) is a download piped into a shell (`pipe-to-shell`).
+Each command it reads meets the same rules as a bash command. A download kept in a variable and then run is a download piped into a shell (`pipe-to-shell`): `$c = irm ...; iex $c`, `iex $r.Content`, `bash -c $c`, `cmd /c $c`, `pwsh -c $c` and a script block made from it. Text nested deeper than 32 levels is refused (`indirect-shell-exec`), as bash text is.
 
-**What is only name-scanned.** Expressions, hashtables, method calls, a command whose name is a variable, and the words of a keyword statement (a function's name, `switch` options). There only literal names count: a secret file name is denied (`secret-file-access`), and so is a guard file name, an override token path or the data directory (`override-tamper`). A path computed from literal parts, such as `Get-Content (Join-Path $root '.env')`, is checked the same way. `opskit doctor` reports this as `literal-only`.
+**What is only name-scanned.** Expressions, method calls, a command whose name is a variable, and the words of a keyword statement (a function's name, `switch` options). There only literal names count: a secret file name is denied (`secret-file-access`), and so is a guard file name, an override token path or the data directory (`override-tamper`). A path computed from literal parts, such as `Get-Content (Join-Path $root '.env')`, is checked the same way. `opskit doctor` reports this as `literal-only`.
 
-**Work limit.** Reading one call has a fixed work budget, shared by all the text the call runs. Text past it is refused (`analysis-budget`, permanent, no override), never allowed. The largest real command measured used an eighth of it.
+**Work limit.** Reading one call has a fixed work budget, shared by all the text the call runs: about one second of work, priced by measured cost. Text past it is refused (`analysis-budget`, permanent, no override), never allowed. An ordinary 2,000-line script uses about 7% of it; a 350 KB base64 value, a 150 KB here-string or a 100 KB JSON argument less than 4%. The name scan compares names only and looks nothing up on disk. Braces are not expanded in PowerShell, which has no brace expansion; in bash, a word whose brace alternatives take more than a fixed amount of work is judged by the alternatives found up to that point.
 
 **Not covered.**
 
 - A value that comes from outside the text: a command's output, a file, an environment variable set before the call (`$env:HOMEDRIVE$env:HOMEPATH`).
 - An alias or function defined in the text and then called by its new name (`Set-Alias nuke Remove-Item; nuke ...`).
-- A script block made from a string (`[scriptblock]::Create('...')`): the string is name-scanned, not read.
+- A script block made from a string (`[scriptblock]::Create('...')`): the string is name-scanned, not read (a downloaded value made into one is refused, see above).
+- A listed file piped to a command other than `Get-Content`, `Select-String`, `Format-Hex`, `Import-Csv` and `Remove-Item` (`Get-Item .env | Copy-Item -Destination x`).
+- `if` and `for` statements inside `cmd /c` text: only name-scanned.
 - An array splatted into a program (`git @args`).
 - `Get-ChildItem -File | Remove-Item` without `-Recurse`.
 - A word split across lines by a backtick.
@@ -167,7 +170,7 @@ Each command it reads meets the same rules as a bash command. A download kept in
 | `tar -C`, `unzip -d` | the directory they extract into |
 | a file tool other than a read, list or search tool | any path it is given |
 
-Globs and braces are expanded against the working directory as the shell would. So `cp build/* dist/` is judged by what `build/` holds.
+Globs and braces are expanded against the working directory as the shell would. So `cp build/* dist/` is judged by what `build/` holds. A glob under a network path (a UNC path, a network drive or mount) is never listed: it is judged as written.
 
 A write is denied when the place is known and:
 

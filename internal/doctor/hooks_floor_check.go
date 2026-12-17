@@ -13,6 +13,7 @@ import (
 	"github.com/hive-controls/ops-kit/internal/formats"
 	"github.com/hive-controls/ops-kit/internal/harness"
 	"github.com/hive-controls/ops-kit/internal/hookrt"
+	"github.com/hive-controls/ops-kit/internal/policy"
 )
 
 // hookFloorStaleHint is the fix for a projection that lacks the harness's fail-closed setting, whether
@@ -214,7 +215,12 @@ func describeShellFrontEnds(harnessName, goos string) (string, []map[string]stri
 	}
 	var parts []string
 	var details []map[string]string
-	for _, r := range rows { // every row of the table is a PowerShell row
+	for _, r := range rows {
+		if r.Dialect != policy.DialectPowerShell {
+			parts = append(parts, fmt.Sprintf("%s: read as bash (%s)", r.Tool, r.Evidence))
+			details = append(details, map[string]string{"tool": r.Tool, "dialect": "bash", "coverage": "every rule", "evidence": r.Evidence})
+			continue
+		}
 		parts = append(parts, fmt.Sprintf("%s: read as PowerShell (%s): every rule on the commands opskit's PowerShell reader parses; `literal-only` for the rest, where only protected file and secret names are checked", r.Tool, r.Evidence))
 		details = append(details, map[string]string{"tool": r.Tool, "dialect": string(r.Dialect), "coverage": "literal-only outside the subset", "evidence": r.Evidence})
 	}
