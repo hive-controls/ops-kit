@@ -63,6 +63,9 @@ const (
 	kindPackList        = "pack.list"
 	kindPackShow        = "pack.show"
 	kindProfileShow     = "profile.show"
+	kindRoomList        = "room.list"
+	kindRoomRead        = "room.read"
+	kindRoomRequests    = "room.requests"
 	kindSyncPlan        = "sync.plan"
 	kindSyncApply       = "sync.apply"
 	kindSyncAll         = "sync.all"
@@ -150,6 +153,9 @@ var jsonSurfaces = []jsonSurface{
 	{"runPackList", []string{kindPackList}},
 	{"runPackShow", []string{kindPackShow}},
 	{"runProfile", []string{kindProfileShow}},
+	{"runRoomList", []string{kindRoomList}},
+	{"runRoomRead", []string{kindRoomRead}},
+	{"runRoomRequests", []string{kindRoomRequests}},
 	{"runSync", []string{kindSyncApply, kindSyncPlan, kindSyncAll}},
 	{"runUpgradeWithDeps", []string{kindUpgradeApply, kindUpgradeCheck, kindUpgradePlan}},
 	{"runWait", []string{kindWaitResult}},

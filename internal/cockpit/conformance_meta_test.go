@@ -140,9 +140,9 @@ func (s *suite) metaFamily(t *testing.T) {
 		}
 		// A full form is authoritative: a capability it does not list is refused
 		// without a call. "rooms.owner" is a step-4 capability no step-3 server lists.
-		if !s.has(capabilityRoomsOwner) {
-			if err := cached.Serves(capabilityRoomsOwner); err == nil {
-				t.Errorf("Serves(%q) allowed a capability the full form does not advertise", capabilityRoomsOwner)
+		if !s.has(cockpitapi.CapabilityRoomsOwner) {
+			if err := cached.Serves(cockpitapi.CapabilityRoomsOwner); err == nil {
+				t.Errorf("Serves(%q) allowed a capability the full form does not advertise", cockpitapi.CapabilityRoomsOwner)
 			}
 		}
 	})

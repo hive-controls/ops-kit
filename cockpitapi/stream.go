@@ -66,11 +66,11 @@ const StreamPingInterval = 25 * time.Second
 // not wake every daemon. The legacy server sends only typed events of other
 // names (session_pause, session_resume, hum, memory) and a ":" comment as its
 // keep-alive, so against a legacy server the daemon uses the stream as liveness
-// only. The browser client is a consumer of StreamEventFleetNodes and
-// StreamEventBus.
+// only. The browser client is a consumer of StreamEventFleetNodes,
+// StreamEventBus and StreamEventRooms.
 //
 // The event types of later delivery steps are not constants yet and are added
-// with their consumer: "rooms" (the id is a room id; step 4) and "approvals".
+// with their consumer: "approvals".
 const (
 	// StreamEventRelay: relay work may be pending; the daemon calls
 	// RouteRoomsRelayClaim.
@@ -84,4 +84,11 @@ const (
 	// StreamEventBus: a bus message changed; the id is the message id. A batch
 	// of n stored messages is n of these events, one per message.
 	StreamEventBus = "bus"
+	// StreamEventRooms: a room changed (a message, a turn, a member, a state);
+	// the id is the room id. A server publishes one for every committed room
+	// write, and queueing a turn for a WakeKindT3 seat also publishes
+	// StreamEventRelay. The browser client is the consumer; the daemon ignores
+	// it. An event for a seat that has no room (a seat taken or deleted) has no
+	// id.
+	StreamEventRooms = "rooms"
 )

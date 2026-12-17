@@ -81,3 +81,28 @@ StreamEventDataEmpty	{}
 StreamEventDataID	{"id":"m1"}
 SessionRequestFull	{"login_secret":"s"}
 SessionRequestEmpty	{"login_secret":""}
+SeatInfoRoomState	{"handle":"h","state":"waking","state_detail":"not checking","doing":"d","doing_at":"2026-01-02T03:04:05Z","busy_until":"2026-01-02T04:00:00Z","wake_kind":"poll"}
+RoomMessageRecordRoom	{"seq":3,"author":"owner","body":"b","kind":"owner","model":"m","mentions":["a","owner"],"ask":"open","turn_id":9,"up":1,"down":2}
+RoomBriefAuthored	{"summary":"s","updated_at":"2026-01-02T03:04:05Z","author":"a","seq":12,"messages_since":3}
+RoomRequestSummaryRoom	{"id":"i","status":"pending","kind":"join","seat":"a","note":"n","created_at":"2026-01-02T03:04:05Z"}
+RoomDetailResponseRoom	{"room":{"id":"i","name":"n","state":"waiting","status":"open"},"members":[{"handle":"h","state":"idle"}],"turn_budget":6,"turns_used":0,"last_seq":7,"turns":[{"id":5,"status":"queued"}],"prompts":[{"kind":"ask","seq":6,"seat":"h"}]}
+RoomDetailResponseZeroBudget	{"room":{"id":"i","name":"n"},"turn_budget":0,"turns_used":0}
+ReadRoomResponseBrief	{"messages":[{"seq":1}],"brief":{"summary":"s"},"skipped":4}
+RoomTurnFull	{"id":5,"room":"r","seat":"h","trigger":"mention","status":"failed","reason":"daemon restarted","trigger_seq":3,"requested_at":"2026-01-02T03:04:05Z","started_at":"2026-01-02T03:04:06Z","ended_at":"2026-01-02T03:04:07Z"}
+RoomTurnMinimal	{"id":5,"status":"queued"}
+RoomPromptAsk	{"kind":"ask","seq":6,"seat":"h"}
+RoomPromptFailed	{"kind":"failed","seat":"h","turn_id":5}
+RoomPromptBudget	{"kind":"budget"}
+RoomMessagesResponseFull	{"messages":[{"seq":6,"author":"h","kind":"seat","turn_id":5}],"turns":[{"id":5,"status":"replied"}],"has_more_before":true,"last_seq":9}
+RoomMessagesResponseEmptyPage	{"messages":[]}
+RoomOwnerRequestSend	{"id":"rm-1","room":"r","text":"hello @h"}
+RoomOwnerRequestPauseOff	{"on":false,"room":"r"}
+RoomOwnerRequestCreate	{"budget":0,"listed":true,"members":["a","b"],"name":"n","purpose":"p"}
+RoomOwnerRequestDismissTurn	{"room":"r","turn_id":5}
+RoomOwnerRequestDismissAsk	{"room":"r","seq":6}
+RoomOwnerRequestDeny	{"reason":"no","request":"q1"}
+RoomOwnerRequestEmpty	{}
+RoomOwnerResponseSend	{"room":"r","seq":8,"duplicate":true}
+RoomOwnerResponseForceTurn	{"room":"r","turn_id":5}
+RoomOwnerResponseRequest	{"room":"r","request":{"id":"q1","status":"approved","kind":"create"}}
+RoomOwnerResponseEmpty	{}
