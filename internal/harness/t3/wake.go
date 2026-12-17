@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hive-controls/ops-kit/internal/envclean"
 	"github.com/hive-controls/ops-kit/internal/formats"
 	"github.com/hive-controls/ops-kit/internal/harness"
 	"github.com/hive-controls/ops-kit/internal/redact"
@@ -285,11 +286,30 @@ func (w *WakeAdapter) resolveExecTarget(bin string) (execBin string, prefixArgs 
 	return bin, nil, baseEnv, bin, nil
 }
 
+// sessionEnvKeys name the variables of the agent session the daemon may have
+// been started from. A T3 process started from opskit (a wake, a start, the
+// desktop app) must not inherit them, or the agents it runs would take that
+// session for their own.
+var sessionEnvKeys = []string{
+	"T3CODE_THREAD_ID", "ANTIGRAVITY_AGENT", "CLAUDECODE", "CLAUDE_SESSION_ID",
+	"CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT",
+	"CODEX_THREAD_ID", "GEMINI_CLI", "OPENCODE", "OPENCODE_SESSION_ID", "KIMI_CODE",
+	"KIMI_SESSION_ID", "HERMES_SESSION_ID",
+}
+
+// baseEnviron is the environment every T3 process opskit starts gets: this
+// process's, without Cockpit tokens and other secrets (envclean) and without
+// the variables of an agent session (sessionEnvKeys).
 func (w *WakeAdapter) baseEnviron() []string {
+	env := os.Environ()
 	if w.Environ != nil {
-		return append([]string(nil), w.Environ()...)
+		env = w.Environ()
 	}
-	return os.Environ()
+	goos := w.GOOS
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	return envclean.SanitizeForOS(goos, env, sessionEnvKeys)
 }
 
 func (w *WakeAdapter) resolveBinary() string {

@@ -41,7 +41,7 @@ func (f *inviteCockpit) handle(w http.ResponseWriter, r *http.Request) {
 		_ = enc.Encode(cockpitapi.AcceptInviteResponse{
 			Seat:   cockpitapi.SeatInfo{Handle: "impl-a"},
 			Room:   cockpitapi.RoomSummary{ID: "auth", Name: "Auth refactor", Purpose: "split the auth module", Lead: "planner"},
-			Invite: cockpitapi.RoomInvite{ID: "inv-1", Room: "auth", Status: cockpitapi.InviteAccepted, InviteSpec: cockpitapi.InviteSpec{Seat: "impl-a", Brief: "move the token code"}},
+			Invite: cockpitapi.RoomInvite{ID: "inv-1", Room: "auth", Status: cockpitapi.InviteAccepted, AskedBy: "planner", InviteSpec: cockpitapi.InviteSpec{Seat: "impl-a", Brief: "move the token code"}},
 		})
 	case cockpitapi.RouteRoomsSeatInvites:
 		_ = enc.Encode(cockpitapi.InviteListResponse{Invites: f.invites})
@@ -140,7 +140,7 @@ func TestAcceptTakesTheSeatLikeRegister(t *testing.T) {
 		if s.Seat() != "impl-a" {
 			t.Errorf("t3=%v: the session holds %q after accept, want impl-a", t3, s.Seat())
 		}
-		for _, want := range []string{"You are @impl-a in room auth (Auth refactor)", "Purpose: split the auth module", "Lead: @planner. Your @owner questions go to the lead.", "Your task: move the token code", `NEXT: call room_read(room="auth")`} {
+		for _, want := range []string{"You are @impl-a in room auth (Auth refactor)", "Purpose: split the auth module", "Lead: @planner. Your @owner questions go to the lead.", "Task from @planner: move the token code", `NEXT: call room_read(room="auth")`} {
 			if !strings.Contains(out, want) {
 				t.Errorf("t3=%v: accept answered\n%s\nwithout %q", t3, out, want)
 			}
@@ -226,7 +226,9 @@ func TestInvitesListGivesStartLines(t *testing.T) {
 		"opskit on m-2 could not start it (no t3), so start it by hand",
 		`code="code-3"`,
 		"@impl-d in auth: pending, waits for the owner's approval",
-		"start it with your own tools if you have them",
+		"Give each line only to the session you start for it",
+		"a terminal session, which keeps its seat with `opskit wait`",
+		"Never post a line or a code in the room. If you cannot start sessions, tell @owner which seats wait; the owner copies each line in the Cockpit page",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("invites answered\n%s\nwithout %q", out, want)
@@ -338,7 +340,7 @@ func TestPostForwardsAndShowsNotes(t *testing.T) {
 func TestRequestCarriesInvites(t *testing.T) {
 	f := &inviteCockpit{}
 	s := inviteSession(t, f, false, v17...)
-	invs := []cockpitapi.InviteSpec{{Seat: "impl-a", Brief: "tests", Repo: "ops-kit"}, {Seat: "impl-b", AutoStart: true, Repo: "ops-kit", Model: "m"}}
+	invs := []cockpitapi.InviteSpec{{Seat: "impl-a", Brief: "tests", Repo: "ops-kit"}, {Seat: "impl-b", AutoStart: true, Repo: "ops-kit", Provider: "codex", Model: "m"}}
 	out, err := s.Manage(context.Background(), rooms.ManageInput{Action: "request", Kind: "create", Name: "Auth", Invites: invs})
 	if err != nil {
 		t.Fatal(err)
@@ -350,6 +352,39 @@ func TestRequestCarriesInvites(t *testing.T) {
 	}
 	if !strings.Contains(out, `room_manage(action="invites"), gives each invite's start line`) {
 		t.Errorf("request answered\n%s", out)
+	}
+	// T3 takes provider and model only together: one alone is refused here,
+	// in the words the tool and the daemon use, before the owner sees it.
+	for _, bad := range []cockpitapi.InviteSpec{{Seat: "x", Provider: "codex"}, {Seat: "x", Model: "m"}} {
+		_, err := s.Manage(context.Background(), rooms.ManageInput{Action: "request", Kind: "invite", Room: "auth", Invites: []cockpitapi.InviteSpec{bad}})
+		if err == nil || !strings.Contains(err.Error(), rooms.ProviderModelRule) {
+			t.Errorf("%+v: %v", bad, err)
+		}
+	}
+	if n := len(f.sent(cockpitapi.RouteRoomsRequest)); n != 1 {
+		t.Errorf("a refused request was sent (%d requests)", n)
+	}
+}
+
+// The lead is told it leads and what that means: in its first read of the room
+// and in a read the owner caused (as after an approval); a member is not.
+func TestReadTellsTheLeadItLeads(t *testing.T) {
+	f := &inviteCockpit{detail: cockpitapi.RoomDetailResponse{Room: cockpitapi.RoomSummary{ID: "auth", Name: "Auth", State: "working", Lead: "planner"}}}
+	lead := inviteSession(t, f, false, v17...)
+	out, err := lead.Read(context.Background(), rooms.ReadInput{Room: "auth", Seat: "planner"})
+	if err != nil || !strings.Contains(out, "You lead this room: members' @owner questions come to you first.") {
+		t.Fatalf("the lead's first read (%v):\n%s", err, out)
+	}
+	if out, _ := lead.Read(context.Background(), rooms.ReadInput{Room: "auth", Seat: "planner"}); strings.Contains(out, "You lead this room") {
+		t.Errorf("a plain later read repeats the lead line:\n%s", out)
+	}
+	f.read.TurnTrigger = cockpitapi.TurnTriggerOwner
+	if out, _ := lead.Read(context.Background(), rooms.ReadInput{Room: "auth", Seat: "planner"}); !strings.Contains(out, "You lead this room") {
+		t.Errorf("a read the owner caused does not tell the lead:\n%s", out)
+	}
+	member := inviteSession(t, f, false, v17...)
+	if out, _ := member.Read(context.Background(), rooms.ReadInput{Room: "auth", Seat: "impl-a"}); strings.Contains(out, "You lead this room") {
+		t.Errorf("a member was told it leads:\n%s", out)
 	}
 }
 

@@ -1,6 +1,9 @@
 package harness
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
 // WakePayload carries a turn-wake message from opskit daemon to a target local runtime seat.
 type WakePayload struct {
@@ -56,6 +59,11 @@ type StartRequest struct {
 	Message      string
 	LaunchIfDown bool
 }
+
+// ErrStartUnknown marks a start whose outcome is not known: the harness may
+// have made the session, for example when the start was cut off or its answer
+// could not be read.
+var ErrStartUnknown = errors.New("the start's outcome is unknown")
 
 // SessionStarter is a WakeAdapter that can start a new session and return at
 // once, with the session's id, without waiting for its first turn to end.

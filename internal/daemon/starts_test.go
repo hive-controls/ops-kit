@@ -14,7 +14,9 @@ import (
 	"time"
 
 	"github.com/hive-controls/ops-kit/cockpitapi"
+	"github.com/hive-controls/ops-kit/internal/cockpit"
 	"github.com/hive-controls/ops-kit/internal/harness"
+	"github.com/hive-controls/ops-kit/internal/rooms"
 )
 
 // fakeStarter is a T3 adapter that records the sessions it is asked to start.
@@ -23,6 +25,7 @@ type fakeStarter struct {
 	available bool
 	reqs      []harness.StartRequest
 	block     chan struct{} // when set, a start waits for it to close
+	err       error         // when set, every start fails with it
 }
 
 func (f *fakeStarter) Kind() string                                    { return "t3" }
@@ -39,6 +42,9 @@ func (f *fakeStarter) StartSession(ctx context.Context, req harness.StartRequest
 		case <-ctx.Done():
 			return "", ctx.Err()
 		}
+	}
+	if f.err != nil {
+		return "", f.err
 	}
 	return fmt.Sprintf("thr-%d", n), nil
 }
@@ -96,6 +102,7 @@ func newStartsFixture(t *testing.T, optIn bool, starter *fakeStarter) *startsFix
 		return jsonResponse(http.StatusOK, map[string]any{}), nil
 	})
 	cp := newTestCockpitClient(t, rt, "", "", f.data)
+	f.serve(cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsInvites)
 	adapters := map[string]harness.WakeAdapter{}
 	if starter != nil {
 		adapters["t3"] = starter
@@ -107,6 +114,15 @@ func newStartsFixture(t *testing.T, optIn bool, starter *fakeStarter) *startsFix
 	}
 	f.d = d
 	return f
+}
+
+// serve caches a handshake that advertises caps, as the daemon's prime does.
+func (f *startsFixture) serve(caps ...string) {
+	f.t.Helper()
+	meta := cockpitapi.Meta{ContractVersion: cockpitapi.ContractVersion, Mode: cockpitapi.MetaModeFleet, Capabilities: caps}
+	if err := cockpit.WriteMetaCache(f.data, "http://127.0.0.1:18080", &meta, time.Now()); err != nil {
+		f.t.Fatal(err)
+	}
 }
 
 // restart is a new daemon over the same data directory and Cockpit.
@@ -159,8 +175,12 @@ func TestClaimSaysStartSessionsOnlyWhenThisMachineAllowsStarts(t *testing.T) {
 		{"opted in, no T3 adapter", true, nil, false},
 		{"opted in, T3 not installed", true, &fakeStarter{available: false}, false},
 		{"opted in with T3", true, &fakeStarter{available: true}, true},
+		{"opted in with T3, Cockpit without rooms.invites", true, &fakeStarter{available: true}, false},
 	} {
 		f := newStartsFixture(t, c.optIn, c.starter)
+		if strings.Contains(c.name, "without rooms.invites") {
+			f.serve(cockpitapi.CapabilityRooms)
+		}
 		p, err := f.d.buildClaimPayload()
 		if err != nil {
 			t.Fatal(err)
@@ -236,6 +256,8 @@ func TestDaemonStartRefusals(t *testing.T) {
 		{"unknown repo", true, &fakeStarter{available: true}, cockpitapi.RelayStart{Invite: "i1", Room: "auth", Seat: "a", Code: "c", Repo: "elsewhere"}, "repo elsewhere is not a folder in this machine's cockpit.repos"},
 		{"no T3", true, &fakeStarter{available: false}, start("i1"), "T3 Code is not installed"},
 		{"not opted in", false, &fakeStarter{available: true}, start("i1"), "daemon.start_sessions is off"},
+		{"provider alone", true, &fakeStarter{available: true}, cockpitapi.RelayStart{Invite: "i1", Room: "auth", Seat: "a", Code: "c", Repo: "ops-kit", Provider: "codex"}, rooms.ProviderModelRule},
+		{"model alone", true, &fakeStarter{available: true}, cockpitapi.RelayStart{Invite: "i1", Room: "auth", Seat: "a", Code: "c", Repo: "ops-kit", Model: "gpt-5"}, rooms.ProviderModelRule},
 		{"bad code", true, &fakeStarter{available: true}, cockpitapi.RelayStart{Invite: "i1", Room: "auth", Seat: "a", Code: `x" ; rm`, Repo: "ops-kit"}, "cannot be put in a start line"},
 	}
 	for _, c := range cases {
@@ -335,16 +357,49 @@ func TestDaemonStartDoesNotBlockTheClaimLoop(t *testing.T) {
 // `opskit daemon status` says honestly whether this machine allows starts.
 func TestStartSessionsLine(t *testing.T) {
 	dir := t.TempDir()
-	if got := StartSessionsLine(dir, true); !strings.HasPrefix(got, "Session starts: off") {
+	if got := StartSessionsLine(dir, true, true); !strings.HasPrefix(got, "Session starts: off") {
 		t.Errorf("no profile: %q", got)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "profile.yaml"), []byte("version: 1\ndaemon:\n  start_sessions: true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := StartSessionsLine(dir, false); !strings.HasPrefix(got, "Session starts: none") || !strings.Contains(got, "T3 Code is not installed") {
+	if got := StartSessionsLine(dir, false, true); !strings.HasPrefix(got, "Session starts: none") || !strings.Contains(got, "T3 Code is not installed") {
 		t.Errorf("opted in, no T3: %q", got)
 	}
-	if got := StartSessionsLine(dir, true); !strings.HasPrefix(got, "Session starts: allowed") {
+	if got := StartSessionsLine(dir, true, false); !strings.HasPrefix(got, "Session starts: none") || !strings.Contains(got, "rooms.invites") {
+		t.Errorf("opted in, Cockpit without rooms.invites: %q", got)
+	}
+	if got := StartSessionsLine(dir, true, true); !strings.HasPrefix(got, "Session starts: allowed") {
 		t.Errorf("opted in with T3: %q", got)
+	}
+}
+
+// A start whose outcome is unknown (cut off, or an answer without a thread id)
+// is reported failed with a reason that says a thread may exist, so no one
+// starts a second session blindly.
+func TestDaemonStartWithAnUnknownOutcomeSaysLookInT3(t *testing.T) {
+	f := newStartsFixture(t, true, &fakeStarter{available: true, err: fmt.Errorf("t3 start: %w: no id", harness.ErrStartUnknown)})
+	f.handOut(start("i1"))
+	f.tick()
+	r := f.reported()
+	if len(r) != 1 || r[0].OK || r[0].Reason != unknownReason || !strings.Contains(r[0].Reason, "look in T3") {
+		t.Fatalf("reported %+v; want failed with %q", r, unknownReason)
+	}
+	if !strings.Contains(restartedReason, "look in T3") {
+		t.Fatalf("a start cut off by a restart does not say to look in T3: %q", restartedReason)
+	}
+}
+
+// A ledger that cannot be read does not stop the daemon: the start runs and is
+// reported (the server hands a start out once, so this cannot start it twice).
+func TestDaemonStartsSurviveAnUnreadableLedger(t *testing.T) {
+	f := newStartsFixture(t, true, &fakeStarter{available: true})
+	if err := os.WriteFile(filepath.Join(f.data, StartsFilename), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.handOut(start("i1"))
+	f.tick()
+	if r := f.reported(); len(r) != 1 || !r[0].OK || len(f.starter.started()) != 1 {
+		t.Fatalf("reported %+v after an unreadable ledger", r)
 	}
 }

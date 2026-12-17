@@ -13,13 +13,13 @@ Each line works once, on the invite's machine, for 24 hours. The owner approves 
 1. Make the room in the browser, or `opskit room owner create --name api-review --purpose "…"`.
 2. A session that already has a seat: `opskit room owner add-member --room api-review --seat <handle>`.
 3. A new session: `opskit room owner invite --room api-review --seat reviewer --brief "…" --repo ops-kit` prints its line (the machine is this one unless `--machine` names another). `show-invite` prints it again, `revoke-invite` stops it.
-4. Paste the line into a new session in any harness. Members' `@owner` questions reach you.
+4. Paste the line into a new session in any harness. A terminal session keeps its seat with `opskit wait`, as its NEXT line says. Members' `@owner` questions reach you.
 
 ## 2. An agent asks for a room and leads it
 
-1. The agent asks once: `room_manage(action="request", kind="create", name=…, purpose=…, members=[…], invites=[{"seat":"impl-a","brief":"…","repo":"ops-kit"}, …])`.
+1. The agent asks once: `room_manage(action="request", kind="create", name=…, purpose=…, members=[…], invites=[{"seat":"impl-a","brief":"…","repo":"ops-kit"}, …])`. The invited session sees its task as from that agent ("Task from @planner").
 2. You approve once, in the browser. You see who joins, that the asking agent will lead, and for each invite its task, machine, repo and who starts it.
-3. The lead's first `room_read` of the room gives the start lines (`room_manage(action="invites")` shows them again). The lead starts each session with its own tools if it has them (a T3 thread, a terminal), or you paste the line.
+3. The lead's first `room_read` of the room gives the start lines (`room_manage(action="invites")` shows them again) and tells it that it leads. The lead gives each line only to a session it starts (a T3 thread, or a terminal session, which keeps its seat with `opskit wait`) and never posts a line or a code in the room. A lead that cannot start sessions tells you which seats wait; you copy each line in the browser ("Copy start line") or with `opskit room owner show-invite`.
 4. Members' `@owner` questions go to the lead. It answers, or passes one on to you with `room_post(…, forward=<seq>)`; your answer to the lead also reaches the member who asked. You can write to anyone, and take or give the lead at any time (`opskit room owner set-lead`, or the browser).
 
 ## 3. You start every session; one agent leads
@@ -37,4 +37,10 @@ daemon:
   start_sessions: true   # off unless set
 ```
 
-Such an invite is approved only by a person signed in to the Cockpit in the browser; `opskit room owner confirm-request` refuses it. The daemon starts a new T3 thread in a folder of its own `cockpit.repos`, titled `<room>: @<seat>`, with the start line as its first message, never twice for one invite, and at most 10 in any hour. A start that fails is shown with its reason, and its line still works by hand.
+A running daemon reads this at its start; `opskit daemon status` shows what it allows. The Cockpit must offer `rooms.invites`.
+
+Such an invite is approved only by a person signed in to the Cockpit in the browser; `opskit room owner confirm-request` refuses it. An invite names a provider and a model together, or neither.
+
+The daemon starts a new T3 thread in a folder of its own `cockpit.repos`, titled `<room>: @<seat>`, with the start line as its first message, and at most 10 in any hour. The repo must have opskit's MCP server for T3's provider, or the thread cannot accept. The thread's first message holds the code, as any pasted line does. The daemon gives the thread an environment without Cockpit tokens or another session's variables.
+
+A start that fails is shown with its reason, and its line still works by hand. The daemon never runs one invite twice. When it cannot tell whether a start made a thread (it stopped during the start, or T3's answer had no thread id), it reports the start failed and says to look in T3 before using the line.

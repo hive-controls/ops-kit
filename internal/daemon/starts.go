@@ -69,7 +69,11 @@ type startLedger struct {
 	recs     map[string]*startRecord
 }
 
-const restartedReason = "the daemon restarted before this start finished; start the session with its line"
+const restartedReason = "the daemon stopped while starting this session, so a T3 thread may exist; look in T3 before you start it with its line"
+
+// unknownReason is the reason of a start whose outcome is not known: T3 may
+// have made the thread, so a second one must not be started blindly.
+const unknownReason = "the start's outcome is unknown, so a T3 thread may exist; look in T3 before you start it with its line"
 
 // sessionStarter is the adapter that starts sessions: T3 only.
 func (d *Daemon) sessionStarter() harness.SessionStarter {
@@ -80,7 +84,10 @@ func (d *Daemon) sessionStarter() harness.SessionStarter {
 // startsAllowed reports whether this machine allows daemon starts now: the
 // profile opted in and T3 Code is installed.
 func (d *Daemon) startsAllowed(ctx context.Context) bool {
-	if !d.startSessions || strings.TrimSpace(d.dataDir) == "" {
+	if !d.startSessions || strings.TrimSpace(d.dataDir) == "" || d.cockpit == nil {
+		return false
+	}
+	if !cockpit.ReadMetaCache(d.dataDir, d.cockpit.Config().APIURL).Capable(cockpitapi.CapabilityRoomsInvites) {
 		return false
 	}
 	s := d.sessionStarter()
@@ -171,6 +178,9 @@ func (d *Daemon) refuseStart(ctx context.Context, st cockpitapi.RelayStart) (rea
 	if formats.SafeID(st.Repo) != nil {
 		return "the start names no valid repo", "", ""
 	}
+	if (strings.TrimSpace(st.Provider) == "") != (strings.TrimSpace(st.Model) == "") {
+		return rooms.ProviderModelRule, "", ""
+	}
 	dir = strings.TrimSpace(d.repos[st.Repo])
 	if info, err := os.Stat(dir); dir == "" || err != nil || !info.IsDir() {
 		return fmt.Sprintf("repo %s is not a folder in this machine's cockpit.repos", st.Repo), "", ""
@@ -246,9 +256,12 @@ func (d *Daemon) runStart(ctx context.Context, st cockpitapi.RelayStart, dir, li
 	rec := d.starts.recs[st.Invite]
 	if rec != nil {
 		rec.Done, rec.Reported = true, false
-		if err != nil {
+		switch {
+		case err != nil && (errors.Is(err, harness.ErrStartUnknown) || sctx.Err() != nil):
+			rec.OK, rec.Reason = false, unknownReason
+		case err != nil:
 			rec.OK, rec.Reason = false, redact.DLP(err.Error())
-		} else {
+		default:
 			rec.OK, rec.ThreadID = true, threadID
 		}
 		if serr := d.saveStartsLocked(); serr != nil {
@@ -334,9 +347,10 @@ func clampReason(s string) string {
 
 // StartSessionsLine is the one line `opskit daemon status` gives about daemon
 // starts on this machine: whether the profile in configDir opts in
-// (daemon.start_sessions) and whether T3 Code, the only harness the daemon
-// starts, is installed. It reads the profile as the daemon does at start.
-func StartSessionsLine(configDir string, t3Installed bool) string {
+// (daemon.start_sessions), whether T3 Code, the only harness the daemon
+// starts, is installed, and whether the Cockpit offers rooms.invites (as its
+// cached handshake says). It reads the profile as the daemon does at start.
+func StartSessionsLine(configDir string, t3Installed, invitesServed bool) string {
 	prof, err := loadOptionalProfileConfig(configDir)
 	if err != nil {
 		return "Session starts: unknown (profile.yaml: " + redact.OneLine(err.Error()) + ")"
@@ -347,6 +361,8 @@ func StartSessionsLine(configDir string, t3Installed bool) string {
 		return "Session starts: off (daemon.start_sessions is not true in profile.yaml)"
 	case !t3Installed:
 		return "Session starts: none (daemon.start_sessions is on, but T3 Code is not installed)"
+	case !invitesServed:
+		return "Session starts: none (daemon.start_sessions is on, but the Cockpit does not offer rooms.invites, or its handshake is not known yet)"
 	}
 	return fmt.Sprintf("Session starts: allowed (T3 threads in cockpit.repos folders, at most %d an hour; a running daemon reads this at start)", MaxStartsPerHour)
 }

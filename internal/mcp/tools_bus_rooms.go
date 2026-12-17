@@ -524,7 +524,7 @@ func registerRoomTools(srv *Server, d *ServerDeps) {
 				"machine_id": map[string]any{"type": "string"},
 				"repo":       map[string]any{"type": "string"},
 				"auto_start": map[string]any{"type": "boolean", "description": "The machine's daemon starts it (needs repo)."},
-				"provider":   map[string]any{"type": "string"},
+				"provider":   map[string]any{"type": "string", "description": "With model: " + rooms.ProviderModelRule + "."},
 				"model":      map[string]any{"type": "string"},
 			},
 		}}

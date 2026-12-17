@@ -333,7 +333,15 @@ func FormatTranscript(t Transcript) string {
 // session: the room, its purpose and its members with who each is, the reader's
 // own seat marked. The briefing is not in it: the seat's read carries it.
 func FormatIntro(d cockpitapi.RoomDetailResponse, self string) string {
-	return roomTitle(d) + memberLines(d, self) + roomInvites(d)
+	return roomTitle(d) + leadLine(d, self) + memberLines(d, self) + roomInvites(d)
+}
+
+// leadLine is youLead when self leads the room, else "".
+func leadLine(d cockpitapi.RoomDetailResponse, self string) string {
+	if self == "" || !strings.EqualFold(d.Room.Lead, self) {
+		return ""
+	}
+	return youLead + "\n"
 }
 
 // roomInvites lists the room's pending and open invites (contract 1.7), one line

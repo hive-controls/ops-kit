@@ -48,7 +48,15 @@ func validCode(code string) bool {
 }
 
 // startHow is what the seat that asked is told to do with its start lines.
-const startHow = "Give each line to a new session: start it with your own tools if you have them (a T3 thread, a terminal session), or ask the owner to paste it. A line works once, on its machine, until it expires."
+const startHow = "Give each line only to the session you start for it, as its first message: a T3 thread, or a terminal session, which keeps its seat with `opskit wait`. Never post a line or a code in the room. If you cannot start sessions, tell @owner which seats wait; the owner copies each line in the Cockpit page (\"Copy start line\"). A line works once, on its machine, until it expires."
+
+// youLead tells the reader that it leads the room and what that means.
+const youLead = "You lead this room: members' @owner questions come to you first. Answer each by mentioning the asker, or pass it to the owner with room_post(forward=<seq>). Start each invited session with its start line; never post a line or a code in the room."
+
+// ProviderModelRule is the rule for an invite's provider and model, in the
+// words the tool, the room_manage refusal and the daemon's refusal share: T3
+// takes them only together (contract 1.7: one alone is 400).
+const ProviderModelRule = "provider and model go together: give both or neither"
 
 // ErrOwnerApproves is the answer to a seat's confirm on a Cockpit with
 // rooms.invites: only the owner approves a request (contract 1.7, a seat's
@@ -127,13 +135,17 @@ func (s *Session) accept(ctx context.Context, in ManageInput) (string, error) {
 	}
 	fmt.Fprintf(&sb, " (wake=%s).\n", wakeKind)
 	if resp.Room.Purpose != "" {
-		fmt.Fprintf(&sb, "Purpose: %s\n", redact.OneLine(resp.Room.Purpose))
+		fmt.Fprintf(&sb, "Purpose: %s\n", SanitizePeerText(resp.Room.Purpose))
 	}
 	if resp.Room.Lead != "" {
 		fmt.Fprintf(&sb, "Lead: @%s. Your @owner questions go to the lead.\n", redact.OneLine(resp.Room.Lead))
 	}
 	if resp.Invite.Brief != "" {
-		fmt.Fprintf(&sb, "Your task: %s\n", strings.ReplaceAll(SanitizePeerText(resp.Invite.Brief), "\n", "\n  | "))
+		from := "the owner"
+		if by := redact.OneLine(resp.Invite.AskedBy); by != "" {
+			from = "@" + by
+		}
+		fmt.Fprintf(&sb, "Task from %s: %s\n", from, strings.ReplaceAll(SanitizePeerText(resp.Invite.Brief), "\n", "\n  | "))
 	}
 	fmt.Fprintf(&sb, "NEXT: call room_read(room=%q), then do your task and post to the room.", room)
 	if s.hasT3() {

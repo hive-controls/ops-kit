@@ -8,6 +8,7 @@ import (
 
 	"github.com/hive-controls/ops-kit/cockpitapi"
 	"github.com/hive-controls/ops-kit/internal/formats"
+	"github.com/hive-controls/ops-kit/internal/redact"
 )
 
 // The seat handlers below are the logic of the MCP tools room_read, room_post and
@@ -93,6 +94,13 @@ func (s *Session) wasIntroduced(room string) bool {
 // not ask for the invites.
 func (s *Session) readExtras(ctx context.Context, target cockpitapi.RoomTarget, resp cockpitapi.ReadRoomResponse, first, peek bool) string {
 	out := leadAsks(resp.Asks, target.Room)
+	if !peek && !first && resp.TurnTrigger == cockpitapi.TurnTriggerOwner {
+		// A turn the owner caused may follow an approval or set-lead: the first
+		// read says so in its intro, a later one here.
+		if d, err := s.Client.GetRoom(ctx, target.Room); err == nil {
+			out += leadLine(d, target.Seat)
+		}
+	}
 	if !peek && (first || resp.TurnTrigger == cockpitapi.TurnTriggerOwner) {
 		out += s.leadInvites(ctx, target)
 	}
@@ -228,6 +236,11 @@ func (s *Session) Manage(ctx context.Context, in ManageInput) (string, error) {
 			return "", errors.New("room_manage request: kind is required")
 		}
 		if usesInvites(in) {
+			for _, inv := range in.Invites {
+				if (strings.TrimSpace(inv.Provider) == "") != (strings.TrimSpace(inv.Model) == "") {
+					return "", fmt.Errorf("room_manage request: invite @%s: %s", redact.OneLine(inv.Seat), ProviderModelRule)
+				}
+			}
 			if err := s.invitesServed(ctx); err != nil {
 				return "", fmt.Errorf("room_manage request: invites: %w", err)
 			}

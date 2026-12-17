@@ -40,6 +40,9 @@ func (w *WakeAdapter) StartSession(ctx context.Context, req harness.StartRequest
 	if err != nil {
 		return "", fmt.Errorf("t3 start: %w", err)
 	}
+	if (provider == "") != (model == "") {
+		return "", fmt.Errorf("t3 start: --provider and --model go together")
+	}
 	title := redact.OneLine(req.Title)
 	project := req.Repo
 	if _, err := validateSafeID("title", project, reSafeMetaID); err != nil {
@@ -59,21 +62,18 @@ func (w *WakeAdapter) StartSession(ctx context.Context, req harness.StartRequest
 	}
 	args = append(args, "--", dir, "-")
 	out, err := w.runWithOptionalLaunch(ctx, bin, args, req.Message, dir, req.LaunchIfDown)
+	if err != nil && ctx.Err() != nil {
+		return "", fmt.Errorf("t3 start: %w: %v", harness.ErrStartUnknown, ctx.Err())
+	}
 	if err != nil {
 		if detail := strings.TrimSpace(redact.DLP(string(out))); detail != "" {
 			return "", fmt.Errorf("t3 start: %w: %s", err, detail)
 		}
 		return "", fmt.Errorf("t3 start: %w", err)
 	}
-	res := parseT3WakeResult(out, "", nil)
-	id := strings.TrimSpace(res.ThreadID)
-	if id == "" {
-		// Without --json output the command prints the id alone on its last line.
-		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-		id = strings.TrimSpace(lines[len(lines)-1])
-	}
+	id := strings.TrimSpace(parseT3WakeResult(out, "", nil).ThreadID)
 	if !reSafeThread.MatchString(id) {
-		return "", fmt.Errorf("t3 start: t3 thread start answered without a thread id")
+		return "", fmt.Errorf("t3 start: %w: t3 thread start answered without a thread id", harness.ErrStartUnknown)
 	}
 	return id, nil
 }
