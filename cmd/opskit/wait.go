@@ -16,6 +16,7 @@ import (
 	"github.com/hive-controls/ops-kit/cockpitapi"
 	"github.com/hive-controls/ops-kit/internal/cockpit"
 	"github.com/hive-controls/ops-kit/internal/daemon"
+	"github.com/hive-controls/ops-kit/internal/formats"
 	"github.com/hive-controls/ops-kit/internal/paths"
 	"github.com/hive-controls/ops-kit/internal/redact"
 )
@@ -84,12 +85,16 @@ func runWait(args []string, stdout, stderr io.Writer) (code int) {
 	if res.Woken {
 		if len(res.Waiting) > 0 {
 			fmt.Fprintln(stdout, redact.OneLine(fmt.Sprintf("Woken (%s): seat=%s waiting=%s", res.Source, res.Seat, strings.Join(res.Waiting, ","))))
+			if formats.SafeID(res.Waiting[0]) == nil {
+				fmt.Fprintf(stdout, "NEXT: room_read(room=%q)\n", res.Waiting[0])
+			}
 			return 0
 		}
 		fmt.Fprintln(stdout, redact.OneLine(fmt.Sprintf("Woken (%s): seat=%s seq=%d room=%s reason=%s", res.Source, res.Seat, res.Seq, res.Room, res.Reason)))
 		return 0
 	}
 	fmt.Fprintln(stdout, redact.OneLine(fmt.Sprintf("No wake (%s): seat=%s seq=%d timed_out=%t", res.Source, res.Seat, res.Seq, res.TimedOut)))
+	fmt.Fprintln(stdout, "NEXT: nothing needs you yet; run the same command again to keep waiting.")
 	return 0
 }
 

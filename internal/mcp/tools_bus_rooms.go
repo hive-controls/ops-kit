@@ -553,8 +553,7 @@ func registerRoomTools(srv *Server, d *ServerDeps) {
 			"properties": map[string]any{
 				"action":     map[string]any{"type": "string", "enum": []string{"register", "list", "join", "leave", "brief", "busy", "pass", "pin", "react", "request", "list_requests", "confirm"}},
 				"room":       map[string]any{"type": "string"},
-				"seat":       map[string]any{"type": "string"},
-				"handle":     map[string]any{"type": "string"},
+				"seat":       map[string]any{"type": "string", "description": "Your seat's name; register takes it."},
 				"alias":      map[string]any{"type": "string"},
 				"lane":       map[string]any{"type": "string"},
 				"listed":     map[string]any{"type": "boolean"},

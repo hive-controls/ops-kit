@@ -147,9 +147,9 @@ func (s *Session) Manage(ctx context.Context, in ManageInput) (string, error) {
 			return "", fmt.Errorf("room_manage list: %w", err)
 		}
 		if len(rooms) == 0 {
-			return "No rooms.\n" + s.nextLine(s.seatOrPlaceholder(in.Seat), nil, false), nil
+			return "No rooms.\n" + s.nextLine(s.seatOrPlaceholder(in.Seat), nil, true), nil
 		}
-		return FormatList(rooms, in.Listed) + s.nextLine(s.seatOrPlaceholder(in.Seat), nil, false), nil
+		return FormatList(rooms, in.Listed) + s.nextLine(s.seatOrPlaceholder(in.Seat), nil, true), nil
 	case "join", "leave", "pass", "brief", "pin", "react", "busy":
 		return s.act(ctx, action, in)
 	case "request":
@@ -172,8 +172,8 @@ func (s *Session) Manage(ctx context.Context, in ManageInput) (string, error) {
 			return "", fmt.Errorf("room_manage request: %w", err)
 		}
 		seat := s.seatOrPlaceholder(in.Seat)
-		return fmt.Sprintf("Requested room action %s (%s).\n%s",
-			resp.Request.ID, resp.Request.Status, s.nextLine(seat, resp.Watcher, false)), nil
+		return fmt.Sprintf("Requested room action %s (%s). The owner decides it; room_manage(action=\"list_requests\") shows the answer.\n%s",
+			resp.Request.ID, resp.Request.Status, s.nextLine(seat, resp.Watcher, true)), nil
 	case "list_requests":
 		reqs, err := Requests(ctx, s.Client, "", nonEmptyOr(in.Seat, s.Seat()))
 		if err != nil {
@@ -198,7 +198,7 @@ func (s *Session) Manage(ctx context.Context, in ManageInput) (string, error) {
 		}
 		seat := s.seatOrPlaceholder(in.Seat)
 		return fmt.Sprintf("Confirmed request %s (room=%s).\n%s",
-			reqID, resp.Room, s.nextLine(seat, resp.Watcher, false)), nil
+			reqID, resp.Room, s.nextLine(seat, resp.Watcher, true)), nil
 	default:
 		return "", fmt.Errorf("room_manage: unknown action %q", in.Action)
 	}
@@ -214,6 +214,8 @@ func (s *Session) register(ctx context.Context, in ManageInput) (string, error) 
 	if err != nil {
 		return "", fmt.Errorf("room_manage register: %w", err)
 	}
+	// "seat" names the seat here as in every other call; "handle" is the older word for it.
+	asked := nonEmptyOr(in.Handle, strings.TrimSpace(in.Seat))
 	resp, err := s.Client.TakeSeat(ctx, cockpitapi.TakeSeatRequest{
 		Repo:        repo,
 		MachineID:   s.MachineID,
@@ -221,7 +223,7 @@ func (s *Session) register(ctx context.Context, in ManageInput) (string, error) 
 		SessionID:   s.SessionID(),
 		WakeKind:    wakeKind,
 		WakeAddress: wakeAddr,
-		Handle:      in.Handle,
+		Handle:      asked,
 		Alias:       in.Alias,
 		Lane:        in.Lane,
 	})
@@ -232,9 +234,9 @@ func (s *Session) register(ctx context.Context, in ManageInput) (string, error) 
 		s.setSeat(resp.Seat.Handle)
 	}
 	seat := s.seatOrPlaceholder(resp.Seat.Handle)
-	next := s.nextLine(seat, nil, false)
-	if !s.hasT3() {
-		next = fmt.Sprintf("NEXT: start watcher with `opskit wait --seat %s` once added to a room.", seat)
+	next := s.nextLine(seat, nil, true)
+	if asked != "" && !strings.EqualFold(asked, seat) {
+		next = fmt.Sprintf("You asked for @%s, but this session already holds @%s and a seat keeps its name.\n%s", SanitizePeerText(asked), seat, next)
 	}
 	extra := ""
 	if resp.Created != nil {
