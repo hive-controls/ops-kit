@@ -661,30 +661,33 @@ func TestAHungCockpitDoesNotBreakLocalAnswersAndEveryReadIsBounded(t *testing.T)
 	t.Parallel()
 	type run struct {
 		name string
+		seed func(fx *readFx) // not timed: creating a database can take seconds on a busy machine
 		do   func(fx *readFx, env func(string) (string, bool)) verbResult
 		ok   bool
 		code string
 	}
 	runs := []run{
-		{"bus get local id", func(fx *readFx, env func(string) (string, bool)) verbResult {
+		{"bus get local id", func(fx *readFx) {
 			msgPath, _ := fx.res.MessagesDBPath()
 			ms, _ := store.OpenMessageStore(msgPath)
 			_, _ = ms.Send(context.Background(), store.Message{ID: "local-msg-0001", FromProject: "a", ToProject: "repo-a", Subject: "s", CreatedAt: "2026-01-01T00:00:00Z"})
 			_ = ms.Close()
+		}, func(fx *readFx, env func(string) (string, bool)) verbResult {
 			return fx.bus(env, "get", "local-msg-0001", "--json")
 		}, true, ""},
-		{"bus get unknown id", func(fx *readFx, env func(string) (string, bool)) verbResult {
+		{"bus get unknown id", nil, func(fx *readFx, env func(string) (string, bool)) verbResult {
 			return fx.bus(env, "get", "ghost-msg", "--json")
 		}, false, errCodeCockpitUnreachable},
-		{"memory search --fleet", func(fx *readFx, env func(string) (string, bool)) verbResult {
+		{"memory search --fleet", func(fx *readFx) {
 			fx.seedMemory(store.Entry{ID: "local-aaaa1111", Title: "Guard rule", Summary: "MemGuard", Body: "b"})
+		}, func(fx *readFx, env func(string) (string, bool)) verbResult {
 			return fx.memory(env, "search", "MemGuard", "--fleet", "--json")
 		}, true, ""},
-		{"memory show --fleet", func(fx *readFx, env func(string) (string, bool)) verbResult {
+		{"memory show --fleet", nil, func(fx *readFx, env func(string) (string, bool)) verbResult {
 			return fx.memory(env, "show", "x-1", "--fleet", "--json")
 		}, false, errCodeCockpitUnreachable},
-		{"fleet nodes", func(fx *readFx, env func(string) (string, bool)) verbResult { return fx.nodes(env, "--json") }, false, errCodeCockpitUnreachable},
-		{"bus inbox --cursor", func(fx *readFx, env func(string) (string, bool)) verbResult {
+		{"fleet nodes", nil, func(fx *readFx, env func(string) (string, bool)) verbResult { return fx.nodes(env, "--json") }, false, errCodeCockpitUnreachable},
+		{"bus inbox --cursor", nil, func(fx *readFx, env func(string) (string, bool)) verbResult {
 			return fx.bus(env, "inbox", "--project", "repo-a", "--cursor", "c", "--json")
 		}, false, errCodeCockpitUnreachable},
 	}
@@ -695,6 +698,9 @@ func TestAHungCockpitDoesNotBreakLocalAnswersAndEveryReadIsBounded(t *testing.T)
 			release := make(chan struct{})
 			env := fx.withCockpit(func(http.ResponseWriter, *http.Request) { <-release })
 			defer close(release)
+			if r.seed != nil {
+				r.seed(fx)
+			}
 			start := time.Now()
 			res := r.do(fx, env)
 			took := time.Since(start)
