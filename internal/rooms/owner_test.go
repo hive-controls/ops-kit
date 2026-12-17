@@ -23,6 +23,7 @@ func TestOwnerActionsAreEveryContractActionOnce(t *testing.T) {
 		cockpitapi.RoomOwnerForceTurn, cockpitapi.RoomOwnerPause, cockpitapi.RoomOwnerClose, cockpitapi.RoomOwnerMute,
 		cockpitapi.RoomOwnerDeleteSeat, cockpitapi.RoomOwnerSetBudget, cockpitapi.RoomOwnerDismiss,
 		cockpitapi.RoomOwnerConfirmRequest, cockpitapi.RoomOwnerDenyRequest,
+		cockpitapi.RoomOwnerInvite, cockpitapi.RoomOwnerShowInvite, cockpitapi.RoomOwnerRevokeInvite, cockpitapi.RoomOwnerSetLead,
 	}
 	seen := map[string]int{}
 	for _, a := range OwnerActions {
@@ -184,7 +185,7 @@ func TestOwnerIsSentOnlyToACockpitThatAdvertisesIt(t *testing.T) {
 // Every owner action, not only the ones that cannot be undone, is sent only
 // after confirm said yes to its plan; a nil confirm refuses them all.
 func TestEveryOwnerActionNeedsConfirmation(t *testing.T) {
-	full := newOwnerServer(t, cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner)
+	full := newOwnerServer(t, cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner, cockpitapi.CapabilityRoomsInvites)
 	dir := t.TempDir()
 	for _, a := range OwnerActions {
 		req := sampleOwnerRequest(a)
@@ -214,6 +215,10 @@ func sampleOwnerRequest(a OwnerAction) cockpitapi.RoomOwnerRequest {
 	if a.Action == cockpitapi.RoomOwnerDismiss {
 		req.Seq = 4
 	}
+	if a.Action == cockpitapi.RoomOwnerInvite {
+		req.Invites = []cockpitapi.InviteSpec{{Seat: "alpha", MachineID: "m-1"}}
+	}
+	req.Invite = "inv-1"
 	return req
 }
 
@@ -274,5 +279,95 @@ func TestOwnerSaysWhenTheCockpitCannotBeAsked(t *testing.T) {
 	_, err := Owner(context.Background(), c, dir, row, cockpitapi.RoomOwnerRequest{Room: "r1"}, yes)
 	if err == nil || !strings.Contains(err.Error(), "did not answer") {
 		t.Fatalf("an unreachable Cockpit with no cached handshake: %v, want it to say the Cockpit did not answer", err)
+	}
+}
+
+// The 1.7 actions, and a budget above the old cap of 10, are refused with
+// nothing sent on a Cockpit without rooms.invites, and sent on one with it.
+func TestOwnerInviteActionsNeedTheCapability(t *testing.T) {
+	ptr := func(n int) *int { return &n }
+	cases := []struct {
+		verb string
+		req  cockpitapi.RoomOwnerRequest
+	}{
+		{"invite", cockpitapi.RoomOwnerRequest{Room: "r1", Seat: "alpha", Invites: []cockpitapi.InviteSpec{{Seat: "alpha", MachineID: "m-1"}}}},
+		{"show-invite", cockpitapi.RoomOwnerRequest{Invite: "inv-1"}},
+		{"revoke-invite", cockpitapi.RoomOwnerRequest{Invite: "inv-1"}},
+		{"set-lead", cockpitapi.RoomOwnerRequest{Room: "r1"}},
+		{"set-budget", cockpitapi.RoomOwnerRequest{Room: "r1", Budget: ptr(11)}},
+		{"create", cockpitapi.RoomOwnerRequest{Name: "n", Budget: ptr(30)}},
+	}
+	old := newOwnerServer(t, cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner)
+	cur := newOwnerServer(t, cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner, cockpitapi.CapabilityRoomsInvites)
+	for _, c := range cases {
+		a, _ := FindOwnerAction(c.verb)
+		dir := t.TempDir()
+		if _, err := Owner(context.Background(), old.client(dir), dir, a, c.req, yes); err == nil || !strings.Contains(err.Error(), cockpitapi.CapabilityRoomsInvites) {
+			t.Errorf("%s on a 1.6 Cockpit: %v, want a refusal naming rooms.invites", c.verb, err)
+		}
+		dir = t.TempDir()
+		if _, err := Owner(context.Background(), cur.client(dir), dir, a, c.req, yes); err != nil {
+			t.Errorf("%s on a 1.7 Cockpit: %v", c.verb, err)
+		}
+	}
+	if len(old.calls) != 0 {
+		t.Errorf("1.7 actions reached a 1.6 Cockpit: %v", old.calls)
+	}
+	if len(cur.calls) != len(cases) {
+		t.Errorf("a 1.7 Cockpit got %v", cur.calls)
+	}
+	// A budget of 10 or less is still sent to a 1.6 Cockpit.
+	a, _ := FindOwnerAction("set-budget")
+	dir := t.TempDir()
+	if _, err := Owner(context.Background(), old.client(dir), dir, a, cockpitapi.RoomOwnerRequest{Room: "r1", Budget: ptr(10)}, yes); err != nil || len(old.calls) != 1 {
+		t.Errorf("set-budget 10 on a 1.6 Cockpit: %v, calls %v", err, old.calls)
+	}
+}
+
+// A request that asks a daemon to start a session is approved in the browser
+// only: confirm-request refuses it before the plan, and sends nothing. The plan
+// of any other approval says who will lead and that invites open.
+func TestOwnerConfirmOfADaemonStartIsForTheBrowser(t *testing.T) {
+	srv := newOwnerServer(t, cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner, cockpitapi.CapabilityRoomsInvites)
+	srv.reqs = []cockpitapi.RoomRequestSummary{
+		{ID: "q1", Status: "pending", Kind: "create", Name: "Auth", Seat: "planner", Invites: []cockpitapi.InviteSpec{{Seat: "impl-a", MachineID: "m-1", Repo: "r", AutoStart: true}}},
+		{ID: "q2", Status: "pending", Kind: "create", Name: "Auth", Seat: "planner", Members: []string{"db"}, Invites: []cockpitapi.InviteSpec{{Seat: "impl-b", MachineID: "m-1", Repo: "r", Brief: "tests"}}},
+	}
+	a, _ := FindOwnerAction("confirm-request")
+	dir := t.TempDir()
+	shown := false
+	_, err := Owner(context.Background(), srv.client(dir), dir, a, cockpitapi.RoomOwnerRequest{Request: "q1"}, func([]string) bool { shown = true; return true })
+	if !errors.Is(err, ErrApproveInBrowser) || shown || len(srv.calls) != 0 {
+		t.Fatalf("confirm of a daemon start: %v, plan shown %v, calls %v; want ErrApproveInBrowser and nothing sent", err, shown, srv.calls)
+	}
+	var plan []string
+	if _, err := Owner(context.Background(), srv.client(dir), dir, a, cockpitapi.RoomOwnerRequest{Request: "q2"}, func(p []string) bool { plan = p; return false }); !errors.Is(err, ErrNotConfirmed) {
+		t.Fatal(err)
+	}
+	got := strings.Join(plan, "\n")
+	for _, want := range []string{"members: db", "invite: @impl-b on m-1 in r: tests", "Approving makes @planner the room's lead", "Each invite opens with a line"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("plan\n%s\nlacks %q", got, want)
+		}
+	}
+}
+
+// The invite action's reply carries the code: the owner is told the line to paste.
+func TestOwnerInvitePrintsTheStartLine(t *testing.T) {
+	srv := newOwnerServer(t, cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner, cockpitapi.CapabilityRoomsInvites)
+	srv.answer = `{"room":"r1","invites":[{"id":"inv-1","room":"r1","status":"open","code":"c0de-1","seat":"alpha","machine_id":"m-1"}]}`
+	a, _ := FindOwnerAction("invite")
+	dir := t.TempDir()
+	req := cockpitapi.RoomOwnerRequest{Room: "r1", Seat: "alpha", Invites: []cockpitapi.InviteSpec{{Seat: "alpha", MachineID: "m-1"}}}
+	out, err := Owner(context.Background(), srv.client(dir), dir, a, req, yes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := a.Done(req, out)
+	if !strings.Contains(done, `Paste this line into a new session: Join room r1 as @alpha: call room_manage(action="accept", code="c0de-1") and follow its NEXT line.`) {
+		t.Errorf("invite said %q", done)
+	}
+	if srv.bodies[0] != `{"invites":[{"machine_id":"m-1","seat":"alpha"}],"room":"r1","seat":"alpha"}` {
+		t.Errorf("invite sent %s", srv.bodies[0])
 	}
 }

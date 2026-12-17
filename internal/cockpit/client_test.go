@@ -638,6 +638,28 @@ func TestCockpit401And403TierDiagnosticsAndEquipErrorsZeroLeak(t *testing.T) {
 		t.Fatalf("403 diagnostic leaked secret value: %v", err)
 	}
 
+	// 3. A 403 with the server's own hint is a refusal: no token hint.
+	cHinted := cockpit.NewClient(cockpit.Config{
+		IngestURL: "http://127.0.0.1:8091",
+		MachineID: "test-machine",
+		EnvLookup: func(k string) (string, bool) { return secretVal, k == "OPSKIT_COCKPIT_INGEST_TOKEN" },
+		HTTPClient: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			rec.WriteHeader(http.StatusForbidden)
+			_, _ = rec.WriteString(`{"error":"this seat is muted","hint":"ask the owner to unmute it"}`)
+			return rec.Result(), nil
+		})},
+		TestMode: true,
+	})
+	err = cHinted.SendBusMessages(ctx, []cockpitapi.BusEnvelope{{ID: "m1", ToProject: "ops-kit", Subject: "hi"}})
+	apiErr = nil
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected *APIError(403), got %v", err)
+	}
+	if apiErr.Hint != "ask the owner to unmute it" {
+		t.Fatalf("a 403 with a server hint has Hint %q, want only the server's hint", apiErr.Hint)
+	}
+
 	// 3. Initial EquipSecrets resolution failure wraps ErrNoToken and preserves cause.
 	failReg := secrets.NewRegistry(nil, nil, secrets.NewKeychainResolver(func(_ context.Context, _, _ string) ([]byte, error) {
 		return nil, errors.New("keychain entry missing")

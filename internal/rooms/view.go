@@ -192,6 +192,17 @@ func roomMissing(ctx context.Context, client *cockpit.Client, dataDir, room stri
 
 var reCol0Next = regexp.MustCompile(`(?i)^next:`)
 
+// peerBlock is peer text shown after a label: SanitizePeerText, with every
+// line after the first indented behind "  | ", so no line of it can pass as a
+// line opskit prints.
+func peerBlock(raw string) string {
+	first, rest, more := strings.Cut(strings.TrimRight(strings.ReplaceAll(raw, "\r\n", "\n"), "\n"), "\n")
+	if !more {
+		return SanitizePeerText(first)
+	}
+	return SanitizePeerText(first) + "\n  | " + strings.ReplaceAll(rest, "\n", "\n  | ")
+}
+
 // SanitizePeerText neutralizes text another agent wrote before it is shown to an
 // agent or a person: a line that begins with "NEXT:" is indented behind a
 // prefix, so a peer cannot forge the next-step line the tools print themselves.
@@ -207,13 +218,24 @@ func SanitizePeerText(raw string) string {
 
 // FormatMessage is one message as one entry of a read: "#seq author (doing): text",
 // without the parentheses for an author that reports no work (the owner), and with every line after the first indented behind "  | ".
-func FormatMessage(m cockpitapi.RoomMessageRecord) string {
-	bodyText := SanitizePeerText(nonEmptyOr(m.Body, m.Text))
+func FormatMessage(m cockpitapi.RoomMessageRecord) string { return formatMessage(m, false) }
+
+// formatMessage is FormatMessage; for the room's lead (forLead) an open ask
+// that went straight to the owner is tagged so, and the lead leaves it alone.
+func formatMessage(m cockpitapi.RoomMessageRecord, forLead bool) string {
 	author := SanitizePeerText(nonEmptyOr(m.Author, "?"))
-	if doing := SanitizePeerText(m.Doing); doing != "" {
+	if doing := redact.OneLine(m.Doing); doing != "" {
 		author += " (" + doing + ")"
 	}
-	return fmt.Sprintf("#%d %s: %s\n", m.Seq, author, strings.ReplaceAll(bodyText, "\n", "\n  | "))
+	if m.AskTo != "" {
+		author += " [ask to @" + redact.OneLine(m.AskTo) + "]"
+	}
+	if m.Forward > 0 {
+		author += fmt.Sprintf(" [passes #%d to the owner]", m.Forward)
+	} else if forLead && m.Ask == cockpitapi.AskOpen && m.AskTo == "" {
+		author += " [ask to the owner]"
+	}
+	return fmt.Sprintf("#%d %s: %s\n", m.Seq, author, peerBlock(nonEmptyOr(m.Body, m.Text)))
 }
 
 // FormatList is one line per room, each ending in a newline.
@@ -223,7 +245,7 @@ func FormatList(rooms []cockpitapi.RoomSummary, listed bool) string {
 		if listed && len(rm.Members) == 0 {
 			fmt.Fprintf(&sb, "- %s  %s [%s] members=%d", rm.ID, rm.Name, nonEmptyOr(rm.State, rm.Status), rm.MemberCount)
 			if rm.Purpose != "" {
-				fmt.Fprintf(&sb, " — %s", rm.Purpose)
+				fmt.Fprintf(&sb, " — %s", redact.OneLine(rm.Purpose))
 			}
 			sb.WriteByte('\n')
 			continue
@@ -258,6 +280,7 @@ func FormatRequests(reqs []cockpitapi.RoomRequestSummary) string {
 		if len(r.Members) > 0 {
 			fmt.Fprintf(&sb, "    members: %s\n", one(strings.Join(r.Members, ", ")))
 		}
+		sb.WriteString(formatInviteSpecs(r.Invites))
 		if r.Note != "" {
 			fmt.Fprintf(&sb, "    note: %s\n", one(r.Note))
 		}
@@ -273,9 +296,10 @@ func FormatRequests(reqs []cockpitapi.RoomRequestSummary) string {
 func FormatTranscript(t Transcript) string {
 	var sb strings.Builder
 	d := t.Room
-	sb.WriteString(roomTitle(d))
+	sb.WriteString(roomTitle(d, ""))
 	sb.WriteString(briefLine(d.Brief))
 	sb.WriteString(memberLines(d, ""))
+	sb.WriteString(roomInvites(d))
 	if len(d.Prompts) > 0 {
 		sb.WriteString("Waiting on the owner:\n")
 		for _, p := range d.Prompts {
@@ -325,12 +349,31 @@ func FormatTranscript(t Transcript) string {
 // session: the room, its purpose and its members with who each is, the reader's
 // own seat marked. The briefing is not in it: the seat's read carries it.
 func FormatIntro(d cockpitapi.RoomDetailResponse, self string) string {
-	return roomTitle(d) + memberLines(d, self)
+	return roomTitle(d, self) + memberLines(d, self) + roomInvites(d)
 }
 
-// roomTitle is the room's first line (id, name, state, turns used, newest seq)
-// and its purpose, each line ending in a newline.
-func roomTitle(d cockpitapi.RoomDetailResponse) string {
+// roomInvites lists the room's pending and open invites (contract 1.7), one line
+// each, without codes; "" for none.
+func roomInvites(d cockpitapi.RoomDetailResponse) string {
+	if len(d.Invites) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString("Invited:\n")
+	for _, inv := range d.Invites {
+		fmt.Fprintf(&sb, "  - @%s %s", redact.OneLine(inv.Seat), inviteState(inv))
+		if inv.AskedBy != "" {
+			fmt.Fprintf(&sb, ", asked by @%s", redact.OneLine(inv.AskedBy))
+		}
+		sb.WriteByte('\n')
+	}
+	return sb.String()
+}
+
+// roomTitle is the room's first line (id, name, state, turns used, newest seq),
+// its purpose and its lead, each line ending in a newline. The lead's line is
+// for a person when self is "", else for the seat self.
+func roomTitle(d cockpitapi.RoomDetailResponse, self string) string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "Room %s  %s [%s]", d.Room.ID, redact.OneLine(d.Room.Name), nonEmptyOr(d.Room.State, d.Room.Status))
 	if d.TurnBudget != nil && d.TurnsUsed != nil {
@@ -341,7 +384,16 @@ func roomTitle(d cockpitapi.RoomDetailResponse) string {
 	}
 	sb.WriteByte('\n')
 	if d.Room.Purpose != "" {
-		fmt.Fprintf(&sb, "Purpose: %s\n", SanitizePeerText(d.Room.Purpose))
+		fmt.Fprintf(&sb, "Purpose: %s\n", peerBlock(d.Room.Purpose))
+	}
+	switch lead := redact.OneLine(d.Room.Lead); {
+	case lead == "":
+	case self == "":
+		fmt.Fprintf(&sb, "Lead: @%s (members' @owner questions go to the lead)\n", lead)
+	case strings.EqualFold(self, d.Room.Lead):
+		fmt.Fprintf(&sb, "Lead: @%s (you)\n", lead)
+	default:
+		fmt.Fprintf(&sb, memberAsks, lead)
 	}
 	return sb.String()
 }
@@ -408,7 +460,7 @@ func briefLine(b *cockpitapi.RoomBrief) string {
 	if b.Author != "" {
 		by = " by " + b.Author
 	}
-	return fmt.Sprintf("Briefing%s (%d message(s) since): %s\n", by, b.MessagesSince, strings.ReplaceAll(SanitizePeerText(b.Summary), "\n", "\n  | "))
+	return fmt.Sprintf("Briefing%s (%d message(s) since): %s\n", by, b.MessagesSince, peerBlock(b.Summary))
 }
 
 // OwnerAsked is what a seat is told when its turn was forced by the owner

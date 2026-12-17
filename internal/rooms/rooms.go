@@ -41,6 +41,10 @@ type SessionDeps struct {
 	Env func(string) (string, bool)
 	// Now is the clock a post id is made from.
 	Now func() time.Time
+	// DataDir holds the cached Cockpit handshake. The invite verbs and fields
+	// (contract 1.7) are used only when it advertises rooms.invites; without a
+	// DataDir they are refused.
+	DataDir string
 }
 
 // Session is one agent session at a Cockpit: the identity its seat verbs send,
@@ -105,12 +109,26 @@ func (s *Session) hasT3() bool {
 	return ok && strings.TrimSpace(v) != ""
 }
 
+// wake is the wake kind and address a seat of this session takes: T3 when the
+// session runs in a T3 thread, else poll.
+func (s *Session) wake() (kind, address string) {
+	if t3ID, _ := s.Env("T3CODE_THREAD_ID"); strings.TrimSpace(t3ID) != "" {
+		return cockpitapi.WakeKindT3, strings.TrimSpace(t3ID)
+	}
+	return cockpitapi.WakeKindPoll, ""
+}
+
 func nonEmptyOr(v, fallback string) string {
 	if t := strings.TrimSpace(v); t != "" {
 		return t
 	}
 	return fallback
 }
+
+// KeepSeat is what a seat that waits is told for when a wait ends with nothing:
+// headless sessions otherwise stop there, and a stopped poll seat cannot be
+// woken. `opskit wait` says it too.
+const KeepSeat = "keep your seat: run it again now; stop only when the room is closed or you are told you are done."
 
 // nextLine is the next step an agent is told. waits is true when the seat has nothing left to do here, so it waits;
 // false after an action inside a turn, which still needs its reply or its pass.
@@ -120,7 +138,7 @@ func (s *Session) nextLine(seat string, w *cockpitapi.WatcherInfo, waits bool) s
 			return fmt.Sprintf("NEXT: turn waiting in room %q -> call room_read(room=%q)", w.Waiting[0], w.Waiting[0])
 		}
 		if waits {
-			return fmt.Sprintf("NEXT: run `opskit wait --seat %s --timeout 100`. It returns when a room needs you; run it again when it times out.", seat)
+			return fmt.Sprintf("NEXT: run `opskit wait --seat %s --timeout 100`; it returns when a room needs you. When it times out, %s", seat, KeepSeat)
 		}
 		return "NEXT: if finished replying, call room_post or room_manage(action=\"pass\"); otherwise carry on with your turn."
 	}

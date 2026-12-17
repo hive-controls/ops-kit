@@ -8,6 +8,7 @@ import (
 
 	"github.com/hive-controls/ops-kit/cockpitapi"
 	"github.com/hive-controls/ops-kit/internal/formats"
+	"github.com/hive-controls/ops-kit/internal/redact"
 )
 
 // The seat handlers below are the logic of the MCP tools room_read, room_post and
@@ -43,7 +44,10 @@ func (s *Session) Read(ctx context.Context, in ReadInput) (string, error) {
 		return "", fmt.Errorf("room_read: %w", err)
 	}
 	var sb strings.Builder
+	first := !s.wasIntroduced(in.Room)
 	sb.WriteString(s.intro(ctx, in.Room, target.Seat))
+	invites := s.invitesKnown()
+	leads := invites && resp.Lead != "" && strings.EqualFold(resp.Lead, target.Seat)
 	if resp.Text != "" {
 		sb.WriteString(SanitizePeerText(resp.Text))
 	} else {
@@ -58,7 +62,15 @@ func (s *Session) Read(ctx context.Context, in ReadInput) (string, error) {
 			sb.WriteString("No new messages in room.")
 		}
 		for _, m := range resp.Messages {
-			sb.WriteString(FormatMessage(m))
+			sb.WriteString(formatMessage(m, leads))
+		}
+	}
+	if invites {
+		if extras := s.readExtras(ctx, target, resp, leads, first, in.SinceSeq != nil || in.Headers); extras != "" {
+			if !strings.HasSuffix(sb.String(), "\n") {
+				sb.WriteByte('\n')
+			}
+			sb.WriteString(strings.TrimRight(extras, "\n"))
 		}
 	}
 	sb.WriteByte('\n')
@@ -68,6 +80,29 @@ func (s *Session) Read(ctx context.Context, in ReadInput) (string, error) {
 		fmt.Fprintf(&sb, "NEXT: room_post(room=%q, text=<reply>, doing=<summary>) or room_manage(action=\"pass\", room=%q)", in.Room, in.Room)
 	}
 	return sb.String(), nil
+}
+
+// wasIntroduced reports whether this session has read the room before.
+func (s *Session) wasIntroduced(room string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.introduced[room]
+}
+
+// readExtras is what a read adds with contract 1.7: in every read of the
+// room's lead, that it leads and the asks that wait for it (leadBlock), and, on
+// the first read of the room in this session or a turn the owner caused (an
+// approval is one), the invites the reader asked for with their start lines. A
+// peek does not ask for the invites.
+func (s *Session) readExtras(ctx context.Context, target cockpitapi.RoomTarget, resp cockpitapi.ReadRoomResponse, leads, first, peek bool) string {
+	out := ""
+	if leads {
+		out = leadBlock(resp.Asks, target.Room)
+	}
+	if !peek && (first || resp.TurnTrigger == cockpitapi.TurnTriggerOwner) {
+		out += s.leadInvites(ctx, target)
+	}
+	return out
 }
 
 // intro is FormatIntro for the first read of a room in this session, read with
@@ -93,10 +128,11 @@ func (s *Session) intro(ctx context.Context, room, seat string) string {
 
 // PostInput is a seat's message to one room.
 type PostInput struct {
-	Room  string `json:"room"`
-	Text  string `json:"text"`
-	Doing string `json:"doing"`
-	Seat  string `json:"seat"`
+	Room    string `json:"room"`
+	Text    string `json:"text"`
+	Doing   string `json:"doing"`
+	Seat    string `json:"seat"`
+	Forward int    `json:"forward"`
 }
 
 // Post is room_post: POST /v1/rooms/post with a fresh client id, so the client's
@@ -111,6 +147,14 @@ func (s *Session) Post(ctx context.Context, in PostInput) (string, error) {
 	if strings.TrimSpace(in.Doing) == "" {
 		return "", errors.New("room_post: doing is required")
 	}
+	if in.Forward < 0 {
+		return "", errors.New("room_post: forward must be the seq of an ask to you")
+	}
+	if in.Forward > 0 {
+		if err := s.invitesServed(ctx); err != nil {
+			return "", fmt.Errorf("room_post: forward: %w", err)
+		}
+	}
 	target, err := s.target(ctx, in.Room, in.Seat)
 	if err != nil {
 		return "", fmt.Errorf("room_post: %w", err)
@@ -120,12 +164,13 @@ func (s *Session) Post(ctx context.Context, in PostInput) (string, error) {
 		ID:         fmt.Sprintf("rm-%d", s.Now().UnixNano()),
 		Text:       in.Text,
 		Doing:      in.Doing,
+		Forward:    in.Forward,
 	})
 	if err != nil {
 		return "", fmt.Errorf("room_post: %w", err)
 	}
 	seat := s.seatOrPlaceholder(in.Seat)
-	return fmt.Sprintf("Posted to %s (seq %d).\n%s", in.Room, resp.Seq, s.nextLine(seat, resp.Watcher, true)), nil
+	return fmt.Sprintf("Posted to %s (seq %d).\n%s%s", in.Room, resp.Seq, postNotes(resp.Notes), s.nextLine(seat, resp.Watcher, true)), nil
 }
 
 // ManageInput is one room_manage call: Action selects what the other fields mean.
@@ -150,10 +195,15 @@ type ManageInput struct {
 	Note      string   `json:"note"`
 	Request   string   `json:"request"`
 	RequestID string   `json:"request_id"`
+	// Code and Invites are contract 1.7 (rooms.invites): the code accept
+	// redeems, and the invites a create or invite request asks for.
+	Code    string                  `json:"code"`
+	Invites []cockpitapi.InviteSpec `json:"invites"`
 }
 
 // Manage is room_manage: register, list, join, leave, brief, busy, pass, pin,
-// react, request, list_requests and confirm.
+// react, request, list_requests and confirm; with rooms.invites also accept and
+// invites.
 func (s *Session) Manage(ctx context.Context, in ManageInput) (string, error) {
 	action := strings.ToLower(strings.TrimSpace(in.Action))
 	switch action {
@@ -175,9 +225,23 @@ func (s *Session) Manage(ctx context.Context, in ManageInput) (string, error) {
 		return FormatList(rooms, in.Listed) + s.nextLine(s.seatOrPlaceholder(in.Seat), nil, true), nil
 	case "join", "leave", "pass", "brief", "pin", "react", "busy":
 		return s.act(ctx, action, in)
+	case "accept":
+		return s.accept(ctx, in)
+	case "invites":
+		return s.invites(ctx, in)
 	case "request":
 		if strings.TrimSpace(in.Kind) == "" {
 			return "", errors.New("room_manage request: kind is required")
+		}
+		if usesInvites(in) {
+			for _, inv := range in.Invites {
+				if (strings.TrimSpace(inv.Provider) == "") != (strings.TrimSpace(inv.Model) == "") {
+					return "", fmt.Errorf("room_manage request: invite @%s: %s", redact.OneLine(inv.Seat), ProviderModelRule)
+				}
+			}
+			if err := s.invitesServed(ctx); err != nil {
+				return "", fmt.Errorf("room_manage request: invites: %w", err)
+			}
 		}
 		target, err := s.target(ctx, in.Room, in.Seat)
 		if err != nil {
@@ -190,13 +254,18 @@ func (s *Session) Manage(ctx context.Context, in ManageInput) (string, error) {
 			Purpose:    in.Purpose,
 			Members:    in.Members,
 			Note:       in.Note,
+			Invites:    in.Invites,
 		})
 		if err != nil {
 			return "", fmt.Errorf("room_manage request: %w", err)
 		}
 		seat := s.seatOrPlaceholder(in.Seat)
-		return fmt.Sprintf("Requested room action %s (%s). The owner decides it; room_manage(action=\"list_requests\") shows the answer.\n%s",
-			resp.Request.ID, resp.Request.Status, s.nextLine(seat, resp.Watcher, true)), nil
+		after := ""
+		if len(in.Invites) > 0 {
+			after = " Once approved, your first room_read of the room, or room_manage(action=\"invites\"), gives each invite's start line."
+		}
+		return fmt.Sprintf("Requested room action %s (%s). The owner decides it; room_manage(action=\"list_requests\") shows the answer. The approval wakes you: do the NEXT step now; do not stop to ask the owner for it.%s\n%s%s",
+			resp.Request.ID, resp.Request.Status, after, formatInviteSpecs(in.Invites), s.nextLine(seat, resp.Watcher, true)), nil
 	case "list_requests":
 		reqs, err := Requests(ctx, s.Client, "", nonEmptyOr(in.Seat, s.Seat()))
 		if err != nil {
@@ -207,6 +276,9 @@ func (s *Session) Manage(ctx context.Context, in ManageInput) (string, error) {
 		}
 		return FormatRequests(reqs), nil
 	case "confirm":
+		if s.invitesKnown() {
+			return "", fmt.Errorf("room_manage confirm: %w", ErrOwnerApproves)
+		}
 		reqID := nonEmptyOr(in.Request, in.RequestID)
 		if err := formats.SafeID(reqID); err != nil {
 			return "", fmt.Errorf("room_manage confirm: %w", err)
@@ -222,17 +294,15 @@ func (s *Session) Manage(ctx context.Context, in ManageInput) (string, error) {
 		seat := s.seatOrPlaceholder(in.Seat)
 		return fmt.Sprintf("Confirmed request %s (room=%s).\n%s",
 			reqID, resp.Room, s.nextLine(seat, resp.Watcher, true)), nil
+	case "create":
+		return "", fmt.Errorf("room_manage: unknown action %q; %s", in.Action, askForRoom)
 	default:
 		return "", fmt.Errorf("room_manage: unknown action %q", in.Action)
 	}
 }
 
 func (s *Session) register(ctx context.Context, in ManageInput) (string, error) {
-	t3ID, _ := s.Env("T3CODE_THREAD_ID")
-	wakeKind, wakeAddr := cockpitapi.WakeKindPoll, ""
-	if strings.TrimSpace(t3ID) != "" {
-		wakeKind, wakeAddr = cockpitapi.WakeKindT3, strings.TrimSpace(t3ID)
-	}
+	wakeKind, wakeAddr := s.wake()
 	repo, err := s.Project(ctx)
 	if err != nil {
 		return "", fmt.Errorf("room_manage register: %w", err)

@@ -71,6 +71,7 @@ func (d *Daemon) buildClaimPayload() (cockpitapi.RelayClaimRequest, error) {
 		RelayStartedAt: startedAt,
 		Repos:          filteredRepos,
 		Runtimes:       runtimes,
+		StartSessions:  d.startsAllowed(context.Background()),
 	}, nil
 }
 
@@ -288,7 +289,8 @@ func (d *Daemon) pollAndDispatch(ctx context.Context, sem chan struct{}, wg *syn
 	// cached handshake, a legacy server, or a short form (which says nothing about
 	// capabilities) the claim is attempted as before, and a 404 from a server that
 	// does advertise rooms stays an error.
-	turns, err := d.cockpit.RelayClaim(ctx, payload)
+	claim, err := d.cockpit.RelayClaim(ctx, payload)
+	turns := claim.Turns
 	if err != nil {
 		if d.notOffered(err) {
 			return nil
@@ -301,6 +303,12 @@ func (d *Daemon) pollAndDispatch(ctx context.Context, sem chan struct{}, wg *syn
 		}
 		return err
 	}
+
+	// Daemon starts (contract 1.7) come only to a claim that said
+	// start_sessions; each runs on its own goroutine. Results a lost answer
+	// left unreported are sent again on every tick.
+	d.handleStarts(ctx, claim.Starts, wg)
+	d.reportStarts(ctx)
 
 	for _, turn := range turns {
 		turnIDNum, err := parseRelayTurnID(turn.TurnID)

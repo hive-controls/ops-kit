@@ -1,6 +1,9 @@
 package harness
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
 // WakePayload carries a turn-wake message from opskit daemon to a target local runtime seat.
 type WakePayload struct {
@@ -41,4 +44,30 @@ type WakeAdapter interface {
 type RichWakeAdapter interface {
 	WakeAdapter
 	WakeRich(ctx context.Context, payload WakePayload) (WakeResult, error)
+}
+
+// StartRequest is one new agent session a daemon starts for an invite (contract
+// 1.7). Message is the session's first message, the invite's start line; Title
+// names the session. WorkingDir comes from the daemon's own configuration,
+// never from the server.
+type StartRequest struct {
+	WorkingDir   string
+	Repo         string
+	Title        string
+	Provider     string
+	Model        string
+	Message      string
+	LaunchIfDown bool
+}
+
+// ErrStartUnknown marks a start whose outcome is not known: the harness may
+// have made the session, for example when the start was cut off or its answer
+// could not be read.
+var ErrStartUnknown = errors.New("the start's outcome is unknown")
+
+// SessionStarter is a WakeAdapter that can start a new session and return at
+// once, with the session's id, without waiting for its first turn to end.
+type SessionStarter interface {
+	WakeAdapter
+	StartSession(ctx context.Context, req StartRequest) (threadID string, err error)
 }

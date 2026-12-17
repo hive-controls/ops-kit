@@ -783,13 +783,43 @@ func (c *Client) RoomOwner(ctx context.Context, action string, req cockpitapi.Ro
 	return resp, err
 }
 
-// RelayClaim polls POST /v1/rooms/relay/claim as machine heartbeat + turn claim.
-func (c *Client) RelayClaim(ctx context.Context, payload cockpitapi.RelayClaimRequest) ([]cockpitapi.RelayTurn, error) {
+// RelayClaim polls POST /v1/rooms/relay/claim as machine heartbeat + turn
+// claim. The reply holds the turns and, for a claim that sent StartSessions,
+// the daemon starts (contract 1.7).
+func (c *Client) RelayClaim(ctx context.Context, payload cockpitapi.RelayClaimRequest) (cockpitapi.RelayClaimResponse, error) {
 	var resp cockpitapi.RelayClaimResponse
 	if err := c.doIngestJSON(ctx, http.MethodPost, cockpitapi.RouteRoomsRelayClaim, payload, &resp); err != nil {
+		return cockpitapi.RelayClaimResponse{}, err
+	}
+	return resp, nil
+}
+
+// RelayStarted reports the result of a daemon start, POST /v1/rooms/relay/started
+// (contract 1.7).
+func (c *Client) RelayStarted(ctx context.Context, payload cockpitapi.RelayStartResult) error {
+	return c.doIngestJSON(ctx, http.MethodPost, cockpitapi.RouteRoomsRelayStarted, payload, nil)
+}
+
+// AcceptInvite redeems an invite's code for a seat, POST /v1/rooms/seats/accept
+// (contract 1.7). A repeat by the same session gets the same answer, so one
+// retry of a lost answer is safe.
+func (c *Client) AcceptInvite(ctx context.Context, req cockpitapi.AcceptInviteRequest) (cockpitapi.AcceptInviteResponse, error) {
+	var resp cockpitapi.AcceptInviteResponse
+	err := c.doIngestJSON(ctx, http.MethodPost, cockpitapi.RouteRoomsAccept, req, &resp)
+	if err != nil && isTransportFailure(err) {
+		err = c.doIngestJSON(ctx, http.MethodPost, cockpitapi.RouteRoomsAccept, req, &resp)
+	}
+	return resp, err
+}
+
+// SeatInvites lists the invites a seat asked for, with the codes of the open
+// ones, POST /v1/rooms/seats/invites (contract 1.7).
+func (c *Client) SeatInvites(ctx context.Context, target cockpitapi.RoomTarget) ([]cockpitapi.RoomInvite, error) {
+	var resp cockpitapi.InviteListResponse
+	if err := c.doIngestJSON(ctx, http.MethodPost, cockpitapi.RouteRoomsSeatInvites, target, &resp); err != nil {
 		return nil, err
 	}
-	return resp.Turns, nil
+	return resp.Invites, nil
 }
 
 // RelayDone reports completed/failed relay turn status via POST /v1/rooms/relay/done.
@@ -1009,7 +1039,10 @@ func (c *Client) doJSONAuth(ctx context.Context, tier string, tokenFn func(force
 			hintParts = append(hintParts, h)
 		}
 		if status == http.StatusUnauthorized || status == http.StatusForbidden {
-			hintParts = append(hintParts, fmt.Sprintf("expected %s bearer token", tier))
+			// A 403 with the server's own hint is a refusal, not a wrong token.
+			if status == http.StatusUnauthorized || len(hintParts) == 0 {
+				hintParts = append(hintParts, fmt.Sprintf("expected %s bearer token", tier))
+			}
 			if refreshErr != nil {
 				hintParts = append(hintParts, fmt.Sprintf("token refresh failed: %s", scrubTokenValue(redact.DLP(refreshErr.Error()), tok, activeTok)))
 			}

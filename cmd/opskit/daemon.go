@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/hive-controls/ops-kit/cockpitapi"
 	"github.com/hive-controls/ops-kit/internal/cockpit"
 	"github.com/hive-controls/ops-kit/internal/daemon"
 	"github.com/hive-controls/ops-kit/internal/formats"
@@ -480,6 +481,9 @@ func runDaemonStatus(args []string, stdout, stderr io.Writer) (code int) {
 	if staleness.Stale {
 		fmt.Fprintf(stdout, "Stale: %s (%s)\n", strings.Join(staleness.Reasons, "; "), staleness.Hint)
 	}
+	invitesServed := cpClient != nil && cpClient.Configured() &&
+		cockpit.ReadMetaCache(dataDir, cpClient.Config().APIURL).Capable(cockpitapi.CapabilityRoomsInvites)
+	fmt.Fprintln(stdout, daemon.StartSessionsLine(cfgDir, dataDir, t3.NewWakeAdapter(homeDir).Available(context.Background()), invitesServed))
 	return 0
 }
 

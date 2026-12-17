@@ -39,26 +39,29 @@ const (
 
 // Options configures a Daemon instance.
 type Options struct {
-	DataDir               string
-	HomeDir               string
-	ConfigDir             string
-	MachineID             string
-	Label                 string
-	BuildVersion          string
-	BuildCommit           string
-	BinaryPath            string
-	BinarySHA256          string
-	Cockpit               *cockpit.Client
-	Memory                *store.MemoryStore
-	Messages              *store.MessageStore
-	Repos                 map[string]string
-	Runtimes              []string
-	Adapters              map[string]harness.WakeAdapter
-	Notify                harness.WakeAdapter
-	PollSeconds           int
-	MaxParallelTurns      int
-	TurnTimeout           time.Duration
-	LaunchIfDown          bool
+	DataDir          string
+	HomeDir          string
+	ConfigDir        string
+	MachineID        string
+	Label            string
+	BuildVersion     string
+	BuildCommit      string
+	BinaryPath       string
+	BinarySHA256     string
+	Cockpit          *cockpit.Client
+	Memory           *store.MemoryStore
+	Messages         *store.MessageStore
+	Repos            map[string]string
+	Runtimes         []string
+	Adapters         map[string]harness.WakeAdapter
+	Notify           harness.WakeAdapter
+	PollSeconds      int
+	MaxParallelTurns int
+	TurnTimeout      time.Duration
+	LaunchIfDown     bool
+	// StartSessions lets the daemon start T3 sessions for approved invites
+	// (contract 1.7); the profile's daemon.start_sessions also turns it on.
+	StartSessions         bool
 	BriefingSweepInterval time.Duration
 	PurgeInterval         time.Duration
 	JanitorSyncInterval   time.Duration
@@ -106,6 +109,8 @@ type Daemon struct {
 	maxParallelTurns      int
 	turnTimeout           time.Duration
 	launchIfDown          bool
+	startSessions         bool
+	starts                startLedger
 	briefingSweepInterval time.Duration
 	purgeInterval         time.Duration
 	janitorSyncInterval   time.Duration
@@ -306,6 +311,11 @@ func New(opts Options) (*Daemon, error) {
 		launchIfDown = *prof.Daemon.LaunchIfDown
 	}
 
+	startSessions := opts.StartSessions
+	if !startSessions && prof.Daemon != nil && prof.Daemon.StartSessions != nil {
+		startSessions = *prof.Daemon.StartSessions
+	}
+
 	updateCheckDisabled := opts.UpdateCheckDisabled
 	if !updateCheckDisabled && prof.Daemon != nil && prof.Daemon.UpdateCheck != nil && !*prof.Daemon.UpdateCheck {
 		updateCheckDisabled = true
@@ -387,6 +397,7 @@ func New(opts Options) (*Daemon, error) {
 		maxParallelTurns:      maxParallel,
 		turnTimeout:           turnTimeout,
 		launchIfDown:          launchIfDown,
+		startSessions:         startSessions,
 		briefingSweepInterval: briefingInterval,
 		purgeInterval:         purgeInterval,
 		janitorSyncInterval:   janitorSyncInterval,

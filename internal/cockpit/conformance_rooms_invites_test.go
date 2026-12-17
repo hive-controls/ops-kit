@@ -756,8 +756,9 @@ func (s *suite) caseDaemonStart(t testT) {
 
 // caseLeadAsks: every read of the lead carries its open asks, oldest first,
 // their text cut at 200 bytes on a rune boundary, also when nothing is new; an
-// answered ask is gone; a member that is not the lead never gets them. The lead
-// asks a helper first, whose turn keeps the asks with the lead.
+// ask the lead forwarded is gone, and so is an answered one; a member that is
+// not the lead never gets them. The lead asks a helper first, whose turn keeps
+// the asks with the lead.
 func (s *suite) caseLeadAsks(t testT) {
 	lead, member, helper := s.newSeat(t, cockpitapi.WakeKindPoll), s.newSeat(t, cockpitapi.WakeKindPoll), s.newSeat(t, cockpitapi.WakeKindPoll)
 	room := s.newRoom(t, lead, member, helper)
@@ -795,7 +796,9 @@ func (s *suite) caseLeadAsks(t testT) {
 	again := read(lead)
 	want("a later read of the lead with nothing new", again.Asks, q1, q2)
 	want("a member's read", read(member).Asks)
-	s.mustPost(t, room, lead, "@"+member+" yes to both "+s.uniq("a"), 0)
+	s.mustPost(t, room, lead, "@"+cockpitapi.OwnerMention+" your call on the first "+s.uniq("f"), q1)
+	want("the lead's read after it forwarded the first ask", read(lead).Asks, q2)
+	s.mustPost(t, room, lead, "@"+member+" yes to the docs "+s.uniq("a"), 0)
 	want("the lead's read after it answered", read(lead).Asks)
 }
 
@@ -827,8 +830,8 @@ func (s *suite) caseNobodyLeft(t testT) {
 		t.Errorf("an ask that became the owner's went back to %q once the lead had a turn again", m.AskTo)
 	}
 	s.mustPost(t, room, lead, "@"+m2+" yes to the schema "+s.uniq("a"), 0)
-	if got := s.record(t, room, q2).Ask; got != cockpitapi.AskAnswered {
-		t.Errorf("an ask that became the owner's, answered by the lead, is %q, want %q", got, cockpitapi.AskAnswered)
+	if m := s.record(t, room, q2); m.Ask != cockpitapi.AskOpen || !s.ownerPrompt(t, room, q2) {
+		t.Errorf("an ask that became the owner's, after the lead mentioned its asker, is %+v, want it open and a prompt of the owner", m)
 	}
 }
 
@@ -889,8 +892,8 @@ func (s *suite) caseForwardOnce(t testT) {
 
 // caseLeadAnswers: the lead's post that mentions a seat answers neither that
 // seat's ask that went straight to the owner (posted during a turn the owner
-// caused) nor its forwarded ask, while it answers an ask that went to the lead
-// and was handed back to the owner since.
+// caused), nor its forwarded ask, nor an ask that went to the lead and was
+// handed back to the owner since; it answers an ask that is with it now.
 func (s *suite) caseLeadAnswers(t testT) {
 	lead, m1, m2 := s.newSeat(t, cockpitapi.WakeKindPoll), s.newSeat(t, cockpitapi.WakeKindPoll), s.newSeat(t, cockpitapi.WakeKindPoll)
 	room := s.newRoom(t, lead, m1, m2)
@@ -925,9 +928,16 @@ func (s *suite) caseLeadAnswers(t testT) {
 	if got := s.record(t, room, q3).AskTo; got != "" {
 		t.Fatalf("after the lead was muted its ask is with %q, want the owner", got)
 	}
+	q5 := s.mustPost(t, room, m1, ask+"and the changelog? "+s.uniq("q"), 0).Seq
+	if got := s.record(t, room, q5).AskTo; got != lead {
+		t.Fatalf("a member's ask went to %q, want the lead %s", got, lead)
+	}
 	s.mustPost(t, room, lead, "@"+m1+" yes to the docs "+s.uniq("a"), 0)
-	if got := s.record(t, room, q3).Ask; got != cockpitapi.AskAnswered {
-		t.Errorf("an ask that went to the lead and was handed back, answered by the lead, is %q, want %q", got, cockpitapi.AskAnswered)
+	if m := s.record(t, room, q3); m.Ask != cockpitapi.AskOpen || !s.ownerPrompt(t, room, q3) {
+		t.Errorf("an ask that went to the lead and was handed back, after the lead mentioned its asker, is %+v, want it open and a prompt of the owner", m)
+	}
+	if got := s.record(t, room, q5).Ask; got != cockpitapi.AskAnswered {
+		t.Errorf("an ask that is with the lead, answered by the lead, is %q, want %q", got, cockpitapi.AskAnswered)
 	}
 	if got := s.record(t, room, direct).Ask; got != cockpitapi.AskOpen {
 		t.Errorf("an ask that went straight to the owner is %q after the lead's second mention of its asker, want open", got)

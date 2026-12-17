@@ -166,7 +166,8 @@ func (f *roomsFake) handBack(room *fkRoom, seat string) {
 }
 
 // settleLeadAsks makes the open asks to the lead the owner's once nobody is
-// left to act: no turn queued or running in the room.
+// left to act: no turn queued or running in the room. A turn queued for 20
+// minutes holds no ask; the fake leaves that out, as no case runs that long.
 func (f *roomsFake) settleLeadAsks() {
 	for _, room := range f.rooms {
 		if room.lead == "" || f.brk["silent-lead-keeps-asks"] {
@@ -204,6 +205,9 @@ func (f *roomsFake) leadAsks(room *fkRoom, seat string, delivered []fkMsg) []coc
 			continue
 		}
 		if f.brk["asks-only-in-first-read"] && !containsSeq(delivered, m.seq) {
+			continue
+		}
+		if room.forwarded(m.seq) && !f.brk["asks-keep-forwarded"] {
 			continue
 		}
 		text := m.text

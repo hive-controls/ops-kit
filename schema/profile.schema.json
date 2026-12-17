@@ -92,6 +92,10 @@
         "launch_if_down": {
           "type": "boolean"
         },
+        "start_sessions": {
+          "type": "boolean",
+          "description": "Let the Cockpit's daemon starts run here: a T3 thread for an invite a signed-in person approved, in a repo of cockpit.repos, at most 10 an hour. Off unless true."
+        },
         "briefing_sweep_minutes": {
           "type": "integer",
           "minimum": 1,
