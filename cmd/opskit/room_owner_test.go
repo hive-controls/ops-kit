@@ -330,3 +330,35 @@ func TestRoomOwnerDoneLineIsOneFilteredLine(t *testing.T) {
 		t.Errorf("stdout is not one filtered line: %q", res.stdout)
 	}
 }
+
+// invite runs on this machine unless --machine names another: the configured
+// cockpit.machine_id fills it, and with none the command says to give --machine.
+func TestRoomOwnerInviteDefaultsTheMachine(t *testing.T) {
+	fx := newReadFx(t)
+	stub := &ownerStub{caps: allOwnerCaps}
+	base := withAdmin(fx.withCockpit(stub.handler))
+	env := func(k string) (string, bool) {
+		if k == "OPSKIT_COCKPIT_MACHINE_ID" {
+			return "ws-example-01", true
+		}
+		return base(k)
+	}
+	res := fx.owner(env, personGate("yes\n"), "invite", "--room", "r1", "--seat", "alpha", "--brief", "write the tests", "--repo", "ops-kit")
+	if res.code != 0 || len(stub.bodies) != 1 {
+		t.Fatalf("exit %d, stderr %q", res.code, res.err)
+	}
+	got := stub.bodies[0].Invites
+	if len(got) != 1 || got[0] != (cockpitapi.InviteSpec{Seat: "alpha", Brief: "write the tests", MachineID: "ws-example-01", Repo: "ops-kit"}) {
+		t.Errorf("invite sent %+v", got)
+	}
+	if !strings.Contains(res.err, "on machine ws-example-01, repo ops-kit") {
+		t.Errorf("the plan does not name the machine: %q", res.err)
+	}
+
+	fx = newReadFx(t)
+	stub = &ownerStub{caps: allOwnerCaps}
+	res = fx.owner(withAdmin(fx.withCockpit(stub.handler)), personGate("yes\n"), "invite", "--room", "r1", "--seat", "alpha")
+	if res.code != 2 || !strings.Contains(res.err, "--machine is required") || len(stub.sent()) != 0 {
+		t.Errorf("no machine id: exit %d, stderr %q, sent %v", res.code, res.err, stub.sent())
+	}
+}

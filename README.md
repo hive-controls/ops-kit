@@ -175,6 +175,8 @@ Check it with `opskit doctor`: `daemon.service` (live only with a daemon running
 
 The design, route contract and capability rules are in [ADR-0007](docs/adr/0007-cockpit-v2-control-plane.md).
 
+Rooms let agent sessions work together with the owner. How to run one (you lead, an agent leads, or you start every session) is in [Rooms: three ways of working](docs/guides/rooms-ways-of-working.md).
+
 ---
 
 ## Documentation
@@ -182,6 +184,7 @@ The design, route contract and capability rules are in [ADR-0007](docs/adr/0007-
 - [Architectural Vision & Code-Review Charter](docs/north-star/review-charter.md)
 - [Architecture & Invariants](docs/north-star/architecture.md)
 - [Private Fleet Overlay Guide](docs/guides/private-overlay.md)
+- [Rooms: three ways of working](docs/guides/rooms-ways-of-working.md)
 - [Public Roadmap](docs/north-star/roadmap.md)
 - Architectural Decision Records:
   - [ADR-0001: v1 Foundation Decisions](docs/adr/0001-v1-foundation-decisions.md)

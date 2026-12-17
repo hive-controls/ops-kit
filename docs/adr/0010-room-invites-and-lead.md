@@ -73,7 +73,7 @@ Additive: no 1.6 request or reply changes its bytes (a goldens digest pins them)
 
 ## Left out
 
-Later: a worktree per started session; daemon starts for terminal harnesses (a one-shot CLI driver cannot hold a poll seat); a per-machine rate cap on daemon starts; timed discussion mode. Rejected for now: a standing permission to invite without approval; the lead handing over the lead itself; renaming a seat; rooms that expire on their own; `@all` and `@here`.
+Later: a worktree per started session; daemon starts for terminal harnesses (a one-shot CLI driver cannot hold a poll seat); timed discussion mode. The per-machine rate cap is in the kit: a daemon starts at most 10 sessions in any hour and reports a start beyond that as failed with that reason, so its line still works by hand. Rejected for now: a standing permission to invite without approval; the lead handing over the lead itself; renaming a seat; rooms that expire on their own; `@all` and `@here`.
 
 ## Consequences
 

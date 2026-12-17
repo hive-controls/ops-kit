@@ -60,11 +60,13 @@ type startRecord struct {
 	Reported bool   `json:"reported,omitempty"`
 }
 
-// startLedger holds the starts; mu guards recs and the file.
+// startLedger holds the starts; mu guards recs and the file. reportMu lets one
+// report pass run at a time, so no result is sent twice at once.
 type startLedger struct {
-	mu     sync.Mutex
-	loaded bool
-	recs   map[string]*startRecord
+	mu       sync.Mutex
+	reportMu sync.Mutex
+	loaded   bool
+	recs     map[string]*startRecord
 }
 
 const restartedReason = "the daemon restarted before this start finished; start the session with its line"
@@ -272,6 +274,8 @@ func (d *Daemon) reportStarts(ctx context.Context) {
 	if d.cockpit == nil || !d.cockpit.Configured() || strings.TrimSpace(d.dataDir) == "" {
 		return
 	}
+	d.starts.reportMu.Lock()
+	defer d.starts.reportMu.Unlock()
 	d.starts.mu.Lock()
 	d.loadStartsLocked()
 	var due []startRecord
