@@ -987,6 +987,26 @@ func (s *suite) caseRelay(t testT) {
 	if got, ok := turnOf(s.detail(t, room), sid); !ok || got.Status != cockpitapi.TurnFailed || got.Reason == "" {
 		t.Errorf("a failed done leaves turn %d %+v (found %v), want failed with a reason", sid, got, ok)
 	}
+	// The failed turn waits on the owner until dismissed by its id; a repeat is 2xx.
+	failedPrompt := func() bool {
+		for _, p := range s.detail(t, room).Prompts {
+			if p.Kind == cockpitapi.PromptFailed && p.TurnID == sid {
+				return true
+			}
+		}
+		return false
+	}
+	if !failedPrompt() {
+		t.Errorf("failed turn %d is not a prompt of the room", sid)
+	}
+	for i := 0; i < 2; i++ {
+		if r := s.ownerRaw(t, s.admin, cockpitapi.RoomOwnerDismiss, cockpitapi.RoomOwnerRequest{Room: room, TurnID: sid}, nil); r.Status < 200 || r.Status > 299 {
+			t.Errorf("dismiss of failed turn %d (try %d): status %d, want 2xx: %s", sid, i+1, r.Status, clip(r.Body))
+		}
+	}
+	if failedPrompt() {
+		t.Errorf("failed turn %d is still a prompt after it was dismissed", sid)
+	}
 }
 
 func (s *suite) caseRelayEpoch(t testT) {
@@ -1249,6 +1269,9 @@ func (s *suite) caseOwnerArrange(t testT) {
 		t.Errorf("a second room with the name %q: status %d, want 409", name, r.Status)
 	}
 	s.owner(t, cockpitapi.RoomOwnerAddMember, cockpitapi.RoomOwnerRequest{Room: room, Seat: b})
+	if r := s.ownerRaw(t, s.admin, cockpitapi.RoomOwnerAddMember, cockpitapi.RoomOwnerRequest{Room: room, Seat: b}, nil); r.Status != http.StatusConflict {
+		t.Errorf("adding a seat that is already a member: status %d, want 409", r.Status)
+	}
 	d := s.detail(t, room)
 	var handles []string
 	for _, m := range d.Members {
@@ -1445,6 +1468,10 @@ func (s *suite) caseAsk(t testT) {
 	}
 	if n, _ := prompts(); n != 0 {
 		t.Errorf("a dismissed ask is still a prompt")
+	}
+	// A repeat is already in effect: 2xx, not an error.
+	if r := s.ownerRaw(t, s.admin, cockpitapi.RoomOwnerDismiss, cockpitapi.RoomOwnerRequest{Room: room, Seq: second}, nil); r.Status < 200 || r.Status > 299 {
+		t.Errorf("dismissing a dismissed ask again: status %d, want 2xx", r.Status)
 	}
 }
 

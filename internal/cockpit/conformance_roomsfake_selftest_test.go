@@ -55,6 +55,7 @@ type fkTurn struct {
 	id                 int64
 	room, seat, status string
 	reason, trigger    string
+	dismissed          bool
 	startedAt          int // the room's last seq when it started
 }
 
@@ -734,6 +735,11 @@ func (f *roomsFake) detail(w http.ResponseWriter, room *fkRoom) {
 		}
 	}
 	for _, t := range f.turns {
+		if t.room == room.id && t.status == cockpitapi.TurnFailed && !t.dismissed {
+			out.Prompts = append(out.Prompts, cockpitapi.RoomPrompt{Kind: cockpitapi.PromptFailed, Seat: t.seat, TurnID: t.id})
+		}
+	}
+	for _, t := range f.turns {
 		if t.room == room.id {
 			out.Turns = append(out.Turns, cockpitapi.RoomTurn{ID: t.id, Room: t.room, Seat: t.seat, Status: t.status, Reason: t.reason})
 		}
@@ -849,6 +855,10 @@ func (f *roomsFake) owner(w http.ResponseWriter, r *http.Request, who fkWho, act
 			f.fail(w, http.StatusNotFound, "no such seat")
 			return
 		}
+		if room.member(in.Seat) && !f.brk["add-member-repeat-ok"] {
+			f.fail(w, http.StatusConflict, "the seat is already a member")
+			return
+		}
 		if !room.member(in.Seat) {
 			room.members = append(room.members, in.Seat)
 		}
@@ -924,16 +934,39 @@ func (f *roomsFake) owner(w http.ResponseWriter, r *http.Request, who fkWho, act
 		if !need() {
 			return
 		}
+		if (in.Seq == 0) == (in.TurnID == 0) {
+			f.fail(w, http.StatusBadRequest, "give exactly one of seq and turn_id")
+			return
+		}
+		if in.TurnID != 0 {
+			for _, t := range f.turns {
+				if t.id == in.TurnID && t.room == room.id && t.status == cockpitapi.TurnFailed {
+					t.dismissed = t.dismissed || !f.brk["dismiss-turn-noop"]
+					f.reply(w, http.StatusOK, cockpitapi.RoomOwnerResponse{Room: room.id})
+					return
+				}
+			}
+			f.fail(w, http.StatusNotFound, "no failed turn with that id")
+			return
+		}
 		for i := range room.msgs {
-			if room.msgs[i].seq == in.Seq && room.msgs[i].ask == cockpitapi.AskOpen {
+			if room.msgs[i].seq != in.Seq {
+				continue
+			}
+			switch {
+			case room.msgs[i].ask == cockpitapi.AskOpen:
 				if !f.brk["dismiss-noop"] {
 					room.msgs[i].ask = cockpitapi.AskDismissed
 				}
-				f.reply(w, http.StatusOK, cockpitapi.RoomOwnerResponse{Room: room.id})
+			case room.msgs[i].ask == cockpitapi.AskDismissed && !f.brk["dismiss-repeat-409"]:
+			default:
+				f.fail(w, http.StatusConflict, "no open ask at that seq")
 				return
 			}
+			f.reply(w, http.StatusOK, cockpitapi.RoomOwnerResponse{Room: room.id})
+			return
 		}
-		f.fail(w, http.StatusConflict, "no open ask at that seq")
+		f.fail(w, http.StatusNotFound, "no message at that seq")
 	case cockpitapi.RoomOwnerDeleteSeat:
 		if f.seats[in.Seat] == nil {
 			f.fail(w, http.StatusNotFound, "no such seat")
