@@ -259,13 +259,7 @@ func FormatTranscript(t Transcript) string {
 	if d.Room.Purpose != "" {
 		fmt.Fprintf(&sb, "Purpose: %s\n", SanitizePeerText(d.Room.Purpose))
 	}
-	if d.Brief != nil && d.Brief.Summary != "" {
-		by := ""
-		if d.Brief.Author != "" {
-			by = " by " + d.Brief.Author
-		}
-		fmt.Fprintf(&sb, "Briefing%s (%d message(s) since): %s\n", by, d.Brief.MessagesSince, strings.ReplaceAll(SanitizePeerText(d.Brief.Summary), "\n", "\n  | "))
-	}
+	sb.WriteString(briefLine(d.Brief))
 	members := d.Members
 	if len(members) == 0 {
 		members = d.Room.Members
@@ -333,4 +327,17 @@ func FormatTranscript(t Transcript) string {
 		sb.WriteString(FormatMessage(m))
 	}
 	return strings.TrimRight(sb.String(), "\n")
+}
+
+// briefLine is a room's briefing as the detail view and room_read show it, its
+// later lines indented so peer text cannot start a line; "" for none.
+func briefLine(b *cockpitapi.RoomBrief) string {
+	if b == nil || b.Summary == "" {
+		return ""
+	}
+	by := ""
+	if b.Author != "" {
+		by = " by " + b.Author
+	}
+	return fmt.Sprintf("Briefing%s (%d message(s) since): %s\n", by, b.MessagesSince, strings.ReplaceAll(SanitizePeerText(b.Summary), "\n", "\n  | "))
 }
