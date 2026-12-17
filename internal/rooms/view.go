@@ -296,7 +296,7 @@ func FormatRequests(reqs []cockpitapi.RoomRequestSummary) string {
 func FormatTranscript(t Transcript) string {
 	var sb strings.Builder
 	d := t.Room
-	sb.WriteString(roomTitle(d))
+	sb.WriteString(roomTitle(d, ""))
 	sb.WriteString(briefLine(d.Brief))
 	sb.WriteString(memberLines(d, ""))
 	sb.WriteString(roomInvites(d))
@@ -349,7 +349,7 @@ func FormatTranscript(t Transcript) string {
 // session: the room, its purpose and its members with who each is, the reader's
 // own seat marked. The briefing is not in it: the seat's read carries it.
 func FormatIntro(d cockpitapi.RoomDetailResponse, self string) string {
-	return roomTitle(d) + memberLines(d, self) + roomInvites(d)
+	return roomTitle(d, self) + memberLines(d, self) + roomInvites(d)
 }
 
 // roomInvites lists the room's pending and open invites (contract 1.7), one line
@@ -370,9 +370,10 @@ func roomInvites(d cockpitapi.RoomDetailResponse) string {
 	return sb.String()
 }
 
-// roomTitle is the room's first line (id, name, state, turns used, newest seq)
-// and its purpose, each line ending in a newline.
-func roomTitle(d cockpitapi.RoomDetailResponse) string {
+// roomTitle is the room's first line (id, name, state, turns used, newest seq),
+// its purpose and its lead, each line ending in a newline. The lead's line is
+// for a person when self is "", else for the seat self.
+func roomTitle(d cockpitapi.RoomDetailResponse, self string) string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "Room %s  %s [%s]", d.Room.ID, redact.OneLine(d.Room.Name), nonEmptyOr(d.Room.State, d.Room.Status))
 	if d.TurnBudget != nil && d.TurnsUsed != nil {
@@ -385,8 +386,14 @@ func roomTitle(d cockpitapi.RoomDetailResponse) string {
 	if d.Room.Purpose != "" {
 		fmt.Fprintf(&sb, "Purpose: %s\n", peerBlock(d.Room.Purpose))
 	}
-	if d.Room.Lead != "" {
-		fmt.Fprintf(&sb, "Lead: @%s (members' @owner questions go to the lead)\n", redact.OneLine(d.Room.Lead))
+	switch lead := redact.OneLine(d.Room.Lead); {
+	case lead == "":
+	case self == "":
+		fmt.Fprintf(&sb, "Lead: @%s (members' @owner questions go to the lead)\n", lead)
+	case strings.EqualFold(self, d.Room.Lead):
+		fmt.Fprintf(&sb, "Lead: @%s (you)\n", lead)
+	default:
+		fmt.Fprintf(&sb, memberAsks, lead)
 	}
 	return sb.String()
 }

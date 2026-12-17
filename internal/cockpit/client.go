@@ -1039,7 +1039,10 @@ func (c *Client) doJSONAuth(ctx context.Context, tier string, tokenFn func(force
 			hintParts = append(hintParts, h)
 		}
 		if status == http.StatusUnauthorized || status == http.StatusForbidden {
-			hintParts = append(hintParts, fmt.Sprintf("expected %s bearer token", tier))
+			// A 403 with the server's own hint is a refusal, not a wrong token.
+			if status == http.StatusUnauthorized || len(hintParts) == 0 {
+				hintParts = append(hintParts, fmt.Sprintf("expected %s bearer token", tier))
+			}
 			if refreshErr != nil {
 				hintParts = append(hintParts, fmt.Sprintf("token refresh failed: %s", scrubTokenValue(redact.DLP(refreshErr.Error()), tok, activeTok)))
 			}

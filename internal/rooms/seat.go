@@ -264,7 +264,7 @@ func (s *Session) Manage(ctx context.Context, in ManageInput) (string, error) {
 		if len(in.Invites) > 0 {
 			after = " Once approved, your first room_read of the room, or room_manage(action=\"invites\"), gives each invite's start line."
 		}
-		return fmt.Sprintf("Requested room action %s (%s). The owner decides it; room_manage(action=\"list_requests\") shows the answer.%s\n%s%s",
+		return fmt.Sprintf("Requested room action %s (%s). The owner decides it; room_manage(action=\"list_requests\") shows the answer. The approval wakes you: do the NEXT step now; do not stop to ask the owner for it.%s\n%s%s",
 			resp.Request.ID, resp.Request.Status, after, formatInviteSpecs(in.Invites), s.nextLine(seat, resp.Watcher, true)), nil
 	case "list_requests":
 		reqs, err := Requests(ctx, s.Client, "", nonEmptyOr(in.Seat, s.Seat()))
@@ -294,6 +294,8 @@ func (s *Session) Manage(ctx context.Context, in ManageInput) (string, error) {
 		seat := s.seatOrPlaceholder(in.Seat)
 		return fmt.Sprintf("Confirmed request %s (room=%s).\n%s",
 			reqID, resp.Room, s.nextLine(seat, resp.Watcher, true)), nil
+	case "create":
+		return "", fmt.Errorf("room_manage: unknown action %q; %s", in.Action, askForRoom)
 	default:
 		return "", fmt.Errorf("room_manage: unknown action %q", in.Action)
 	}

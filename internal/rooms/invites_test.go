@@ -141,7 +141,7 @@ func TestAcceptTakesTheSeatLikeRegister(t *testing.T) {
 		if s.Seat() != "impl-a" {
 			t.Errorf("t3=%v: the session holds %q after accept, want impl-a", t3, s.Seat())
 		}
-		for _, want := range []string{"You are @impl-a in room auth (Auth refactor)", "Purpose: split the auth module", "Lead: @planner. Your @owner questions go to the lead.", "Task from @planner: move the token code", `NEXT: call room_read(room="auth")`} {
+		for _, want := range []string{"You are @impl-a in room auth (Auth refactor)", "Purpose: split the auth module", "Ask the owner with @owner; the lead @planner sees it first and answers or passes it on.", "Task from @planner: move the token code", `NEXT: call room_read(room="auth")`} {
 			if !strings.Contains(out, want) {
 				t.Errorf("t3=%v: accept answered\n%s\nwithout %q", t3, out, want)
 			}
@@ -247,6 +247,27 @@ func TestInvitesListGivesStartLines(t *testing.T) {
 	}
 }
 
+// invites only lists: a call that carries a request's fields, or an action
+// create, is refused with the call that asks for a room, and sends nothing.
+func TestInvitesWithRequestFieldsNamesTheRequest(t *testing.T) {
+	f := &inviteCockpit{}
+	s := inviteSession(t, f, false, v17...)
+	for _, in := range []rooms.ManageInput{
+		{Action: "invites", Kind: "create"},
+		{Action: "invites", Name: "Auth"},
+		{Action: "invites", Invites: []cockpitapi.InviteSpec{{Seat: "impl-a"}}},
+		{Action: "create", Name: "Auth"},
+	} {
+		_, err := s.Manage(context.Background(), in)
+		if err == nil || !strings.Contains(err.Error(), "to ask for a room with new seats use action=request, kind=create") {
+			t.Errorf("%+v: err = %v, want it to name action=request, kind=create", in, err)
+		}
+	}
+	if n := len(f.sent(cockpitapi.RouteRoomsSeatInvites)) + len(f.sent(cockpitapi.RouteRoomsRequest)); n != 0 {
+		t.Errorf("a refused call sent %d requests", n)
+	}
+}
+
 // A lead's first read of a room gives its start lines; every read shows the open
 // asks the server lists for the lead, with the seq to forward, and only those;
 // on a 1.6 Cockpit the read is as before.
@@ -270,11 +291,11 @@ func TestReadShowsTheLeadItsAsksAndStartLines(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"Lead: @planner (members' @owner questions go to the lead)",
+		"Lead: @planner (you)\n",
 		"Invited:\n  - @impl-a open on machine m-1, asked by @planner",
 		"#4 impl-b [ask to @planner]: @owner which db?",
 		"#5 planner [passes #4 to the owner]: @owner which db?",
-		"You lead this room: members' @owner questions come to you first. Mention @owner only with a question, or with the result the owner asked for.\n",
+		"You lead this room: members' @owner questions come to you first. A question only the owner can decide is never yours, also when a member asks you without @owner: pass it on with forward=<seq> if it is listed, else ask @owner yourself, in the room only, not also in your session. Mention @owner only with such a question, or with the result the owner asked for.\n",
 		"Waiting for your answer. If a question is the owner's to decide, pass it on with its call below; do not decide it.",
 		"  - #2 @impl-a asks the owner: which\n    pass on: room_post(room=\"auth\", forward=2, text=..., doing=...)\n",
 		"  - #4 @impl-b asks the owner: which db?\n    pass on: room_post(room=\"auth\", forward=4, text=..., doing=...)\n",
@@ -355,7 +376,8 @@ func TestRequestCarriesInvites(t *testing.T) {
 	}
 	// The answer repeats what was asked: a daemon start without a model runs on
 	// T3's default model; and a seat that waits keeps its seat.
-	for _, want := range []string{`room_manage(action="invites"), gives each invite's start line`, "    invite: @impl-b in ops-kit, the daemon starts it (codex m)\n", rooms.KeepSeat} {
+	for _, want := range []string{`room_manage(action="invites"), gives each invite's start line`, "    invite: @impl-b in ops-kit, the daemon starts it (codex m)\n", rooms.KeepSeat,
+		"The approval wakes you: do the NEXT step now; do not stop to ask the owner for it."} {
 		if !strings.Contains(out, want) {
 			t.Errorf("request answered\n%s\nwithout %q", out, want)
 		}
@@ -419,6 +441,10 @@ func TestAnAskToTheOwnerIsTaggedForTheLead(t *testing.T) {
 	out, _ = inviteSession(t, f, false, v17...).Read(context.Background(), rooms.ReadInput{Room: "auth", Seat: "writer"})
 	if strings.Contains(out, "[ask to the owner]") {
 		t.Fatalf("a member's read is tagged:\n%s", out)
+	}
+	// A member is told to ask the owner as usual, not to address the lead.
+	if !strings.Contains(out, "Ask the owner with @owner; the lead @coord sees it first and answers or passes it on.\n") || strings.Contains(out, "Lead: @coord") {
+		t.Errorf("a member's first read does not tell it to ask with @owner:\n%s", out)
 	}
 }
 

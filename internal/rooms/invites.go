@@ -51,10 +51,18 @@ func validCode(code string) bool {
 const startHow = "Give each line only to the session you start for it, as its first message: a T3 thread, or a terminal session, which keeps its seat with `opskit wait`. Never post a line or a code in the room. If you cannot start sessions, tell @owner which seats wait; the owner copies each line in the Cockpit page (\"Copy start line\"). A line works once, on its machine, until it expires."
 
 // youLead tells the reader that it leads the room and what that means.
-const youLead = "You lead this room: members' @owner questions come to you first. Mention @owner only with a question, or with the result the owner asked for."
+const youLead = "You lead this room: members' @owner questions come to you first. A question only the owner can decide is never yours, also when a member asks you without @owner: pass it on with forward=<seq> if it is listed, else ask @owner yourself, in the room only, not also in your session. Mention @owner only with such a question, or with the result the owner asked for."
+
+// memberAsks tells a member who is not the lead how to ask the owner: as
+// usual, with @owner; the lead named sees it first.
+const memberAsks = "Ask the owner with @owner; the lead @%s sees it first and answers or passes it on.\n"
 
 // passOn is how the lead handles an ask: shown above the asks that wait.
 const passOn = "If a question is the owner's to decide, pass it on with its call below; do not decide it. Otherwise answer the asker by mentioning them."
+
+// askForRoom is the call for a room with new seats, named where an agent
+// reached for another action.
+const askForRoom = "to ask for a room with new seats use action=request, kind=create"
 
 // maxAskRunes bounds the first line of an ask shown to the lead.
 const maxAskRunes = 200
@@ -144,7 +152,7 @@ func (s *Session) accept(ctx context.Context, in ManageInput) (string, error) {
 		fmt.Fprintf(&sb, "Purpose: %s\n", peerBlock(resp.Room.Purpose))
 	}
 	if resp.Room.Lead != "" {
-		fmt.Fprintf(&sb, "Lead: @%s. Your @owner questions go to the lead.\n", redact.OneLine(resp.Room.Lead))
+		fmt.Fprintf(&sb, memberAsks, redact.OneLine(resp.Room.Lead))
 	}
 	if resp.Invite.Brief != "" {
 		from := "the owner"
@@ -166,6 +174,9 @@ func (s *Session) accept(ctx context.Context, in ManageInput) (string, error) {
 // line for each open one.
 func (s *Session) invites(ctx context.Context, in ManageInput) (string, error) {
 	fail := func(err error) (string, error) { return "", fmt.Errorf("room_manage invites: %w", err) }
+	if len(in.Invites) > 0 || strings.TrimSpace(in.Kind) != "" || strings.TrimSpace(in.Name) != "" {
+		return fail(errors.New("invites lists your invites; " + askForRoom))
+	}
 	if in.Room != "" {
 		if err := formats.SafeID(in.Room); err != nil {
 			return fail(err)

@@ -135,7 +135,7 @@ NEXT: room_post(room="forced-room", text=<reply>, doing=<summary>) or room_manag
   -> GET /v1/rooms/forced-room body=-
 ==== room_read {"room":"fail-room"}
 is_error=true
-room_read: cockpit POST /v1/rooms/read (403): not a member (hint: ask the owner; expected ingest bearer token)
+room_read: cockpit POST /v1/rooms/read (403): not a member (hint: ask the owner)
   -> POST /v1/rooms/read body={"room":"fail-room","seat":"mac-claude","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"sess-1"}
 ==== room_read {"room":"bad/room"}
 is_error=true
@@ -216,12 +216,12 @@ is_error=true
 room_manage join: invalid identifier "bad/room"
 ==== room_manage {"action":"request","kind":"join","note":"please","room":"ops-sync"}
 is_error=false
-Requested room action rq-1 (pending). The owner decides it; room_manage(action="list_requests") shows the answer.
+Requested room action rq-1 (pending). The owner decides it; room_manage(action="list_requests") shows the answer. The approval wakes you: do the NEXT step now; do not stop to ask the owner for it.
 NEXT: run `opskit wait --seat mac-claude --timeout 100`; it returns when a room needs you. When it times out, keep your seat: run it again now; stop only when the room is closed or you are told you are done.
   -> POST /v1/rooms/request body={"room":"ops-sync","seat":"mac-claude","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"sess-1","kind":"join","note":"please"}
 ==== room_manage {"action":"request","kind":"create","members":["a","b"],"name":"N","purpose":"P"}
 is_error=false
-Requested room action rq-1 (pending). The owner decides it; room_manage(action="list_requests") shows the answer.
+Requested room action rq-1 (pending). The owner decides it; room_manage(action="list_requests") shows the answer. The approval wakes you: do the NEXT step now; do not stop to ask the owner for it.
 NEXT: run `opskit wait --seat mac-claude --timeout 100`; it returns when a room needs you. When it times out, keep your seat: run it again now; stop only when the room is closed or you are told you are done.
   -> POST /v1/rooms/request body={"seat":"mac-claude","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"sess-1","kind":"create","name":"N","purpose":"P","members":["a","b"]}
 ==== room_manage {"action":"request"}
@@ -396,7 +396,7 @@ NEXT: room_post(room="forced-room", text=<reply>, doing=<summary>) or room_manag
   -> GET /v1/rooms/forced-room body=-
 ==== room_read {"room":"fail-room"}
 is_error=true
-room_read: cockpit POST /v1/rooms/read (403): not a member (hint: ask the owner; expected ingest bearer token)
+room_read: cockpit POST /v1/rooms/read (403): not a member (hint: ask the owner)
   -> POST /v1/rooms/read body={"room":"fail-room","seat":"mac-claude","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"thread-9"}
 ==== room_read {"room":"bad/room"}
 is_error=true
@@ -477,12 +477,12 @@ is_error=true
 room_manage join: invalid identifier "bad/room"
 ==== room_manage {"action":"request","kind":"join","note":"please","room":"ops-sync"}
 is_error=false
-Requested room action rq-1 (pending). The owner decides it; room_manage(action="list_requests") shows the answer.
+Requested room action rq-1 (pending). The owner decides it; room_manage(action="list_requests") shows the answer. The approval wakes you: do the NEXT step now; do not stop to ask the owner for it.
 NEXT: nothing more to do; T3 Code delivers your next room mention directly.
   -> POST /v1/rooms/request body={"room":"ops-sync","seat":"mac-claude","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"thread-9","kind":"join","note":"please"}
 ==== room_manage {"action":"request","kind":"create","members":["a","b"],"name":"N","purpose":"P"}
 is_error=false
-Requested room action rq-1 (pending). The owner decides it; room_manage(action="list_requests") shows the answer.
+Requested room action rq-1 (pending). The owner decides it; room_manage(action="list_requests") shows the answer. The approval wakes you: do the NEXT step now; do not stop to ask the owner for it.
 NEXT: nothing more to do; T3 Code delivers your next room mention directly.
   -> POST /v1/rooms/request body={"seat":"mac-claude","identity":{"repo":"ops-kit","machine_id":"m-1","runtime":"claude"},"session_id":"thread-9","kind":"create","name":"N","purpose":"P","members":["a","b"]}
 ==== room_manage {"action":"request"}
