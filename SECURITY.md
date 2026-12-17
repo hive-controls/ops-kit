@@ -19,11 +19,11 @@ Include the `opskit` version (`opskit --version`), your operating system and har
 
 It protects three kinds of target. The threat model is in [ADR-0009](docs/adr/0009-policy-floor-shell-analysis.md), Decision 1.
 
-- **The guard's own files and the commands that grant approvals** (rule `override-tamper`): its override tokens, its trust ledgers and the local daemon's token (limit 9). An agent tool call may not run `opskit override`, `opskit hook trust`, `opskit git-gate trust` or `opskit fleet trust`, directly or through `env`, `sudo`, `sh -c`, `cmd /c`, PowerShell `-Command`, a launcher (`start`, `Start-Process`, `runas`, `wt`, `conhost`, `winpty`, `mintty`, `script`) or `go run`; asking for their `--help` and text that only mentions them (`echo`, `grep`, a commit message) are allowed. This rule is permanent: no override and no repository setting releases it.
+- **The guard's own files and the commands that grant approvals** (rule `override-tamper`): its override tokens, its trust ledgers and the local daemon's token (limit 9). An agent tool call may not run `opskit override`, `opskit hook trust`, `opskit git-gate trust` or `opskit fleet trust`, however it is wrapped. Asking for their `--help`, and text that only mentions them (`echo`, `grep`, a commit message), are allowed. This rule is permanent: no override and no repository setting releases it. The wrappers it sees through are listed in [commands only a person can run](#details-commands-only-a-person-can-run).
 - **Secret files** such as `.env` files, private keys, cloud credential files and `settings.local.json` (rule `secret-file-access`). This rule is permanent too. For shell commands it covers only a fixed list of reader commands (limit 8).
 - **Destructive operations**, each with its own rule: a recursive delete of a root, home or system directory or of the repository itself (`rm -rf src` is allowed), formatting a disk or writing to a raw device, force pushes, deleting a protected branch, a direct push to a protected branch, skipping git hooks, destructive working-tree commands such as `git reset --hard`, a download piped into a shell or interpreter, and shell text the analyser cannot parse or that starts another shell. A single-use override releases each of these. A repository's own config can ask to switch most of them off; that takes effect only once a human has approved it at a terminal on this machine (limit 7).
 
-An override is single use and is bound to one rule and one action. It is minted by `opskit override`. That command, `opskit hook trust`, `opskit git-gate trust` and `opskit fleet trust` run only for a person at a terminal, checked three ways. Their standard input must be a terminal (a console, a terminal device, or a Git Bash terminal; the null device, a file or a pipe is not one). No known agent program, or one of its helper processes such as the Windows sandbox service Codex runs commands through, may be among their parent processes, so a terminal built into an agent app (T3 Code's, for example) is refused: run them from a terminal that no agent app started, such as Windows Terminal, Terminal.app or a Linux terminal emulator. And after showing what it grants, each asks the person to type `yes`; anything else, an empty line or the end of input grants nothing, and no flag or environment variable skips the question. The question is what stops a program that opens a console of its own, such as a hidden `Start-Process` window or a process whose agent parent has exited: the console passes the first two checks, but nobody is there to type. What stays open is a program the hook never sees (limits 1 and 3) that creates a pseudo-terminal, or attaches to a console, and also types `yes` into it. Agents are recognised by the name of their program only, so an agent that runs as a general runtime such as `node` is not recognised as one.
+An override is single use and is bound to one rule and one action. It is minted by `opskit override`. That command, `opskit hook trust`, `opskit git-gate trust` and `opskit fleet trust` run only for a person at a terminal. They check that standard input is a terminal, that no known agent program is a parent process, and that the person types `yes`. [Details and what these checks do not cover](#details-commands-only-a-person-can-run).
 
 `opskit git-gate` is a separate check at `git commit` and `git push` time. It looks at the staged content of a commit and, for a public repository or when you configure a private word list, at everything a push would publish.
 
@@ -37,11 +37,135 @@ The floor is **not a sandbox**. It does not stop a determined human, and it does
 4. **Failure of the hook itself.** What happens when a hook times out or crashes depends on the harness, and in some of them the tool call proceeds. `opskit doctor` reports hook state; do not read a green check as a guarantee.
 5. **Anything outside an agent tool call**, and anything that already runs with your own operating-system rights, including your shell start-up files.
 6. **Shell constructs not analysed yet.** The current analyser allows some shell text it cannot parse or does not recognise, unless a keyword check fires. ADR-0009 replaces this with a walk that asks or denies on anything it does not understand; that work is being delivered in steps and is not complete. Until it is, a plainly written harmful command is the case the floor is built for, and a cleverly written one may pass.
-7. **A repository can ask to switch most rules off, and an agent can write that request.** The hook reads its policy from the `.opskit.yaml` in the nearest enclosing directory that has one (or a `.git`); git-gate reads the one at the repository root. Three settings in that file switch part of the floor off: `policy.disabled_rules` (it can list `destructive-fs`, `git-destructive-worktree`, `git-force-push`, `git-no-verify`, `git-protected-push`, `indirect-shell-exec`, `pipe-to-shell` and `unparsed-shell`), `allow_direct_main: true` (the hook and git-gate allow direct pushes to a protected branch) and `git_gate: false` (git-gate skips its commit, commit-message and protected-branch checks; a configured private word list is still checked). Each takes effect only after a person has approved exactly that setting for that repository by running `opskit git-gate trust --policy` in their own terminal on this machine. The command has the same terminal and parent-process checks as `opskit override`, with the same limits (see above). It prints each setting with one sentence on what it switches off and the repository it applies to, and records them only if the person types `yes`. Until then the setting is ignored and the rule applies; a block the setting would have released says so and prints that command, and `opskit doctor` lists which settings are approved and which are not. An approval lists the settings it covers, so a setting added later needs a new approval and removing one needs none; a setting that is removed and later comes back is in effect again without asking, until the person runs the command again, which records only what the file asks for at that time. It is pinned to the repository (its common git directory, so the repository's git worktrees share it, as approved `pre_commit_commands` do); a clone at another path has none. A `.opskit.yaml` in a subdirectory applies to commands run there, but it can only use a setting that the repository root's `.opskit.yaml` also asks for and that is approved. If the approval ledger cannot be read or parsed, nothing is approved, and a block says so and that the file must be fixed or removed first: approving again fails while it cannot be read, and removing it also removes the approved hook commands it holds. git-gate finds the ledger through `OPSKIT_DATA_DIR`, `LOCALAPPDATA`, `XDG_DATA_HOME`, `HOME` or `USERPROFILE` (and its config through `OPSKIT_CONFIG_DIR`, `APPDATA` or `XDG_CONFIG_HOME`), so the hook treats an agent's `git commit`, `push`, `merge`, `am`, `rebase`, `cherry-pick` or `revert` with one of these set on the same command (`VAR=... git ...` or `env VAR=... git ...`) as skipping git hooks (rule `git-no-verify`). On `opskit` and other commands these variables stay allowed, because sandboxed development depends on them. Settings that only tighten the floor (`protected_branches`, which always keeps `main` and `master`, `extra_secret_paths`, `block_commit_on_protected`, `git_gate: true`) need no approval, and neither do `rtk-compaction` in `disabled_rules` (a command rewrite, not a block), `denylist_ignore` and `allow_ai_attribution` (they relax git-gate's checks for personal data and AI trailers, never its credential checks). `secret-file-access` and `override-tamper` cannot be switched off at all, and `git-gate-pre-commit` and `git-gate-pre-push` only by a human override. What this does not cover: such a variable set by an earlier `export` and inherited by a later `git` command is not seen; an approval is bound to the repository's path, so a different repository later placed at the same path inherits it; a `.git` file planted to point at an approved repository is taken at its word; and a human who approves without reading the file approves whatever an agent wrote into it. Read the `.opskit.yaml` of a repository you did not write before you approve it. ADR-0009 makes the rules that replace `unparsed-shell` and `indirect-shell-exec` not disableable; that is not built yet.
-8. **Secret reads through the shell are caught for a fixed list of commands.** For shell commands, `secret-file-access` checks the arguments of readers such as `cat`, `head`, `tail`, `grep`, `sed`, `awk`, `jq`, `base64`, `xxd`, `cp`, `curl`, `tar` and the common interpreters, and any `<` redirection from a secret file. `cat .env` is denied. `sort .env`, `nl .env`, `dd if=.env`, `cut -d= -f1 .env` and `diff .env /dev/null` are allowed, because those commands are not on the list. A harness tool that is given a file path (a read or write tool) is checked for every path. A secret file is recognised by its name, by `extra_secret_paths`, and by following links to it; a secret kept under an ordinary name is not seen.
-9. **The guard's files are protected for a fixed list of writer commands, by the names they write and where.** `override-tamper` covers the override tokens, and in the data directory the trust ledgers (`trusted-hooks.json`, which also holds the policy approvals of limit 7, and `trusted-lifecycle-hooks.json`) and the daemon token (`daemon.token`). The hook works out which names a command writes and where: a redirection target; the destination of `cp`, `mv`, `ln`, `install`, `rsync`, `scp`, `xcopy`, `robocopy` and the PowerShell copy, move and rename commands (into a directory, each source under its own name, and a copied directory's contents under their top-level names); what `rm`, `mv` and the PowerShell remove commands remove; what `tee`, `touch`, `truncate`, `dd of=`, `sed -i`, `perl -i`, `curl -o`, `wget -O`, `Invoke-WebRequest -OutFile` and the PowerShell write commands write; the directory `tar -C` and `unzip -d` extract into; and any path given to a file tool other than a read, list or search tool. Globs and braces are expanded against the working directory as the shell would, so `cp build/* dist/` is judged by what `build/` holds. A write is denied when it lands on one of these files in the data directory (in any case, with an NTFS stream suffix or trailing dots, through a link, or by a Windows 8.3 short name of an existing file), on the data directory itself, or on a directory above it that it would replace, and when an archive, or a copy of a directory whose contents are not known, goes into the directory that holds the data directory. The same file names anywhere else, such as a test fixture, are allowed. Where the place is not known (a path behind a variable the hook cannot resolve, or a relative path after `cd` or `pushd` earlier in the same command), a write is denied if its name is one of these names, a short name or a glob that can match one, or if its text names the data directory (its last two path names, or a variable that leads to it, such as `$OPSKIT_DATA_DIR` or `$XDG_DATA_HOME/ops-kit`). Reading is denied only for these files in the data directory. Not covered: any command not on this list, including other archive, patch and copy tools and any program that writes files itself; a variable that points at the data directory or its parent under a name that does not show it (a guard file name behind it is still denied, but an archive extracted into it is not); a write of a guard file name after `cd` into the data directory in an earlier command, when the harness does not report that directory as the working directory; a read of a bare name after `cd` in the same command, which is judged by its text; a file name produced by command substitution or by another program; deleting a parent of the data directory (that only deletes approvals, and `destructive-fs` judges it); and scripts and interpreters, which can still write these files (limit 1).
+7. **A repository can ask to switch most rules off, and an agent can write that request.** The repository's own `.opskit.yaml` can switch off most destructive-command rules, allow direct pushes to a protected branch and turn git-gate off. Each takes effect only after a person approves exactly that setting at a terminal; until then it is ignored. A person who approves without reading the file approves whatever an agent wrote into it. [Details](#details-repository-settings-limit-7).
+8. **Secret reads through the shell are caught for a fixed list of commands.** `cat .env` is denied, but `sort .env` or `cut -d= -f1 .env` is allowed, because those commands are not on the list. A secret kept under an ordinary name is not seen. [Details](#details-secret-reads-limit-8).
+9. **The guard's files are protected for a fixed list of writer commands.** A command that is not on the list, and any program that writes files itself, can still change the override tokens, the trust ledgers and the daemon token. [Details](#details-the-guards-files-limit-9).
 
 If you find a command that gets past the floor, please report it privately as above.
+
+## Details of limits 7, 8 and 9 and of the human-approval checks
+
+Each part below says what is protected, how the check decides, and what is not covered. "Not covered" is a list of its own.
+
+### Details: commands only a person can run
+
+**What is protected.** Four commands grant what the floor withholds: `opskit override`, `opskit hook trust`, `opskit git-gate trust` (including `--policy`) and `opskit fleet trust`. An override they mint is single use and bound to one rule and one action.
+
+**How it decides.** An agent tool call (rule `override-tamper`, permanent):
+
+- may not run these commands directly or through `env`, `sudo`, `sh -c`, `cmd /c`, PowerShell `-Command`, `go run`, or a launcher: `start`, `Start-Process`, `runas`, `wt`, `conhost`, `winpty`, `mintty` or `script`;
+- is allowed to ask for their `--help`, and to contain text that only mentions them (`echo`, `grep`, a commit message).
+
+The commands themselves run only for a person. All three checks must pass:
+
+1. **Terminal.** Standard input must be a terminal: a console, a terminal device, or a Git Bash terminal. The null device, a file or a pipe is not one.
+2. **No agent parent.** No known agent program, or one of its helper processes, may be among the parent processes. The Windows sandbox service that Codex runs commands through is one such helper. A terminal built into an agent app (T3 Code's, for example) is refused. Run these commands from a terminal that no agent app started, such as Windows Terminal, Terminal.app or a Linux terminal emulator.
+3. **Typed `yes`.** After showing what it grants, the command asks the person to type `yes`. Anything else, an empty line or the end of input grants nothing. No flag or environment variable skips the question.
+
+The third check is what stops a program that opens a console of its own, such as a hidden `Start-Process` window or a process whose agent parent has exited. That console passes the first two checks, but nobody is there to type.
+
+**Not covered.**
+
+- A program the hook never sees (limits 1 and 3) that creates a pseudo-terminal, or attaches to a console, and also types `yes` into it.
+- An agent that runs as a general runtime such as `node`. Agents are recognised by the name of their program only.
+
+### Details: repository settings (limit 7)
+
+**What is protected.** Part of the floor can be switched off by the `.opskit.yaml` of a repository. The hook reads the one in the nearest enclosing directory that has one (or a `.git`). git-gate reads the one at the repository root. Three settings switch part of the floor off:
+
+| Setting | What it switches off |
+| --- | --- |
+| `policy.disabled_rules` | The rules it lists. It can list `destructive-fs`, `git-destructive-worktree`, `git-force-push`, `git-no-verify`, `git-protected-push`, `indirect-shell-exec`, `pipe-to-shell` and `unparsed-shell`. |
+| `allow_direct_main: true` | The hook and git-gate allow direct pushes to a protected branch. |
+| `git_gate: false` | git-gate skips its commit, commit-message and protected-branch checks. A configured private word list is still checked when you push. |
+
+**How it decides.**
+
+- A person approves a setting by running `opskit git-gate trust --policy` in their own terminal on this machine. The command has the same terminal and parent-process checks as `opskit override`, with the same limits (see [commands only a person can run](#details-commands-only-a-person-can-run)).
+- It prints each setting with one sentence on what it switches off and the repository it applies to. It records them only if the person types `yes`.
+- Until then the setting is ignored and the rule applies. A block that the setting would have released says so and prints that command. `opskit doctor` lists which settings are approved and which are not.
+- An approval lists the settings it covers. A setting added later needs a new approval. Removing one needs none.
+- The approval is pinned to the repository: its common git directory, so the repository's git worktrees share it, as approved `pre_commit_commands` do. A clone at another path has none.
+- A `.opskit.yaml` in a subdirectory applies to commands run there. It can only use a setting that the repository root's `.opskit.yaml` also asks for and that is approved.
+- If the approval ledger cannot be read or parsed, nothing is approved. A block says so, and says the file must be fixed or removed first. Approving again fails while the file cannot be read, and removing it also removes the approved hook commands it holds.
+
+Settings that need no approval:
+
+- Settings that only tighten the floor: `protected_branches` (which always keeps `main` and `master`), `extra_secret_paths`, `block_commit_on_protected` and `git_gate: true`.
+- `rtk-compaction` in `disabled_rules`. It is a command rewrite, not a block.
+- `denylist_ignore` and `allow_ai_attribution`. They relax git-gate's checks for personal data and AI trailers, never its credential checks.
+
+Rules a repository cannot switch off: `secret-file-access` and `override-tamper` not at all, and `git-gate-pre-commit` and `git-gate-pre-push` only by a human override.
+
+**Keeping an agent from redirecting the ledger.** git-gate finds the approval ledger through `OPSKIT_DATA_DIR`, `LOCALAPPDATA`, `XDG_DATA_HOME`, `HOME` or `USERPROFILE`, and its config through `OPSKIT_CONFIG_DIR`, `APPDATA` or `XDG_CONFIG_HOME`. So the hook treats an agent's `git commit`, `push`, `merge`, `am`, `rebase`, `cherry-pick` or `revert` with one of these set on the same command (`VAR=... git ...` or `env VAR=... git ...`) as skipping git hooks (rule `git-no-verify`). On `opskit` and other commands these variables stay allowed, because sandboxed development depends on them.
+
+**Not covered.**
+
+- A variable set by an earlier `export` and inherited by a later `git` command is not seen.
+- An approval is bound to the repository's path. A different repository later placed at the same path inherits it.
+- A `.git` file planted to point at an approved repository is taken at its word.
+- A setting that is removed and later comes back is in effect again without asking, until the person runs the command again. The command records only what the file asks for at that time.
+- A human who approves without reading the file approves whatever an agent wrote into it. Read the `.opskit.yaml` of a repository you did not write before you approve it.
+- Not built yet: ADR-0009 makes the rules that replace `unparsed-shell` and `indirect-shell-exec` not disableable.
+
+### Details: secret reads (limit 8)
+
+**What is protected.** Secret files: `.env` files, private keys, cloud credential files and `settings.local.json` (rule `secret-file-access`, permanent). A file counts as secret by its name, by `extra_secret_paths`, and by following links to it.
+
+**How it decides.**
+
+- **Shell commands.** The rule checks the arguments of readers such as `cat`, `head`, `tail`, `grep`, `sed`, `awk`, `jq`, `base64`, `xxd`, `cp`, `curl`, `tar` and the common interpreters. It also checks any `<` redirection from a secret file. `cat .env` is denied.
+- **Harness tools.** A tool that is given a file path (a read or write tool) is checked for every path.
+
+**Not covered.**
+
+- Any command that is not on the list. These are allowed: `sort .env`, `nl .env`, `dd if=.env`, `cut -d= -f1 .env` and `diff .env /dev/null`.
+- A secret kept under an ordinary name.
+
+### Details: the guard's files (limit 9)
+
+**What is protected** (rule `override-tamper`, permanent):
+
+- the override tokens; and
+- in the data directory: the trust ledgers (`trusted-hooks.json`, which also holds the policy approvals of limit 7, and `trusted-lifecycle-hooks.json`) and the daemon token (`daemon.token`).
+
+**How it decides.** The hook works out which names a command writes, and where.
+
+| Command | What counts as written |
+| --- | --- |
+| a redirection | its target |
+| `cp`, `mv`, `ln`, `install`, `rsync`, `scp`, `xcopy`, `robocopy`, and the PowerShell copy, move and rename commands | the destination: into a directory, each source under its own name; for a copied directory, its contents under their top-level names |
+| `rm`, `mv`, and the PowerShell remove commands | what they remove |
+| `tee`, `touch`, `truncate`, `dd of=`, `sed -i`, `perl -i`, `curl -o`, `wget -O`, `Invoke-WebRequest -OutFile`, and the PowerShell write commands | what they write |
+| `tar -C`, `unzip -d` | the directory they extract into |
+| a file tool other than a read, list or search tool | any path it is given |
+
+Globs and braces are expanded against the working directory as the shell would. So `cp build/* dist/` is judged by what `build/` holds.
+
+A write is denied when the place is known and:
+
+- it lands on one of these files in the data directory, in any case, with an NTFS stream suffix or trailing dots, through a link, or by the Windows 8.3 short name of an existing file;
+- it lands on the data directory itself, or on a directory above it that it would replace; or
+- an archive, or a copy of a directory whose contents are not known, goes into the directory that holds the data directory.
+
+The same file names anywhere else, such as a test fixture, are allowed.
+
+A write is denied when the place is not known (a path behind a variable the hook cannot resolve, or a relative path after `cd` or `pushd` earlier in the same command) and:
+
+- its name is one of these names, a short name, or a glob that can match one; or
+- its text names the data directory: its last two path names, or a variable that leads to it, such as `$OPSKIT_DATA_DIR` or `$XDG_DATA_HOME/ops-kit`.
+
+Reading is denied only for these files in the data directory.
+
+**Not covered.**
+
+- Any command not in the table, including other archive, patch and copy tools and any program that writes files itself.
+- Scripts and interpreters, which can still write these files (limit 1).
+- A variable that points at the data directory or its parent under a name that does not show it. A guard file name behind it is still denied, but an archive extracted into it is not.
+- A write of a guard file name after `cd` into the data directory in an earlier command, when the harness does not report that directory as the working directory.
+- A read of a bare name after `cd` in the same command. It is judged by its text.
+- A file name produced by command substitution or by another program.
+- Deleting a parent of the data directory. That only deletes approvals, and `destructive-fs` judges it.
 
 ## What is in scope
 
