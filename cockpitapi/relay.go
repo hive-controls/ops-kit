@@ -31,9 +31,13 @@ type RelayTurn struct {
 	Trigger     string `json:"trigger,omitempty"`
 }
 
-// RelayClaimResponse is the reply to POST RouteRoomsRelayClaim.
+// RelayClaimResponse is the reply to POST RouteRoomsRelayClaim. Starts
+// (contract 1.7) are the daemon starts handed out to this claim (RelayStart);
+// absent when there are none, and always absent for a claim that did not send
+// StartSessions true, so a daemon that does not know them loses none.
 type RelayClaimResponse struct {
-	Turns []RelayTurn `json:"turns"`
+	Turns  []RelayTurn  `json:"turns"`
+	Starts []RelayStart `json:"starts,omitempty"`
 }
 
 // RelayDonePayload reports a finished relay turn via POST RouteRoomsRelayDone.
@@ -60,8 +64,16 @@ type RelayDonePayload struct {
 }
 
 // RelayClaimRequest is the body of POST RouteRoomsRelayClaim: a machine
-// heartbeat that also claims pending turns. Every field is always sent; the
-// lists are sent as [] rather than null when empty.
+// heartbeat that also claims pending turns. Every field is always sent but
+// StartSessions; the lists are sent as [] rather than null when empty.
+//
+// StartSessions (contract 1.7) is sent, true, only by a daemon whose machine
+// allows daemon starts (off by default, per machine). With it the claim's Repos
+// are the repos it may start in; a server keeps the latest claim's two values
+// per machine for the AutoStart check (rooms_invites.go) and hands out starts
+// only to such a claim (RelayStart). A claim whose two values differ from the
+// stored ones is always stored, also one a server would otherwise answer
+// without storing.
 //
 // What a server does with a claim (contract 1.5):
 //   - MachineID must be the one the machine token is bound to (403 otherwise);
@@ -79,7 +91,8 @@ type RelayDonePayload struct {
 //   - RelayStartedAt is an opaque epoch: a value the daemon chose when it
 //     started. The server compares it by equality only. A claim whose value
 //     differs from the machine's previous one means the daemon restarted, and the
-//     machine's running turns fail with a reason saying so. It never compares
+//     machine's running turns fail with a reason saying so, as do its daemon
+//     starts in starting (contract 1.7, rooms_invites.go). It never compares
 //     it with its own clock, with one exception: a value that parses as an RFC
 //     3339 time more than five minutes in the future is 422, which the client
 //     logs as clock skew. The kit's daemon sends the time of its start in RFC
@@ -95,4 +108,5 @@ type RelayClaimRequest struct {
 	RelayStartedAt string   `json:"relay_started_at"`
 	Repos          []string `json:"repos"`
 	Runtimes       []string `json:"runtimes"`
+	StartSessions  bool     `json:"start_sessions,omitempty"`
 }

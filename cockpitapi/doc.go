@@ -31,7 +31,8 @@
 //     conforming server must accept.
 //   - The rooms vocabulary (rooms_state.go): turn, room and seat states and
 //     the transcript response; and the owner actions with their request and
-//     reply (rooms_owner.go).
+//     reply (rooms_owner.go); invites, the room lead and daemon starts
+//     (rooms_invites.go).
 //   - The human sign-in request body, SessionRequest (session.go), with the
 //     fixed responses of POST and DELETE RouteSession. The session cookie's
 //     name and attributes are deliberately not part of the contract.
@@ -152,6 +153,24 @@ import "time"
 // FleetMemoryHit.Truncated flag, and corrects comments; no 1.2 request or type
 // changed its JSON.
 //
+// 1.7 adds, all additive, behind CapabilityRoomsInvites (rooms_invites.go,
+// docs/adr/0010-room-invites-and-lead.md): invites (InviteSpec, RoomInvite,
+// RequestRoomPayload.Invites and RoomRequestSummary.Invites, request kind
+// RequestKindInvite, RoomDetailResponse.Invites) and their codes; accepting one
+// (RouteRoomsAccept, AcceptInviteRequest, AcceptInviteResponse) and the seat's
+// own invites (RouteRoomsSeatInvites, InviteListResponse); the room lead
+// (RoomSummary.Lead, the lead rules on the Ask* states, RoomMessageRecord.AskTo
+// and .Forward, PostRoomRequest.Forward, and ReadRoomResponse.Asks, the lead's
+// open asks in every read); daemon starts
+// (RelayClaimRequest.StartSessions, RelayClaimResponse.Starts, RelayStart,
+// RouteRoomsRelayStarted, RelayStartResult); the owner actions invite,
+// show_invite, revoke_invite and set_lead; only the owner approves (the seat
+// route RouteRoomsRequestConfirm is 403), and a daemon start only from a human
+// session, never the admin tier. A handle an
+// invite holds is 409 to TakeSeatRequest. RoomMaxTurnBudget rises from 10 to
+// 30; a server without the capability may still refuse more than 10. No 1.6
+// request or type changed its JSON.
+//
 // 1.6 adds, all additive: RoomRequestSummary.Purpose and Members (what a create
 // request proposes); the reserved handle "you" (ReservedHandle, which also
 // names the reserved handles owner, all and here); the cancellation of a queued
@@ -199,7 +218,7 @@ import "time"
 //     hold (RouteMemory, RouteFleetNodes).
 //   - the wake stream's line ends: LF from a server, LF or CRLF accepted by a
 //     consumer, a lone CR is not a line end (stream.go).
-const ContractVersion = "1.6"
+const ContractVersion = "1.7"
 
 // Mode values reported in Meta.Mode.
 const (
@@ -236,6 +255,11 @@ const (
 	// CapabilityRoomsOwner: the owner actions (RouteRoomsOwner). A server that
 	// advertises it also advertises CapabilityRooms.
 	CapabilityRoomsOwner = "rooms.owner"
+	// CapabilityRoomsInvites (contract 1.7): invites and RouteRoomsAccept, the
+	// room lead, daemon starts and a turn budget up to RoomMaxTurnBudget. A
+	// server that advertises it also advertises CapabilityRooms and
+	// CapabilityRoomsOwner; a 1.6 server does not advertise it.
+	CapabilityRoomsInvites = "rooms.invites"
 )
 
 // Meta describes a running Cockpit server and the contract it implements,

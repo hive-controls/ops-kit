@@ -106,6 +106,43 @@ func ReservedHandle(h string) bool {
 // is open until it is answered, by a later message from the owner that mentions
 // the asking seat ("@handle"), or dismissed (RoomOwnerDismiss). An owner message
 // that does not mention the asker answers nothing.
+//
+// A room with a lead (contract 1.7, RoomSummary.Lead; the lead changes only by
+// the owner: approving a create request makes the seat that asked the lead,
+// RoomOwnerSetLead sets or clears it, and a lead that leaves the room, is
+// removed or is deleted is no longer the lead). Its asks follow these rules:
+//  1. Where it goes. A seat's message that mentions OwnerMention is an ask to
+//     the lead (AskTo the lead's handle), except: the lead's own; one the seat
+//     posts while it has a turn in the room that is not ended and that the
+//     owner caused (TurnTriggerOwner, or a TriggerSeq that is a message of
+//     MessageKindOwner; judged before the post ends that turn); and one posted
+//     while the lead cannot answer, because its SeatInfo.State is muted,
+//     unreachable or empty, it is silent as TakeSeatRequest says, the room is
+//     paused, or the budget is spent and the lead has no turn queued there.
+//     Those go to the owner; sending one past the lead records no PromptBudget
+//     against it. PostRoomResponse.Notes says when an ask went to the lead, and
+//     when it went to the owner because the lead cannot answer.
+//  2. An ask to the lead is no prompt. It starts a turn for the lead as a
+//     mention would (the same rules, the same budget), and is answered by a
+//     later message of the lead or of the owner that mentions the asker, or
+//     dismissed by the owner.
+//  3. Nobody left to act. An open ask to the lead becomes the owner's (AskTo
+//     empty) as soon as no turn is queued or running in the room, and at once
+//     when the lead is muted or stops being the lead; while a turn is queued or
+//     running, it waits. The change is stored with the write that ends the last
+//     turn; when a time limit ends it, a read already shows the ask as the
+//     owner's. An ask that is the owner's stays the owner's; the lead may still
+//     answer it.
+//  4. Forwards (PostRoomRequest.Forward). A forward is an ask to the owner and
+//     answers nothing: not the ask it forwards, even when it mentions the asker,
+//     nor the asks of other seats it mentions. An ask with an open forward is
+//     never a prompt itself. The two end together: the owner's answer that
+//     mentions the lead or the asker ends both and gives the asker a turn, and
+//     dismissing either ends both. One exception: when the forward's author is
+//     deleted, the forward is dismissed and the ask it forwards becomes the
+//     owner's.
+//
+// Failed turns and a spent budget still wait on the owner.
 const (
 	AskOpen      = "open"
 	AskAnswered  = "answered"
@@ -114,7 +151,9 @@ const (
 
 // Prompt kinds, RoomPrompt.Kind: what waits on the owner.
 const (
-	// PromptAsk: an open ask. Seq is the message, Seat who asked.
+	// PromptAsk: an open ask to the owner (contract 1.7: not one to the lead,
+	// nor one with an open forward).
+	// Seq is the message, Seat who asked.
 	PromptAsk = "ask"
 	// PromptFailed: a turn failed and was not dismissed. TurnID is the turn.
 	PromptFailed = "failed"
@@ -123,9 +162,12 @@ const (
 )
 
 // Request kinds and statuses, RoomRequestSummary.Kind and .Status.
+// RequestKindInvite (contract 1.7): the lead asks for invites to its room
+// (RequestRoomPayload.Invites).
 const (
 	RequestKindJoin   = "join"
 	RequestKindCreate = "create"
+	RequestKindInvite = "invite"
 
 	RequestStatusPending  = "pending"
 	RequestStatusApproved = "approved"

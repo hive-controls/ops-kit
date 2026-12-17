@@ -19,11 +19,18 @@ package cockpitapi
 // action publishes a StreamEventRooms wake with the room's id.
 //
 // A closed room refuses every owner action on it with 409 except
-// RoomOwnerClose (already in effect) and RoomOwnerDismiss (contract 1.6).
+// RoomOwnerClose (already in effect) and RoomOwnerDismiss (contract 1.6), and
+// RoomOwnerShowInvite and RoomOwnerRevokeInvite (contract 1.7).
+//
+// Contract 1.7 (capability CapabilityRoomsInvites) adds RoomOwnerInvite,
+// RoomOwnerShowInvite, RoomOwnerRevokeInvite and RoomOwnerSetLead, and states
+// who may approve a daemon start (rooms_invites.go): an invite action or a
+// confirm_request that contains AutoStart is 403 from the admin tier.
 const (
 	// RoomOwnerCreate: Name (required, at most RoomMaxNameBytes), Purpose (at
 	// most RoomMaxPurposeBytes), Members (seat handles, at most RoomMaxMembers),
-	// Budget (0 to RoomMaxTurnBudget, default RoomDefaultTurnBudget when absent)
+	// Budget (0 to RoomMaxTurnBudget, default RoomDefaultTurnBudget when absent;
+	// above 10 only on a server with CapabilityRoomsInvites)
 	// and Listed (absent is false: the room is not offered to join requests).
 	// The server makes the room's id from the name; an id that would collide
 	// with a route segment (see RouteRooms) is 400; a name already in use, or a
@@ -34,7 +41,8 @@ const (
 	// earlier (only the owner can: such a seat cannot join by itself). 409 when
 	// the seat is already a member, or the room is closed or at RoomMaxMembers.
 	RoomOwnerAddMember = "add_member"
-	// RoomOwnerRemoveMember: Room, Seat. The seat cannot rejoin by itself; its
+	// RoomOwnerRemoveMember: Room, Seat. Removing the lead clears the lead
+	// (contract 1.7). The seat cannot rejoin by itself; its
 	// queued turn in the room is cancelled, and its running turn there ends
 	// (contract 1.6): TurnReplied when the seat posted in the room since the
 	// turn started, else TurnSilent. Closing the room and leaving it
@@ -69,9 +77,14 @@ const (
 	// RoomOwnerDeleteSeat: Seat. Removes the seat and its memberships; its
 	// messages and turns stay, they hold the handle as text. 409 while the seat
 	// has a running turn. Its pending requests are denied (contract 1.6).
+	// Contract 1.7: a room it led has no lead; the invites it asked for that
+	// are pending or open are revoked; its open asks are dismissed, and with
+	// them their forwards, while an ask one of its forwards passed on becomes
+	// the owner's (rooms_state.go).
 	RoomOwnerDeleteSeat = "delete_seat"
-	// RoomOwnerSetBudget: Room, Budget (0 to RoomMaxTurnBudget). Also resets the
-	// turns used and the budget refusal.
+	// RoomOwnerSetBudget: Room, Budget (0 to RoomMaxTurnBudget; a server without
+	// CapabilityRoomsInvites accepts at most 10). Also resets the turns used and
+	// the budget refusal.
 	RoomOwnerSetBudget = "set_budget"
 	// RoomOwnerDismiss: Room and either Seq (an open ask to the owner, which
 	// becomes AskDismissed) or TurnID (a failed turn, which no longer waits on the
@@ -82,7 +95,12 @@ const (
 	// members it proposed that still exist: a proposed seat deleted since is
 	// skipped, not an error (contract 1.6). The reply's Request is the decided
 	// request and Room the room it joined or made. 409 unless the request is
-	// pending.
+	// pending. Contract 1.7: approving a create makes the seat that asked the
+	// room's lead; approving a create or an invite request opens exactly the
+	// invites it lists (RoomRequestSummary.Invites); one that holds AutoStart is
+	// 403 from the admin tier. The reply carries no code: the seat that asked
+	// reads its codes at RouteRoomsSeatInvites, the owner with
+	// RoomOwnerShowInvite.
 	//
 	// Approving also queues a turn with TurnTriggerOwner for the seat that
 	// asked, in the room it joined or made, so that it learns of the approval:
@@ -97,6 +115,25 @@ const (
 	// 409 unless the request is pending. Denying queues no turn: the seat sees
 	// the answer in GET RouteRoomsRequests.
 	RoomOwnerDenyRequest = "deny_request"
+
+	// RoomOwnerInvite (contract 1.7): Room, Invites (1 to
+	// RoomMaxProposedMembers, each validated as rooms_invites.go says, with
+	// MachineID required). Makes the invites open at once, with no request; 403
+	// from the admin tier when one has AutoStart. The reply's Invites are the
+	// new invites with their codes.
+	RoomOwnerInvite = "invite"
+	// RoomOwnerShowInvite (contract 1.7): Invite (an invite id). The reply's
+	// Invites hold that invite, with its code while it is open. 404 for an id
+	// the server does not hold.
+	RoomOwnerShowInvite = "show_invite"
+	// RoomOwnerRevokeInvite (contract 1.7): Invite. A pending or open invite
+	// becomes revoked: its code no longer works and its handle is free. One
+	// already revoked is in effect (2xx); an accepted or expired one is 409.
+	RoomOwnerRevokeInvite = "revoke_invite"
+	// RoomOwnerSetLead (contract 1.7): Room, Seat. Seat, a member of the room,
+	// becomes its lead; no Seat clears the lead, and the owner leads. A seat
+	// that does not exist is 404, one that is not a member 409.
+	RoomOwnerSetLead = "set_lead"
 )
 
 // RoomOwnerRequest is the body of POST RouteRoomsOwner + "/<action>". One body
@@ -104,30 +141,34 @@ const (
 // constant, and a field an action does not use is ignored. Fields are declared
 // in sorted JSON-key order, as for every request.
 type RoomOwnerRequest struct {
-	Budget  *int     `json:"budget,omitempty"`
-	ID      string   `json:"id,omitempty"`
-	Listed  bool     `json:"listed,omitempty"`
-	Members []string `json:"members,omitempty"`
-	Name    string   `json:"name,omitempty"`
-	On      *bool    `json:"on,omitempty"`
-	Purpose string   `json:"purpose,omitempty"`
-	Reason  string   `json:"reason,omitempty"`
-	Request string   `json:"request,omitempty"`
-	Room    string   `json:"room,omitempty"`
-	Seat    string   `json:"seat,omitempty"`
-	Seq     int      `json:"seq,omitempty"`
-	Text    string   `json:"text,omitempty"`
-	TurnID  int64    `json:"turn_id,omitempty"`
+	Budget  *int         `json:"budget,omitempty"`
+	ID      string       `json:"id,omitempty"`
+	Invite  string       `json:"invite,omitempty"`
+	Invites []InviteSpec `json:"invites,omitempty"`
+	Listed  bool         `json:"listed,omitempty"`
+	Members []string     `json:"members,omitempty"`
+	Name    string       `json:"name,omitempty"`
+	On      *bool        `json:"on,omitempty"`
+	Purpose string       `json:"purpose,omitempty"`
+	Reason  string       `json:"reason,omitempty"`
+	Request string       `json:"request,omitempty"`
+	Room    string       `json:"room,omitempty"`
+	Seat    string       `json:"seat,omitempty"`
+	Seq     int          `json:"seq,omitempty"`
+	Text    string       `json:"text,omitempty"`
+	TurnID  int64        `json:"turn_id,omitempty"`
 }
 
 // RoomOwnerResponse is the reply to an owner action. Every field is optional:
 // Room is the room the action made or acted on, Seq the message RoomOwnerSend
 // stored (the original one when Duplicate), TurnID the turn RoomOwnerForceTurn
-// queued, Request the request a confirm or deny decided.
+// queued, Request the request a confirm or deny decided, Invites the invites an
+// invite or show_invite action returns (contract 1.7), with their codes.
 type RoomOwnerResponse struct {
 	Room      string              `json:"room,omitempty"`
 	Seq       int                 `json:"seq,omitempty"`
 	Duplicate bool                `json:"duplicate,omitempty"`
 	TurnID    int64               `json:"turn_id,omitempty"`
 	Request   *RoomRequestSummary `json:"request,omitempty"`
+	Invites   []RoomInvite        `json:"invites,omitempty"`
 }

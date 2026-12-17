@@ -130,8 +130,10 @@ const (
 	RoomMaxMentions = 8
 	// RoomMaxTurnBudget is the largest turn budget of a room (0 is allowed:
 	// seats start no turns), and RoomDefaultTurnBudget the budget of a room
-	// created without one.
-	RoomMaxTurnBudget     = 10
+	// created without one. It was 10 before contract 1.7: a server that does not
+	// advertise CapabilityRoomsInvites may refuse more than 10 (400), so a client
+	// sends more only to one that advertises it.
+	RoomMaxTurnBudget     = 30
 	RoomDefaultTurnBudget = 6
 )
 

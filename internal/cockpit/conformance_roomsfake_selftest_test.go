@@ -40,6 +40,9 @@ type fkMsg struct {
 	id                        string
 	mentions                  []string
 	ask                       string
+	askTo                     string
+	forward                   int
+	wentTo                    string // the lead an ask went to, kept after it became the owner's
 }
 
 type fkRoom struct {
@@ -49,6 +52,8 @@ type fkRoom struct {
 	read             map[string]int
 	msgs             []fkMsg
 	brief            string
+	lead             string
+	muted            map[string]bool
 }
 
 type fkTurn struct {
@@ -56,7 +61,8 @@ type fkTurn struct {
 	room, seat, status string
 	reason, trigger    string
 	dismissed          bool
-	startedAt          int // the room's last seq when it started
+	byOwner            bool // queued by an owner's message (contract 1.7)
+	startedAt          int  // the room's last seq when it started
 }
 
 type roomsFake struct {
@@ -70,11 +76,13 @@ type roomsFake struct {
 	rooms    map[string]*fkRoom
 	turns    []*fkTurn
 	epochs   map[string]string
+	invites  []*fkInvite
+	claims   map[string]fkClaim
 }
 
 func newRoomsFake(broken ...string) *roomsFake {
 	f := &roomsFake{brk: map[string]bool{}, seats: map[string]*fkSeat{}, rooms: map[string]*fkRoom{}, epochs: map[string]string{},
-		waitCap: 400 * time.Millisecond, hold: 2 * time.Second}
+		claims: map[string]fkClaim{}, waitCap: 400 * time.Millisecond, hold: 2 * time.Second}
 	for _, b := range broken {
 		f.brk[b] = true
 	}
@@ -126,6 +134,7 @@ var mentionRE = regexp.MustCompile(`@([a-z0-9-]{2,40})`)
 func (f *roomsFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.settleLeadAsks()
 	who, p := f.who(r), r.URL.Path
 	switch {
 	case p == cockpitapi.RouteSession && r.Method == http.MethodPost:
@@ -194,6 +203,9 @@ func (f *roomsFake) textLimit(s string, limit int) bool {
 func (f *roomsFake) seatRoute(w http.ResponseWriter, r *http.Request, who fkWho, p string) {
 	machine, ok := f.seatAuth(w, who)
 	if !ok {
+		return
+	}
+	if f.invitesRoute(w, r, machine, p) {
 		return
 	}
 	switch p {
@@ -274,7 +286,32 @@ func (f *roomsFake) seatRoute(w http.ResponseWriter, r *http.Request, who fkWho,
 		}
 		room.members = without(room.members, seat.handle)
 		f.endRunning(room.id, seat.handle)
+		f.dropLead(room, seat.handle, true)
 		f.reply(w, http.StatusOK, cockpitapi.RoomActionResponse{})
+	case cockpitapi.RouteRoomsPass:
+		var in cockpitapi.RoomTarget
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		if seat := f.boundSeat(w, machine, in.Seat); seat != nil {
+			for _, t := range f.turns {
+				if t.room == in.Room && t.seat == seat.handle && (t.status == cockpitapi.TurnQueued || t.status == cockpitapi.TurnRunning) {
+					t.status = cockpitapi.TurnSilent
+				}
+			}
+			f.reply(w, http.StatusOK, cockpitapi.RoomActionResponse{})
+		}
+	case cockpitapi.RouteRoomsRequestConfirm:
+		var in cockpitapi.ConfirmRoomRequest
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		if f.boundSeat(w, machine, in.Seat) == nil {
+			return
+		}
+		if q := f.request(in.Request); f.brk["seat-confirms"] && q != nil && q.Status == cockpitapi.RequestStatusPending {
+			if f.approve(w, q) != "" {
+				f.reply(w, http.StatusOK, cockpitapi.RoomActionResponse{})
+			}
+			return
+		}
+		f.fail(w, http.StatusForbidden, "only the owner approves a request")
 	case cockpitapi.RouteRoomsRequest:
 		var in cockpitapi.RequestRoomPayload
 		if json.NewDecoder(r.Body).Decode(&in) != nil {
@@ -285,8 +322,27 @@ func (f *roomsFake) seatRoute(w http.ResponseWriter, r *http.Request, who fkWho,
 		if seat == nil {
 			return
 		}
+		room := f.rooms[in.Room]
+		switch {
+		case len(in.Invites) > 0 && in.Kind == cockpitapi.RequestKindJoin && !f.brk["join-with-invites-ok"],
+			len(in.Members)+len(in.Invites) > cockpitapi.RoomMaxProposedMembers,
+			in.Kind == cockpitapi.RequestKindInvite && (room == nil || len(in.Invites) == 0 && !f.brk["invite-request-empty-ok"]):
+			f.fail(w, http.StatusBadRequest, "a bad request")
+			return
+		case in.Kind == cockpitapi.RequestKindInvite && room.lead != seat.handle && !f.brk["invite-request-any-member"]:
+			f.fail(w, http.StatusForbidden, "only the room's lead asks for invites")
+			return
+		}
+		if f.repeated(w, seat, in) {
+			return
+		}
+		specs := f.checkSpecs(w, in.Invites, seat.machine, false)
+		if len(in.Invites) > 0 && specs == nil {
+			return
+		}
 		sum := cockpitapi.RoomRequestSummary{ID: "q" + strconv.Itoa(len(f.requests)+1), Status: cockpitapi.RequestStatusPending,
-			Kind: in.Kind, Room: in.Room, Name: in.Name, Seat: seat.handle, Note: in.Note, Purpose: in.Purpose, Members: in.Members}
+			Kind: in.Kind, Room: in.Room, Name: in.Name, Seat: seat.handle, Note: in.Note, Purpose: in.Purpose, Members: in.Members, Invites: specs}
+		f.addInvites(specs, in.Room, seat.handle, sum.ID)
 		f.requests = append(f.requests, sum)
 		f.reply(w, http.StatusOK, cockpitapi.RequestRoomResponse{Request: sum})
 	default:
@@ -337,10 +393,14 @@ func (f *roomsFake) take(w http.ResponseWriter, r *http.Request, machine string)
 			f.fail(w, http.StatusConflict, "that handle is held by a live session")
 			return
 		}
+		if f.inviteHolds(handle) && !f.brk["take-invite-handle"] {
+			f.fail(w, http.StatusConflict, "an invite holds that handle")
+			return
+		}
 	} else {
 		base := slug(in.Repo)
 		handle = base
-		for n := 2; f.seats[handle] != nil || (reserved(handle) && !f.brk["take-default-reserved"]); n++ {
+		for n := 2; f.seats[handle] != nil || f.inviteHolds(handle) || (reserved(handle) && !f.brk["take-default-reserved"]); n++ {
 			renamed = base
 			handle = base + "-" + strconv.Itoa(n)
 		}
@@ -371,16 +431,31 @@ func (f *roomsFake) append(room *fkRoom, m fkMsg) int {
 	for _, mm := range matches {
 		m.mentions = append(m.mentions, mm[1])
 	}
-	if m.kind == cockpitapi.MessageKindSeat && contains(m.mentions, cockpitapi.OwnerMention) {
+	if m.kind == cockpitapi.MessageKindSeat && (contains(m.mentions, cockpitapi.OwnerMention) || m.forward != 0) {
 		m.ask = cockpitapi.AskOpen
 	}
-	if m.kind == cockpitapi.MessageKindOwner {
-		for i := range room.msgs {
-			asker := room.msgs[i].author
-			if room.msgs[i].ask == cockpitapi.AskOpen && (contains(m.mentions, asker) || f.brk["ask-answered-by-any-owner-message"]) {
-				room.msgs[i].ask = cockpitapi.AskAnswered
-			}
+	var reached []string // askers of forwarded asks the owner answered
+	for i := range room.msgs {
+		q := &room.msgs[i]
+		if q.ask != cockpitapi.AskOpen || m.forward != 0 && !f.brk["forward-answers"] {
+			continue
 		}
+		switch {
+		case m.kind == cockpitapi.MessageKindOwner && (contains(m.mentions, q.author) || f.brk["ask-answered-by-any-owner-message"]):
+			f.endAsk(room, q, cockpitapi.AskAnswered)
+			if q.forward != 0 && !f.brk["forward-no-asker-turn"] {
+				reached = append(reached, room.msgs[q.forward-1].author)
+			}
+		case m.kind == cockpitapi.MessageKindSeat && contains(m.mentions, q.author) &&
+			(q.askTo == m.author || q.wentTo == m.author && room.lead == m.author && !f.brk["handed-ask-not-answerable-by-lead"]):
+			f.endAsk(room, q, cockpitapi.AskAnswered)
+		}
+	}
+	if m.askTo != "" && !f.brk["lead-gets-no-turn"] {
+		matches = append(matches, []string{"@" + m.askTo, m.askTo})
+	}
+	for _, h := range reached {
+		matches = append(matches, []string{"@" + h, h})
 	}
 	room.msgs = append(room.msgs, m)
 	for _, mm := range matches {
@@ -388,7 +463,8 @@ func (f *roomsFake) append(room *fkRoom, m fkMsg) int {
 		if h == m.author || !room.member(h) || f.queued(room.id, h) != nil || room.status != cockpitapi.RoomStatusOpen {
 			continue
 		}
-		f.turns = append(f.turns, &fkTurn{id: int64(len(f.turns) + 1), room: room.id, seat: h, status: cockpitapi.TurnQueued, trigger: cockpitapi.TurnTriggerMention})
+		f.turns = append(f.turns, &fkTurn{id: int64(len(f.turns) + 1), room: room.id, seat: h, status: cockpitapi.TurnQueued, trigger: cockpitapi.TurnTriggerMention,
+			byOwner: m.kind == cockpitapi.MessageKindOwner})
 	}
 	return m.seq
 }
@@ -457,14 +533,58 @@ func (f *roomsFake) post(w http.ResponseWriter, seat *fkSeat, in cockpitapi.Post
 			}
 		}
 	}
-	seq := f.append(room, fkMsg{kind: cockpitapi.MessageKindSeat, author: seat.handle, text: text, doing: doing, id: in.ID})
-	f.reply(w, http.StatusOK, cockpitapi.PostRoomResponse{Seq: seq})
+	msg := fkMsg{kind: cockpitapi.MessageKindSeat, author: seat.handle, text: text, doing: doing, id: in.ID, forward: in.Forward}
+	leadOut := false
+	if in.Forward != 0 {
+		if room.lead != seat.handle && !f.brk["forward-any-seat"] {
+			f.fail(w, http.StatusForbidden, "only the room's lead forwards an ask")
+			return
+		}
+		if in.Forward < 1 || in.Forward > room.last() || room.msgs[in.Forward-1].ask != cockpitapi.AskOpen || room.msgs[in.Forward-1].askTo != seat.handle {
+			f.fail(w, http.StatusConflict, "that is no open ask to you")
+			return
+		}
+		for _, p := range room.msgs {
+			if p.forward == in.Forward && p.ask == cockpitapi.AskOpen && !f.brk["forward-twice-ok"] {
+				f.fail(w, http.StatusConflict, "ask "+strconv.Itoa(in.Forward)+" has an open forward already: "+strconv.Itoa(p.seq))
+				return
+			}
+		}
+	} else if room.lead != "" && (room.lead != seat.handle || f.brk["lead-own-ask-to-lead"]) && mentionRE.MatchString(text) &&
+		contains(handlesIn(text), cockpitapi.OwnerMention) && !f.ownerCaused(room.id, seat.handle) && !f.brk["ask-to-owner-in-lead-room"] {
+		msg.askTo, msg.wentTo = room.lead, room.lead
+		if !f.canAnswer(room, room.lead) && !f.brk["ask-waits-on-muted-lead"] {
+			msg.askTo, leadOut = "", true
+		}
+	}
+	for _, t := range f.turns { // a poll seat's post ends its own turn in the room, as a server's does
+		if t.room == room.id && t.seat == seat.handle && seat.wake == cockpitapi.WakeKindPoll && (t.status == cockpitapi.TurnQueued || t.status == cockpitapi.TurnRunning) {
+			t.status = cockpitapi.TurnReplied
+		}
+	}
+	resp := cockpitapi.PostRoomResponse{Seq: f.append(room, msg)}
+	if msg.askTo != "" {
+		resp.Notes = []string{"your @owner question went to the room lead @" + msg.askTo}
+	}
+	if leadOut {
+		resp.Notes = []string{"your @owner question went to the owner: the room lead @" + room.lead + " cannot answer now"}
+	}
+	f.reply(w, http.StatusOK, resp)
 }
 
 func records(ms []fkMsg) []cockpitapi.RoomMessageRecord {
 	out := make([]cockpitapi.RoomMessageRecord, 0, len(ms))
 	for _, m := range ms {
-		out = append(out, cockpitapi.RoomMessageRecord{Seq: m.seq, Author: m.author, Doing: m.doing, Body: m.text, Kind: m.kind, Mentions: m.mentions, Ask: m.ask})
+		out = append(out, cockpitapi.RoomMessageRecord{Seq: m.seq, Author: m.author, Doing: m.doing, Body: m.text, Kind: m.kind, Mentions: m.mentions, Ask: m.ask,
+			AskTo: m.askTo, Forward: m.forward})
+	}
+	return out
+}
+
+func handlesIn(text string) []string {
+	var out []string
+	for _, mm := range mentionRE.FindAllStringSubmatch(text, -1) {
+		out = append(out, mm[1])
 	}
 	return out
 }
@@ -501,7 +621,7 @@ func (f *roomsFake) seatRead(w http.ResponseWriter, seat *fkSeat, in cockpitapi.
 	if !peek && !f.brk["read-never-moves-cursor"] || peek && f.brk["peek-moves-cursor"] {
 		room.read[seat.handle] = room.last()
 	}
-	resp := cockpitapi.ReadRoomResponse{Messages: records(out), Skipped: skipped}
+	resp := cockpitapi.ReadRoomResponse{Messages: records(out), Skipped: skipped, Asks: f.leadAsks(room, seat.handle, out)}
 	if !peek && !f.brk["wait-stale-after-read"] && seat.wake == cockpitapi.WakeKindPoll {
 		for _, t := range f.turns {
 			if t.room == room.id && t.seat == seat.handle && t.status == cockpitapi.TurnQueued && f.start(t, unread, "read-skips-forced") && !f.brk["read-no-trigger"] {
@@ -568,9 +688,17 @@ func (f *roomsFake) claim(w http.ResponseWriter, machine string, in cockpitapi.R
 				t.status, t.reason = cockpitapi.TurnFailed, "daemon restarted"
 			}
 		}
+		for _, inv := range f.invites {
+			if inv.MachineID == in.MachineID && inv.Start == cockpitapi.StartStarting && !f.brk["restart-keeps-starts"] {
+				inv.Start, inv.Reason = cockpitapi.StartFailed, "daemon restarted"
+			}
+		}
 	}
 	f.epochs[in.MachineID] = in.RelayStartedAt
-	out := cockpitapi.RelayClaimResponse{Turns: []cockpitapi.RelayTurn{}}
+	if _, stored := f.claims[in.MachineID]; !stored || !f.brk["claim-change-not-stored"] {
+		f.claims[in.MachineID] = fkClaim{starts: in.StartSessions, repos: in.Repos}
+	}
+	out := cockpitapi.RelayClaimResponse{Turns: []cockpitapi.RelayTurn{}, Starts: f.starts(in)}
 	for _, t := range f.turns {
 		seat := f.seats[t.seat]
 		if seat == nil {
@@ -681,11 +809,11 @@ func (f *roomsFake) request(id string) *cockpitapi.RoomRequestSummary {
 }
 
 // closedRefuses is every owner action on a room that a closed room refuses with
-// 409; close and dismiss are the two it still takes.
+// 409; close, dismiss, show_invite and revoke_invite are the ones it still takes.
 var closedRefuses = map[string]bool{
 	cockpitapi.RoomOwnerAddMember: true, cockpitapi.RoomOwnerRemoveMember: true, cockpitapi.RoomOwnerSend: true,
 	cockpitapi.RoomOwnerForceTurn: true, cockpitapi.RoomOwnerPause: true, cockpitapi.RoomOwnerMute: true,
-	cockpitapi.RoomOwnerSetBudget: true,
+	cockpitapi.RoomOwnerSetBudget: true, cockpitapi.RoomOwnerInvite: true, cockpitapi.RoomOwnerSetLead: true,
 }
 
 // ---- GET ---------------------------------------------------------------
@@ -746,7 +874,7 @@ func (f *roomsFake) summary(room *fkRoom) cockpitapi.RoomSummary {
 	if room.status != cockpitapi.RoomStatusOpen {
 		state = room.status
 	}
-	sum := cockpitapi.RoomSummary{ID: room.id, Name: room.name, State: state, Status: room.status, MemberCount: len(room.members)}
+	sum := cockpitapi.RoomSummary{ID: room.id, Name: room.name, State: state, Status: room.status, MemberCount: len(room.members), Lead: room.lead}
 	for _, m := range room.members {
 		sum.Members = append(sum.Members, cockpitapi.SeatInfo{Handle: m})
 	}
@@ -795,8 +923,13 @@ func (f *roomsFake) detail(w http.ResponseWriter, room *fkRoom) {
 		out.Members = append(out.Members, cockpitapi.SeatInfo{Handle: m, State: state, WakeKind: f.seats[m].wake})
 	}
 	for _, m := range room.msgs {
-		if m.ask == cockpitapi.AskOpen {
+		if m.ask == cockpitapi.AskOpen && m.askTo == "" && (!room.forwarded(m.seq) || f.brk["forwarded-ask-is-prompt"]) {
 			out.Prompts = append(out.Prompts, cockpitapi.RoomPrompt{Kind: cockpitapi.PromptAsk, Seq: m.seq, Seat: m.author})
+		}
+	}
+	for _, inv := range f.invites {
+		if inv.Room == room.id && live(inv) {
+			out.Invites = append(out.Invites, f.view(inv, f.brk["invite-code-in-detail"]))
 		}
 	}
 	for _, t := range f.turns {
@@ -882,7 +1015,8 @@ func (f *roomsFake) owner(w http.ResponseWriter, r *http.Request, who fkWho, act
 	}
 	room := f.rooms[in.Room]
 	if room != nil && room.status == cockpitapi.RoomStatusClosed && !f.brk["closed-room-owner-ok"] &&
-		(closedRefuses[action] || action == cockpitapi.RoomOwnerDismiss && f.brk["closed-room-dismiss-409"]) {
+		(closedRefuses[action] || action == cockpitapi.RoomOwnerDismiss && f.brk["closed-room-dismiss-409"] ||
+			(action == cockpitapi.RoomOwnerShowInvite || action == cockpitapi.RoomOwnerRevokeInvite) && f.brk["closed-room-invite-409"]) {
 		f.fail(w, http.StatusConflict, "the room is closed")
 		return
 	}
@@ -891,6 +1025,9 @@ func (f *roomsFake) owner(w http.ResponseWriter, r *http.Request, who fkWho, act
 			f.fail(w, http.StatusNotFound, "no such room")
 		}
 		return room != nil
+	}
+	if f.ownerInvites(w, who, action, in, room) {
+		return
 	}
 	switch action {
 	case cockpitapi.RoomOwnerCreate:
@@ -906,6 +1043,10 @@ func (f *roomsFake) owner(w http.ResponseWriter, r *http.Request, who fkWho, act
 		budget := cockpitapi.RoomDefaultTurnBudget
 		if in.Budget != nil {
 			budget = *in.Budget
+		}
+		if budget > 10 && f.brk["budget-cap-10"] {
+			f.fail(w, http.StatusBadRequest, "budget out of range")
+			return
 		}
 		nr := &fkRoom{id: id, name: in.Name, status: cockpitapi.RoomStatusOpen, budget: budget, read: map[string]int{}}
 		for _, m := range in.Members {
@@ -1023,7 +1164,7 @@ func (f *roomsFake) owner(w http.ResponseWriter, r *http.Request, who fkWho, act
 			switch {
 			case room.msgs[i].ask == cockpitapi.AskOpen:
 				if !f.brk["dismiss-noop"] {
-					room.msgs[i].ask = cockpitapi.AskDismissed
+					f.endAsk(room, &room.msgs[i], cockpitapi.AskDismissed)
 				}
 			case room.msgs[i].ask == cockpitapi.AskDismissed && !f.brk["dismiss-repeat-409"]:
 			default:
@@ -1048,10 +1189,29 @@ func (f *roomsFake) owner(w http.ResponseWriter, r *http.Request, who fkWho, act
 		delete(f.seats, in.Seat)
 		for _, r := range f.rooms {
 			r.members = without(r.members, in.Seat)
+			f.dropLead(r, in.Seat, true)
 		}
 		for i := range f.requests {
 			if q := &f.requests[i]; q.Seat == in.Seat && q.Status == cockpitapi.RequestStatusPending && !f.brk["delete-seat-keeps-requests"] {
 				q.Status = cockpitapi.RequestStatusDenied
+			}
+		}
+		for _, r := range f.rooms {
+			for i := range r.msgs {
+				m := &r.msgs[i]
+				switch {
+				case m.author != in.Seat || m.ask != cockpitapi.AskOpen || f.brk["deleted-seat-keeps-asks"]:
+				case m.forward != 0 && !f.brk["deleted-forward-ends-ask"]:
+					m.ask = cockpitapi.AskDismissed
+					r.msgs[m.forward-1].askTo = ""
+				default:
+					f.endAsk(r, m, cockpitapi.AskDismissed)
+				}
+			}
+		}
+		for _, inv := range f.invites {
+			if inv.AskedBy == in.Seat && live(inv) && !f.brk["delete-seat-keeps-invites"] {
+				inv.Status = cockpitapi.InviteRevoked
 			}
 		}
 		f.reply(w, http.StatusOK, cockpitapi.RoomOwnerResponse{})
@@ -1064,15 +1224,26 @@ func (f *roomsFake) owner(w http.ResponseWriter, r *http.Request, who fkWho, act
 		case q.Status != cockpitapi.RequestStatusPending:
 			f.fail(w, http.StatusConflict, "the request is not pending")
 			return
+		case action == cockpitapi.RoomOwnerConfirmRequest && who != whoHuman && f.needsPerson(q.ID) && !f.brk["admin-approves-start"]:
+			f.fail(w, http.StatusForbidden, "a daemon start needs a person signed in to the Cockpit")
+			return
 		}
 		out := cockpitapi.RoomOwnerResponse{}
 		if action == cockpitapi.RoomOwnerDenyRequest {
 			q.Status, q.Reason = cockpitapi.RequestStatusDenied, in.Reason
+			f.requestInvites(q.ID, "", false)
 			if f.brk["deny-queues-turn"] && f.rooms[q.Room] != nil {
 				f.turns = append(f.turns, &fkTurn{id: int64(len(f.turns) + 1), room: q.Room, seat: q.Seat, status: cockpitapi.TurnQueued, trigger: cockpitapi.TurnTriggerOwner})
 			}
 		} else if out.Room = f.approve(w, q); out.Room == "" {
 			return
+		}
+		if f.brk["confirm-reply-has-code"] {
+			for _, inv := range f.invites {
+				if inv.request == q.ID {
+					out.Invites = append(out.Invites, inv.RoomInvite)
+				}
+			}
 		}
 		sum := *q
 		if f.brk["owner-request-hides-proposal"] {
@@ -1085,6 +1256,11 @@ func (f *roomsFake) owner(w http.ResponseWriter, r *http.Request, who fkWho, act
 			return
 		}
 		room.status = cockpitapi.RoomStatusClosed
+		for _, inv := range f.invites {
+			if inv.Room == room.id && live(inv) && !f.brk["close-keeps-invites"] {
+				inv.Status = cockpitapi.InviteRevoked
+			}
+		}
 		for _, t := range f.turns {
 			if t.room == room.id && t.status == cockpitapi.TurnQueued {
 				t.status = cockpitapi.TurnCancelled
@@ -1103,6 +1279,7 @@ func (f *roomsFake) owner(w http.ResponseWriter, r *http.Request, who fkWho, act
 		room.members = without(room.members, in.Seat)
 		f.cancelQueued(room.id, in.Seat)
 		f.endRunning(room.id, in.Seat)
+		f.dropLead(room, in.Seat, true)
 		f.reply(w, http.StatusOK, cockpitapi.RoomOwnerResponse{Room: room.id})
 	case cockpitapi.RoomOwnerMute:
 		if !need() {
@@ -1116,15 +1293,22 @@ func (f *roomsFake) owner(w http.ResponseWriter, r *http.Request, who fkWho, act
 			f.fail(w, http.StatusNotFound, "no such member")
 			return
 		}
-		if *in.On {
+		if room.muted == nil {
+			room.muted = map[string]bool{}
+		}
+		room.muted[in.Seat] = *in.On
+		if *in.On && !f.brk["mute-keeps-asks"] {
 			f.cancelQueued(room.id, in.Seat)
+			if room.lead == in.Seat {
+				f.handBack(room, in.Seat)
+			}
 		}
 		f.reply(w, http.StatusOK, cockpitapi.RoomOwnerResponse{Room: room.id})
 	case cockpitapi.RoomOwnerSetBudget:
 		if !need() {
 			return
 		}
-		if in.Budget == nil || *in.Budget < 0 || *in.Budget > cockpitapi.RoomMaxTurnBudget {
+		if in.Budget == nil || *in.Budget < 0 || *in.Budget > cockpitapi.RoomMaxTurnBudget || *in.Budget > 10 && f.brk["budget-cap-10"] {
 			f.fail(w, http.StatusBadRequest, "budget out of range")
 			return
 		}
@@ -1144,6 +1328,15 @@ func (f *roomsFake) owner(w http.ResponseWriter, r *http.Request, who fkWho, act
 // with the requester and the proposed seats that still exist.
 func (f *roomsFake) approve(w http.ResponseWriter, q *cockpitapi.RoomRequestSummary) string {
 	switch q.Kind {
+	case cockpitapi.RequestKindInvite:
+		room := f.rooms[q.Room]
+		if room == nil {
+			f.fail(w, http.StatusNotFound, "no such room")
+			return ""
+		}
+		q.Status = cockpitapi.RequestStatusApproved
+		f.requestInvites(q.ID, room.id, true)
+		return room.id
 	case cockpitapi.RequestKindJoin:
 		room := f.rooms[q.Room]
 		if room == nil {
@@ -1176,6 +1369,10 @@ func (f *roomsFake) approve(w http.ResponseWriter, q *cockpitapi.RoomRequestSumm
 		}
 		f.rooms[id] = nr
 		q.Status = cockpitapi.RequestStatusApproved
+		if !f.brk["approve-no-lead"] {
+			nr.lead = q.Seat
+		}
+		f.requestInvites(q.ID, id, true)
 		if !f.brk["approve-create-queues-nothing"] {
 			f.ownerTurn(nr, q.Seat)
 		}

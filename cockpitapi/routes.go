@@ -92,6 +92,14 @@ const (
 	RouteRoomsListed = "/v1/rooms/listed"
 	// RouteRoomsSeatsTake: POST, machine tier. Body TakeSeatRequest, reply TakeSeatResponse.
 	RouteRoomsSeatsTake = "/v1/rooms/seats/take"
+	// RouteRoomsAccept: POST, machine tier (contract 1.7, CapabilityRoomsInvites).
+	// Body AcceptInviteRequest, reply AcceptInviteResponse.
+	RouteRoomsAccept = "/v1/rooms/seats/accept"
+	// RouteRoomsSeatInvites: POST, machine tier (contract 1.7). Body RoomTarget
+	// (the seat), reply InviteListResponse: the invites the seat asked for, with
+	// the codes of the open ones. A POST, not a GET, because a code is shown only
+	// to the seat that asked, and only the machine tier is bound to a seat.
+	RouteRoomsSeatInvites = "/v1/rooms/seats/invites"
 	// RouteRoomsRead: POST, machine tier (although it only reads). Body ReadRoomRequest, reply ReadRoomResponse.
 	RouteRoomsRead = "/v1/rooms/read"
 	// RouteRoomsPost: POST, machine tier. Body PostRoomRequest, reply PostRoomResponse.
@@ -120,6 +128,7 @@ const (
 	// It is a seat route of capability CapabilityRooms (the kit's client sends it with the machine
 	// token, as room_manage confirm), not an owner action: the owner decides a request with
 	// RoomOwnerConfirmRequest and RoomOwnerDenyRequest (capability CapabilityRoomsOwner).
+	// With CapabilityRoomsInvites it is always 403 (contract 1.7): a seat never approves a request.
 	RouteRoomsRequestConfirm = "/v1/rooms/request/confirm"
 	// RouteRoomsReact: POST, machine tier. Body ReactRoomRequest, reply RoomActionResponse.
 	RouteRoomsReact = "/v1/rooms/react"
@@ -133,6 +142,9 @@ const (
 	// RouteRoomsRelayDone: POST, machine tier. Body RelayDonePayload; the reply body is not read
 	// (see RelayDonePayload for the answers).
 	RouteRoomsRelayDone = "/v1/rooms/relay/done"
+	// RouteRoomsRelayStarted: POST, machine tier (contract 1.7). Body
+	// RelayStartResult; the reply body is not read (see RelayStartResult).
+	RouteRoomsRelayStarted = "/v1/rooms/relay/started"
 	// RouteRoomsOwner: POST, admin tier or a human session (contract 1.5,
 	// capability CapabilityRoomsOwner), with "/<action>" appended, one of the
 	// RoomOwner* actions. Body RoomOwnerRequest, reply RoomOwnerResponse. An
