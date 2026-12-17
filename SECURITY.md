@@ -8,7 +8,7 @@ Include the `opskit` version (`opskit --version`), your operating system and har
 
 ## Supported versions
 
-`opskit` is pre-1.0. Only the latest release receives security fixes. Upgrade with `opskit upgrade` before reporting. (No release has been published yet; until one is, build from the latest `main`.)
+`opskit` is pre-1.0. Only the latest release receives security fixes. Upgrade with `opskit upgrade` before reporting.
 
 ## What the policy floor is for
 
