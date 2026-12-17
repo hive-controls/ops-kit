@@ -99,7 +99,7 @@ secretLoop:
 			continue
 		}
 		for _, candidate := range extractPathCandidates(arg) {
-			if isSecretTarget(baseDir, candidate, s.pol.ExtraSecretPaths) && isSecretAccessCommand(norm, arg) {
+			if isSecretTarget(baseDir, candidate, s.pol.ExtraSecretPaths) && (isSecretAccessCommand(norm, arg) || s.psNames && psSecretReaders[norm]) {
 				guidance := "use 'opskit exec-env' or safe template files (.env.example) instead of reading plaintext secrets"
 				if isSettingsLocalPath(candidate) {
 					guidance = "use 'opskit adopt --dry-run' or inspect settings.local.json directly as a human; direct agent reads are blocked because local settings may hold tokens"
@@ -125,6 +125,9 @@ secretLoop:
 	// Check destructive filesystem removal or formatting.
 	if !s.disabled["destructive-fs"] {
 		s.addAll(evaluateDestructiveFS(norm, args, baseDir, s.scopeRoot))
+		if s.psNames && psFormatCommands[norm] {
+			s.add(formattingFinding(norm))
+		}
 	}
 
 	// Check git bypass / destructive push operations.
@@ -145,11 +148,7 @@ func isSecretAccessCommand(normCmd, rawArg string) bool {
 		"base64", "xxd", "od", "hexdump", "strings", "tee", "cp", "mv", "rm", "del", "touch",
 		"truncate", "chmod", "chown", "ln", "curl", "wget", "http", "xh", "scp", "rsync", "sftp",
 		"tar", "zip", "unzip", "gzip", "python", "python3", "node", "ruby", "perl", "php",
-		"psql", "sqlite3", "source", ".", "type", "gc", "get-content",
-		// PowerShell commands, by the names the PowerShell front-end gives them (psCommandName)
-		"select-string", "copy-item", "move-item", "rename-item", "remove-item", "set-content", "add-content",
-		"clear-content", "out-file", "new-item", "tee-object", "format-hex", "import-csv", "compress-archive",
-		"invoke-webrequest", "invoke-restmethod":
+		"psql", "sqlite3", "source", ".", "type", "gc", "get-content":
 		return true
 	}
 	return false
@@ -308,39 +307,47 @@ type inlineToken struct {
 
 func findInlineSecretReference(norm, snippet, baseDir string, extraSecrets []string) (string, bool) {
 	for _, tok := range scanInlineSnippetTokens(norm, snippet) {
-		if tok.quoted {
-			trimmed := strings.TrimSpace(tok.text)
-			if trimmed == "" {
-				continue
+		if hit, ok := inlineSecretToken(tok, baseDir, extraSecrets); ok {
+			return hit, true
+		}
+	}
+	return "", false
+}
+
+// inlineSecretToken reports the secret file one token of inline code names, if any.
+func inlineSecretToken(tok inlineToken, baseDir string, extraSecrets []string) (string, bool) {
+	if tok.quoted {
+		trimmed := strings.TrimSpace(tok.text)
+		if trimmed == "" {
+			return "", false
+		}
+		if isInlineSecretTarget(baseDir, trimmed, extraSecrets) {
+			return trimmed, true
+		}
+		if stripped := strings.TrimLeft(trimmed, "<>+|"); stripped != trimmed && stripped != "" {
+			if isInlineSecretTarget(baseDir, stripped, extraSecrets) {
+				return stripped, true
 			}
-			if isInlineSecretTarget(baseDir, trimmed, extraSecrets) {
-				return trimmed, true
+		}
+		for _, sub := range splitInlineSubTokens(trimmed) {
+			if isInlineSecretTarget(baseDir, sub, extraSecrets) {
+				return sub, true
 			}
-			if stripped := strings.TrimLeft(trimmed, "<>+|"); stripped != trimmed && stripped != "" {
-				if isInlineSecretTarget(baseDir, stripped, extraSecrets) {
-					return stripped, true
-				}
-			}
-			for _, sub := range splitInlineSubTokens(trimmed) {
-				if isInlineSecretTarget(baseDir, sub, extraSecrets) {
-					return sub, true
-				}
-			}
-			continue
 		}
-		t := strings.TrimSpace(tok.text)
-		if t == "" {
-			continue
-		}
-		if matchesExtraSecret(t, extraSecrets) {
-			return t, true
-		}
-		if tok.precededByExpr && strings.HasPrefix(t, ".") {
-			continue
-		}
-		if looksLikeUnquotedPath(t) && isInlineSecretTarget(baseDir, t, extraSecrets) {
-			return t, true
-		}
+		return "", false
+	}
+	t := strings.TrimSpace(tok.text)
+	if t == "" {
+		return "", false
+	}
+	if matchesExtraSecret(t, extraSecrets) {
+		return t, true
+	}
+	if tok.precededByExpr && strings.HasPrefix(t, ".") {
+		return "", false
+	}
+	if looksLikeUnquotedPath(t) && isInlineSecretTarget(baseDir, t, extraSecrets) {
+		return t, true
 	}
 	return "", false
 }
@@ -407,7 +414,7 @@ func interpreterCommentSyntax(norm string) (hashComments, slashComments bool) {
 	case "php":
 		return true, true
 	case "powershell":
-		return true, false
+		return false, false
 	default:
 		return true, true
 	}
@@ -553,15 +560,19 @@ func splitInlineSubTokens(s string) []string {
 	return out
 }
 
+func formattingFinding(norm string) *ruleFinding {
+	return &ruleFinding{
+		RuleID:    "destructive-fs",
+		Reason:    fmt.Sprintf("filesystem formatting command %q is blocked", norm),
+		ActionKey: norm,
+	}
+}
+
 func evaluateDestructiveFS(norm string, args []string, baseDir, scopeRoot string) []*ruleFinding {
 	var out []*ruleFinding
 	switch norm {
-	case "mkfs", "mkfs.ext4", "mkfs.xfs", "mkfs.vfat", "format", "format-volume", "clear-disk":
-		out = append(out, &ruleFinding{
-			RuleID:    "destructive-fs",
-			Reason:    fmt.Sprintf("filesystem formatting command %q is blocked", norm),
-			ActionKey: norm,
-		})
+	case "mkfs", "mkfs.ext4", "mkfs.xfs", "mkfs.vfat", "format":
+		out = append(out, formattingFinding(norm))
 	case "dd":
 		for _, a := range args {
 			if strings.HasPrefix(strings.ToLower(a), "of=/dev/") {
@@ -657,7 +668,7 @@ func isCatastrophicTarget(target, baseDir, scopeRoot string) bool {
 		return false
 	}
 	cleaned := path.Clean(t)
-	if isDriveRoot(cleaned) {
+	if isDriveRoot(cleaned) && !strings.HasPrefix(t, ".") {
 		return true
 	}
 	if cleaned == "/" || cleaned == "/*" || cleaned == "*" || cleaned == "." || cleaned == ".." ||

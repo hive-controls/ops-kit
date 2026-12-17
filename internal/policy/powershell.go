@@ -41,16 +41,27 @@ type psRedir struct {
 	target *psWord
 }
 
-// psElem is one pipeline element: a command invocation, one quoted string, or an expression the front-end does
-// not read.
+// psText is text the front-end does not read, with every nested script cut out: its bare words, and the values of
+// the strings in it, kept apart so the name scan takes each string as one token and never re-reads its quotes.
+type psText struct {
+	bare string
+	strs []string
+}
+
+func (t psText) empty() bool { return strings.TrimSpace(t.bare) == "" && len(t.strs) == 0 }
+
+// psElem is one pipeline element: a command invocation, one value (a quoted string or a variable), or an
+// expression the front-end does not read.
 type psElem struct {
+	pos      int // where it starts in the text, in characters
 	command  bool
 	name     *psWord
 	args     []*psWord
 	redirs   []psRedir
-	value    *psWord // a pipeline element that is one quoted string and nothing more
-	residual string  // an expression: its text with nested scripts cut out
+	value    *psWord // a pipeline element that is one quoted string or one variable and nothing more
+	residual psText  // an expression
 	nested   []*psScript
+	fetch    int8 // psElemFetches, worked out once: 0 not yet, 1 no, 2 yes
 }
 
 type psStmtKind int
@@ -68,24 +79,38 @@ type psStmt struct {
 	variable string  // psAssign: the variable, lower case ("x", "env:husky")
 	value    *psWord // psAssign: the right side when it is one word; else elems holds it, or nothing is known
 	compound bool    // psAssign: "+=" and the like: the value is not known
-	residual string  // psOther: its text with nested scripts cut out
+	residual psText  // psOther: what it does not read
 	nested   []*psScript
 }
 
-// psScript is a list of statements: the whole text, a script block, or the inside of "(...)", "$(...)", "@(...)".
-type psScript struct{ stmts []*psStmt }
+// psScript is a list of statements: the whole text, a script block, or the inside of "(...)", "$(...)", "@(...)",
+// "[...]".
+type psScript struct {
+	stmts []*psStmt
+	fetch int8 // psFetches, worked out once: 0 not yet, 1 no, 2 yes
+}
 
 // parsePowerShell reads text with the PowerShell front-end. It never fails: what it does not read is kept as
-// residual text.
+// residual text. It reads every character once (no step goes back over a nested script), so its work grows with
+// the length of the text.
 func parsePowerShell(text string) *psScript {
+	sc, _ := parsePowerShellSpans(text)
+	return sc
+}
+
+// parsePowerShellSpans also returns the character ranges read as residual text, the places where a command
+// PowerShell sees is only name-scanned.
+func parsePowerShellSpans(text string) (*psScript, [][2]int) {
 	p := &psParser{r: []rune(text)}
-	return p.script(0)
+	sc := p.script(0)
+	return sc, p.unread
 }
 
 type psParser struct {
-	r     []rune
-	i     int
-	depth int
+	r      []rune
+	i      int
+	depth  int
+	unread [][2]int
 }
 
 // psKeywords start statements the front-end does not read as commands.
@@ -179,10 +204,12 @@ func (p *psParser) skipSpaceNL() {
 // script reads statements up to closer (consumed) or the end of the text.
 func (p *psParser) script(closer rune) *psScript {
 	sc := &psScript{}
+	chained := false // the statement follows "&&" or "||"
 	if p.depth >= maxASTDepth {
 		start := p.i
 		p.skipBalanced(closer)
-		return &psScript{stmts: []*psStmt{{kind: psOther, residual: string(p.r[start:min(p.i, len(p.r))])}}}
+		p.unread = append(p.unread, [2]int{start, p.i})
+		return &psScript{stmts: []*psStmt{{kind: psOther, residual: psText{bare: string(p.r[start:min(p.i, len(p.r))])}}}}
 	}
 	p.depth++
 	defer func() { p.depth-- }()
@@ -198,16 +225,20 @@ func (p *psParser) script(closer rune) *psScript {
 			return sc
 		case isPSNewline(c) || c == ';':
 			p.i++
+			chained = false
 			continue
 		case c == '&' && p.peek(1) == '&', c == '|' && p.peek(1) == '|':
 			p.i += 2
+			chained = true
 			continue
 		case c == ')' || c == '}' || c == '|' || c == ',':
 			p.i++ // stray: nothing starts here
 			continue
 		}
 		before := p.i
-		if st := p.statement(closer); st != nil {
+		st := p.statement(closer, chained)
+		chained = false
+		if st != nil {
 			sc.stmts = append(sc.stmts, st)
 		}
 		if p.i == before {
@@ -285,7 +316,12 @@ func (p *psParser) bareKeyword() (string, bool) {
 	return "", false
 }
 
-func (p *psParser) statement(closer rune) *psStmt {
+// statement reads one statement. After "&&" or "||" only a pipeline may follow, so a keyword there is the name of
+// a command (PowerShell's own reading).
+func (p *psParser) statement(closer rune, chained bool) *psStmt {
+	if chained {
+		return p.pipeline(closer)
+	}
 	if kw, ok := p.bareKeyword(); ok {
 		if kw == "return" || kw == "throw" {
 			p.i += len(kw)
@@ -295,8 +331,7 @@ func (p *psParser) statement(closer rune) *psStmt {
 			}
 			return p.pipeline(closer)
 		}
-		res, nested := p.residual(closer, false, false)
-		return &psStmt{kind: psOther, residual: res, nested: nested}
+		return p.keywordStatement(kw, closer)
 	}
 	if st := p.assignment(closer); st != nil {
 		return st
@@ -304,61 +339,197 @@ func (p *psParser) statement(closer rune) *psStmt {
 	return p.pipeline(closer)
 }
 
-// assignment reads "$name = value" (and "$env:NAME = value"); nil when the statement is not one.
-func (p *psParser) assignment(closer rune) *psStmt {
+// psBlockKeywords are the keywords whose statement ends with a block ("if (...) {...}"); the others run to the end
+// of the statement (break, exit, using), or end at a parenthesis (param).
+var psBlockKeywords = map[string]bool{
+	"if": true, "elseif": true, "else": true, "switch": true, "foreach": true, "for": true, "while": true,
+	"do": true, "until": true, "try": true, "catch": true, "finally": true, "trap": true, "function": true,
+	"filter": true, "workflow": true, "begin": true, "process": true, "end": true, "dynamicparam": true,
+	"clean": true, "data": true, "class": true, "enum": true, "configuration": true, "parallel": true,
+	"sequence": true, "inlinescript": true,
+}
+
+// psContinuations are the keywords that continue a statement after its block: "if {} else {}", "try {} catch {}",
+// "do {} while (...)".
+var psContinuations = map[string]map[string]bool{
+	"if": {"elseif": true, "else": true}, "elseif": {"elseif": true, "else": true},
+	"try": {"catch": true, "finally": true}, "catch": {"catch": true, "finally": true},
+	"do": {"while": true, "until": true},
+}
+
+// keywordStatement reads a statement that starts with a keyword, as far as its grammar goes: its parentheses and
+// blocks are nested scripts, read and judged; its other words (a function's name, switch options, catch types) are
+// residual text. It ends after its last block (or a continuation's), after "param(...)" and after the condition of
+// "do {} while (...)", so a command after it on the same line is a statement of its own. A keyword without a block
+// (break, exit, using, return values) runs to the end of the statement.
+func (p *psParser) keywordStatement(kw string, closer rune) *psStmt {
+	start := p.i
+	p.i += len(kw)
+	st := &psStmt{kind: psOther}
+	var bare strings.Builder
+	defer func() {
+		st.residual.bare = bare.String()
+		if start < p.i {
+			p.unread = append(p.unread, [2]int{start, p.i})
+		}
+	}()
+	if !psBlockKeywords[kw] && kw != "param" {
+		res, nested := p.residual(closer, false, false)
+		st.residual, st.nested = res, nested
+		bare.WriteString(res.bare)
+		return st
+	}
+	afterCondition := false // "do {} while (...)": the statement ends after the parenthesis
+	for !p.eof() {
+		p.skipSpace()
+		if p.atStmtEnd(closer) {
+			// A block may start on the next line ("if ($x)" NEWLINE "{"); anything else ends the statement.
+			save := p.i
+			p.skipSpaceNL()
+			if p.peek(0) != '{' || kw == "param" || afterCondition {
+				p.i = save
+				return st
+			}
+		}
+		switch c := p.peek(0); {
+		case c == '(':
+			p.i++
+			st.nested = append(st.nested, p.script(')'))
+			if kw == "param" || afterCondition {
+				return st
+			}
+		case c == '{':
+			p.i++
+			st.nested = append(st.nested, p.script('}'))
+			save := p.i
+			p.skipSpaceNL()
+			next, isKw := p.bareKeyword()
+			if !isKw || !psContinuations[kw][next] {
+				p.i = save
+				return st
+			}
+			p.i += len(next)
+			afterCondition = kw == "do"
+			kw = next
+		case c == ')' || c == '}':
+			return st
+		case c == ',' || c == ':' || c == '=':
+			bare.WriteRune(c)
+			p.i++
+		default:
+			w := p.argWord()
+			if w == nil || w.src == "" {
+				p.i++
+				continue
+			}
+			st.nested = append(st.nested, w.nested...)
+			bare.WriteString(" " + literalParts(w.parts) + " ")
+		}
+	}
+	return st
+}
+
+// assignTarget reads, without reading any nested script, the variable an assignment sets ("$name", "$scope:name",
+// "${name}") and its operator. ok is false, with nothing consumed, when the statement is not an assignment to a
+// variable.
+func (p *psParser) assignTarget() (name string, compound, ok bool) {
 	if p.peek(0) != '$' {
-		return nil
+		return "", false, false
 	}
-	save := p.i
-	part, _ := p.variable(false)
-	if part.unknown || part.varName == "" {
-		p.i = save
-		return nil
-	}
-	p.skipSpace()
-	compound := false
+	j := p.i + 1
 	switch {
-	case p.peek(0) == '=' && p.peek(1) != '=':
-		p.i++
-	case strings.ContainsRune("+-*/%", p.peek(0)) && p.peek(1) == '=':
-		p.i += 2
+	case j < len(p.r) && p.r[j] == '{':
+		k := j + 1
+		for k < len(p.r) && p.r[k] != '}' {
+			if p.r[k] == '`' {
+				k++
+			}
+			k++
+		}
+		if k >= len(p.r) {
+			return "", false, false
+		}
+		name = string(p.r[j+1 : k])
+		j = k + 1
+	default:
+		k := j
+		for k < len(p.r) && isPSNameChar(p.r[k]) {
+			k++
+		}
+		if k+1 < len(p.r) && p.r[k] == ':' && isPSNameChar(p.r[k+1]) {
+			k++
+			for k < len(p.r) && isPSNameChar(p.r[k]) {
+				k++
+			}
+		}
+		if k == j {
+			return "", false, false
+		}
+		name = string(p.r[j:k])
+		j = k
+	}
+	for j < len(p.r) && isPSSpace(p.r[j]) {
+		j++
+	}
+	at := func(k int) rune {
+		if k < len(p.r) {
+			return p.r[k]
+		}
+		return 0
+	}
+	switch {
+	case at(j) == '=' && at(j+1) != '=':
+		j++
+	case strings.ContainsRune("+-*/%", at(j)) && at(j+1) == '=':
+		j += 2
 		compound = true
-	case p.peek(0) == '?' && p.peek(1) == '?' && p.peek(2) == '=':
-		p.i += 3
+	case at(j) == '?' && at(j+1) == '?' && at(j+2) == '=':
+		j += 3
 		compound = true
 	default:
-		p.i = save
+		return "", false, false
+	}
+	p.i = j
+	return psVarName(name), compound, true
+}
+
+// assignment reads "$name = value" (and "$env:NAME = value"); nil, with nothing read, when the statement is not one.
+func (p *psParser) assignment(closer rune) *psStmt {
+	start := p.i
+	name, compound, ok := p.assignTarget()
+	if !ok {
 		return nil
 	}
-	st := &psStmt{kind: psAssign, variable: part.varName, compound: compound}
+	st := &psStmt{kind: psAssign, variable: name, compound: compound}
 	p.skipSpaceNL()
 	if p.atStmtEnd(closer) {
 		return st
 	}
-	rhs := p.i
-	if c := p.peek(0); isPSSingleQuote(c) || isPSDoubleQuote(c) || c == '$' || c == '@' && (isPSSingleQuote(p.peek(1)) || isPSDoubleQuote(p.peek(1))) || unicode.IsDigit(c) {
-		var w *psWord
-		if unicode.IsDigit(c) {
-			if n, isNum := p.number(); isNum {
-				w = &psWord{parts: []psPart{{lit: n}}, src: n}
-			}
-		} else {
-			w = p.word()
-		}
-		p.skipSpace()
-		if w != nil && p.atStmtEnd(closer) {
-			st.value = w
-			return st
-		}
-		p.i = rhs
-	}
 	if kw, ok := p.bareKeyword(); ok && kw != "return" && kw != "throw" {
-		res, nested := p.residual(closer, false, false)
-		st.residual, st.nested = res, nested
+		kst := p.keywordStatement(kw, closer)
+		st.residual, st.nested = kst.residual, kst.nested
 		return st
 	}
+	if unicode.IsDigit(p.peek(0)) {
+		save := p.i
+		if n, isNum := p.number(); isNum {
+			p.skipSpace()
+			if p.atStmtEnd(closer) {
+				st.value = &psWord{parts: []psPart{{lit: n}}, src: n}
+				return st
+			}
+		}
+		p.i = save // a number token, read again as the start of an expression
+	}
 	sub := p.pipeline(closer)
+	if len(sub.elems) == 1 && sub.elems[0].value != nil {
+		st.value = sub.elems[0].value
+		return st
+	}
 	st.elems = sub.elems
+	if len(st.elems) == 0 {
+		p.unread = append(p.unread, [2]int{start, p.i})
+	}
 	return st
 }
 
@@ -417,10 +588,7 @@ func (p *psParser) pipeline(closer rune) *psStmt {
 		}
 		var e *psElem
 		if first && p.expressionStart() {
-			if e = p.stringValue(closer); e == nil {
-				res, nested := p.residual(closer, true, false)
-				e = &psElem{residual: res, nested: nested}
-			}
+			e = p.expression(closer)
 		} else {
 			e = p.command(closer)
 		}
@@ -433,38 +601,88 @@ func (p *psParser) pipeline(closer rune) *psStmt {
 		}
 		if p.peek(0) == '&' && p.peek(1) != '&' {
 			p.i++ // runs it as a background job
+			break
+		}
+		// A line that starts with "|" continues the pipeline (PowerShell 7.4 and later).
+		if isPSNewline(p.peek(0)) {
+			save := p.i
+			p.skipSpaceNL()
+			if p.peek(0) == '|' && p.peek(1) != '|' {
+				p.i++
+				p.skipSpaceNL()
+				continue
+			}
+			p.i = save
 		}
 		break
 	}
 	return st
 }
 
-// stringValue reads a pipeline element that is one quoted string or here-string and nothing more ("text" alone,
-// or before "|"), in the whole text or a script block. It returns nil, having read nothing, when more follows (an
-// operator, a member, a redirection) or inside "(...)", "$(...)" and "@(...)", whose value is passed on to
-// whatever encloses it (a method's arguments, an expression).
-func (p *psParser) stringValue(closer rune) *psElem {
+// atElemEnd reports the end of a pipeline element.
+func (p *psParser) atElemEnd(closer rune) bool {
 	c := p.peek(0)
-	if closer == ')' || !isPSSingleQuote(c) && !isPSDoubleQuote(c) &&
-		!(c == '@' && (isPSSingleQuote(p.peek(1)) || isPSDoubleQuote(p.peek(1))) && p.hereStringStart()) {
-		return nil
+	return p.atStmtEnd(closer) || c == '|' && p.peek(1) != '|' || c == ')' || c == '}' || c == '&' && p.peek(1) != '&'
+}
+
+// expression reads a pipeline element that is an expression. One quoted string, here-string or variable and nothing
+// more is a value the front-end knows, outside "(...)", "$(...)" and "@(...)" (there it is passed on to what
+// encloses it: a method's arguments, an operator). Anything more is residual text; what was read stays part of it.
+func (p *psParser) expression(closer rune) *psElem {
+	pos := p.i
+	e := &psElem{pos: pos}
+	var w *psWord
+	switch c := p.peek(0); {
+	case isPSSingleQuote(c) || isPSDoubleQuote(c) || c == '@' && (isPSSingleQuote(p.peek(1)) || isPSDoubleQuote(p.peek(1))) && p.hereStringStart():
+		w = p.word()
+	case c == '$' && p.peek(1) != '(':
+		part, inner := p.variable(false)
+		if part.varName != "" || part.unknown {
+			w = &psWord{parts: []psPart{part}, nested: inner, src: p.src(pos)}
+		} else {
+			w = &psWord{parts: []psPart{part}, src: p.src(pos)}
+		}
 	}
-	save := p.i
-	w := p.word()
-	p.skipSpace()
-	if p.atStmtEnd(closer) || p.peek(0) == '|' && p.peek(1) != '|' || p.peek(0) == ')' || p.peek(0) == '}' {
-		return &psElem{value: w, nested: w.nested}
+	if w != nil {
+		p.skipSpace()
+		if closer != ')' && p.atElemEnd(closer) && (w.parts[0].varName != "" || w.parts[0].unknown || len(w.parts) > 1 || p.src(pos) != "$") {
+			e.value, e.nested = w, w.nested
+			return e
+		}
+		e.nested = w.nested
+		if w.parts[0].varName == "" && !w.parts[0].unknown || len(w.parts) > 1 {
+			e.residual.strs = append(e.residual.strs, literalParts(w.parts))
+		}
 	}
-	p.i = save
-	return nil
+	res, nested := p.residual(closer, true, false)
+	e.residual.bare += res.bare
+	e.residual.strs = append(e.residual.strs, res.strs...)
+	e.nested = append(e.nested, nested...)
+	p.unread = append(p.unread, [2]int{pos, p.i})
+	return e
 }
 
 // residual reads text the front-end does not parse, up to the end of the statement (or of the pipeline element
-// when pipe is set; or up to closer alone in a hashtable), and returns it with every nested script cut out, each
-// nested script read on its own.
-func (p *psParser) residual(closer rune, pipe, hash bool) (string, []*psScript) {
+// when pipe is set; or up to closer alone in a hashtable), with every nested script cut out and read on its own.
+func (p *psParser) residual(closer rune, pipe, hash bool) (psText, []*psScript) {
+	var t psText
 	var b strings.Builder
 	var nested []*psScript
+	start := p.i
+	defer func() {
+		if start < p.i {
+			p.unread = append(p.unread, [2]int{start, p.i})
+		}
+	}()
+	if hash {
+		// A hashtable or type inside another one counts as a level of nesting, as a nested script does.
+		if p.depth >= maxASTDepth {
+			p.skipBalanced(closer)
+			return psText{bare: string(p.r[start:min(p.i, len(p.r))])}, nil
+		}
+		p.depth++
+		defer func() { p.depth-- }()
+	}
 	for !p.eof() {
 		c := p.peek(0)
 		if hash {
@@ -490,13 +708,16 @@ func (p *psParser) residual(closer rune, pipe, hash bool) (string, []*psScript) 
 		case c == '@' && (isPSSingleQuote(p.peek(1)) || isPSDoubleQuote(p.peek(1))) && p.hereStringStart():
 			w := p.hereString()
 			nested = append(nested, w.nested...)
-			b.WriteString(" '" + literalParts(w.parts) + "' ")
+			t.strs = append(t.strs, literalParts(w.parts))
+			b.WriteByte(' ')
 		case isPSSingleQuote(c):
-			b.WriteString(" '" + p.singleQuoted() + "' ")
+			t.strs = append(t.strs, p.singleQuoted())
+			b.WriteByte(' ')
 		case isPSDoubleQuote(c):
 			w := p.doubleQuoted()
 			nested = append(nested, w.nested...)
-			b.WriteString(" '" + literalParts(w.parts) + "' ")
+			t.strs = append(t.strs, literalParts(w.parts))
+			b.WriteByte(' ')
 		case c == '$' && p.peek(1) == '(', c == '@' && p.peek(1) == '(':
 			p.i += 2
 			nested = append(nested, p.script(')'))
@@ -505,7 +726,8 @@ func (p *psParser) residual(closer rune, pipe, hash bool) (string, []*psScript) 
 			p.i += 2
 			res, inner := p.residual('}', false, true)
 			nested = append(nested, inner...)
-			b.WriteString(" " + res + " ")
+			b.WriteString(" " + res.bare + " ")
+			t.strs = append(t.strs, res.strs...)
 		case c == '(':
 			p.i++
 			nested = append(nested, p.script(')'))
@@ -514,12 +736,27 @@ func (p *psParser) residual(closer rune, pipe, hash bool) (string, []*psScript) 
 			p.i++
 			nested = append(nested, p.script('}'))
 			b.WriteByte(' ')
+		case c == '[' && !hash:
+			// Right after a value ("$a[0]", "(...)[1]") it is an index, an expression that may run commands; else
+			// it is a type ("[int]", "[format]"), whose name is never a command.
+			prev := p.peek(-1)
+			p.i++
+			if isPSNameChar(prev) || prev == ')' || prev == ']' || prev == '}' || isPSSingleQuote(prev) || isPSDoubleQuote(prev) {
+				nested = append(nested, p.script(']'))
+				b.WriteByte(' ')
+				continue
+			}
+			res, inner := p.residual(']', false, true)
+			nested = append(nested, inner...)
+			b.WriteString(" " + res.bare + " ")
+			t.strs = append(t.strs, res.strs...)
 		default:
 			b.WriteRune(c)
 			p.i++
 		}
 	}
-	return b.String(), nested
+	t.bare = b.String()
+	return t, nested
 }
 
 // literalParts joins the literal parts of a word, leaving a space for each part that is not literal.
@@ -545,7 +782,7 @@ func (p *psParser) atArgEnd(closer rune) bool {
 }
 
 func (p *psParser) command(closer rune) *psElem {
-	e := &psElem{command: true}
+	e := &psElem{pos: p.i, command: true}
 	if c := p.peek(0); c == '&' && p.peek(1) != '&' || c == '.' && (isPSSpace(p.peek(1)) || p.peek(1) == '{' || isPSSingleQuote(p.peek(1)) || isPSDoubleQuote(p.peek(1)) || p.peek(1) == '$' || p.peek(1) == '(') {
 		p.i++ // the call operator, or dot-sourcing
 		p.skipSpace()
@@ -588,10 +825,11 @@ func (p *psParser) command(closer rune) *psElem {
 	return e
 }
 
-// stopParsing reads the text after "--%" up to the end of the line or a "|", which PowerShell passes on as it is.
+// stopParsing reads the text after "--%" up to the end of the line, a "|", "&&" or "||", which PowerShell passes on
+// as it is.
 func (p *psParser) stopParsing() []*psWord {
 	start := p.i
-	for !p.eof() && !isPSNewline(p.peek(0)) && p.peek(0) != '|' {
+	for !p.eof() && !isPSNewline(p.peek(0)) && p.peek(0) != '|' && !(p.peek(0) == '&' && p.peek(1) == '&') {
 		p.i++
 	}
 	var out []*psWord
@@ -701,7 +939,7 @@ func (p *psParser) word() *psWord {
 		if c == '@' && closer == '}' {
 			res, inner := p.residual('}', false, true)
 			w.nested = inner
-			if strings.TrimSpace(res) != "" {
+			if !res.empty() {
 				w.nested = append(w.nested, &psScript{stmts: []*psStmt{{kind: psOther, residual: res}}})
 			}
 		} else {
@@ -830,7 +1068,8 @@ func (p *psParser) member(part psPart, inString bool, start int) (psPart, []*psS
 		case p.peek(0) == ':' && p.peek(1) == ':' && isPSNameChar(p.peek(2)):
 			p.i += 2
 		case p.peek(0) == '[':
-			p.skipBalanced(0)
+			p.i++
+			nested = append(nested, p.script(']'))
 		default:
 			if p.src(start) != part.src {
 				return psPart{unknown: true, src: p.src(start)}, nested
@@ -931,7 +1170,13 @@ func (p *psParser) hereString() *psWord {
 		p.i++
 	}
 	p.i++
+	body := p.i
 	end := func() (bool, int) {
+		if p.i == body {
+			if q := p.peek(0); (single && isPSSingleQuote(q) || !single && isPSDoubleQuote(q)) && p.peek(1) == '@' {
+				return true, 2
+			}
+		}
 		if !isPSNewline(p.peek(0)) {
 			return false, 0
 		}

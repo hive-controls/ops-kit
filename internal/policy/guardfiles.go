@@ -404,6 +404,9 @@ func topNames(baseDir, dir string) ([]string, bool) {
 // Invoke-WebRequest -OutFile, and the directory tar -C and unzip -d extract into. Every other argument is read at
 // most. Only these writers are known (SECURITY.md limit 9).
 func (s *scan) writes(norm string, args []string, baseDir string) []written {
+	if s.psNames && norm == "tee-object" {
+		norm = "tee"
+	}
 	var out []written
 	add := func(word string, creates bool) {
 		for _, p := range s.expand(baseDir, word) {
@@ -480,7 +483,7 @@ func (s *scan) writes(norm string, args []string, baseDir string) []written {
 		for _, op := range ops {
 			out = append(out, written{path: op})
 		}
-	case "tee", "tee-object", "touch", "truncate", "set-content", "sc", "add-content", "ac", "out-file", "new-item", "ni":
+	case "tee", "touch", "truncate", "set-content", "sc", "add-content", "ac", "out-file", "new-item", "ni":
 		for _, op := range ops {
 			out = append(out, written{path: op, creates: true})
 		}

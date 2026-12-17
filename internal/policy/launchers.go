@@ -40,13 +40,13 @@ func innerCommand(norm string, args []string, ok []bool) (argv []string, argvOK 
 		return nil, nil, false
 	case "pwsh", "powershell":
 		for i, a := range args {
-			if l := strings.ToLower(a); len(l) >= 2 && strings.HasPrefix("-command", l) && len(args)-i > 2 {
+			if isPwshCommandParam(strings.ToLower(a)) && len(args)-i > 2 {
 				return args[i+1:], ok[i+1:], true
 			}
 		}
 		return nil, nil, false
 	case "start-process", "saps":
-		return startProcessCommand(args, ok)
+		return startProcessCommand(args, ok, false)
 	}
 	if !launcherCommands[norm] {
 		return nil, nil, false
@@ -79,28 +79,42 @@ func innerCommand(norm string, args []string, ok []bool) (argv []string, argvOK 
 	return nil, nil, false
 }
 
+// isPwshCommandParam reports pwsh's -Command parameter, by any prefix PowerShell accepts.
+func isPwshCommandParam(l string) bool { return len(l) >= 2 && strings.HasPrefix("-command", l) }
+
 // startProcessCommand reads Start-Process: the program is -FilePath or the first positional argument, and its
-// arguments are -ArgumentList (-Args) or the second, split at commas and spaces as PowerShell passes them.
-func startProcessCommand(args []string, ok []bool) ([]string, []bool, bool) {
+// arguments are -ArgumentList (-Args) or the second, split at commas and spaces as PowerShell passes them. From
+// PowerShell's own reading (windows), an argument list is one command line the program splits (windowsArgv), and a
+// parameter may be any unambiguous prefix.
+func startProcessCommand(args []string, ok []bool, windows bool) ([]string, []bool, bool) {
 	file, fileOK := "", true
 	var list []string
 	var listOK []bool
 	addList := func(v string, vOK bool) {
+		if windows {
+			list = append(list, v)
+			listOK = append(listOK, vOK)
+			return
+		}
 		for _, f := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' }) {
 			list = append(list, f)
 			listOK = append(listOK, vOK)
 		}
 	}
+	minPrefix := 3
+	if windows {
+		minPrefix = 2
+	}
 	positional := 0
 	for i := 0; i < len(args); i++ {
 		a, l := args[i], strings.ToLower(args[i])
 		switch {
-		case len(l) >= 3 && (strings.HasPrefix("-filepath", l) || l == "-path"):
+		case len(l) >= minPrefix && (strings.HasPrefix("-filepath", l) || l == "-path"):
 			if i+1 < len(args) {
 				file, fileOK = args[i+1], ok[i+1]
 				i++
 			}
-		case len(l) >= 3 && (strings.HasPrefix("-argumentlist", l) || l == "-args"):
+		case len(l) >= minPrefix && (strings.HasPrefix("-argumentlist", l) || l == "-args"):
 			if i+1 < len(args) {
 				addList(args[i+1], ok[i+1])
 				i++
@@ -123,6 +137,17 @@ func startProcessCommand(args []string, ok []bool) ([]string, []bool, bool) {
 	}
 	if file == "" {
 		return nil, nil, false
+	}
+	if windows {
+		lineOK := true
+		for _, k := range listOK {
+			lineOK = lineOK && k
+		}
+		list = windowsArgv(strings.Join(list, " "))
+		listOK = make([]bool, len(list))
+		for i := range listOK {
+			listOK[i] = lineOK
+		}
 	}
 	return append([]string{file}, list...), append([]bool{fileOK}, listOK...), true
 }

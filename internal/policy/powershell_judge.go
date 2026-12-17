@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"strings"
+	"unicode"
 	"unicode/utf16"
 )
 
@@ -17,34 +18,62 @@ const (
 	// DialectPowerShell is read with the PowerShell front-end (powershell.go): the full rules on the commands it
 	// reads, the literal-name scan on the rest.
 	DialectPowerShell Dialect = "powershell"
-	// dialectCmd is cmd.exe text met inside PowerShell (cmd /c), read by splitCmd.
-	dialectCmd Dialect = "cmd"
 )
 
 // evalText judges one command text of the call in its dialect: a front-end turns the text into command
 // invocations, and the same rules judge every invocation.
 func (s *scan) evalText(d Dialect, text, baseDir string) {
-	switch d {
-	case DialectPowerShell:
-		s.evalPowerShell(text, 0, baseDir)
-	default:
-		s.evalShell(text, map[string]string{}, 0, baseDir)
+	if d == DialectPowerShell {
+		s.psNames = true
+		s.evalPowerShell(text, newPSEnv(), 0, baseDir)
+		return
 	}
+	s.evalShell(text, map[string]string{}, 0, baseDir)
 }
 
-// byRunner reports whether text a command runs (pwsh -Command, cmd /c, bash -c) is read in the runner's own
-// dialect, and whether a value the front-end cannot know is left unjudged rather than refused. The bash walk keeps
-// its own handling (every nested text read as bash; an unknown one refused) until ADR-0009 step 4 replaces it.
-func (d Dialect) byRunner() bool { return d == DialectPowerShell || d == dialectCmd }
+// psBudget is the work one PowerShell decision may do, shared by every nesting level (ADR-0009 Decision 6). Units
+// are priced by what they cost, measured: a character read is 1 (the text, and each nested text a command runs), a
+// command judged psCostCommand and each of its words psCostWord (the rules look at the files they name), a token
+// of the name scan psCostName, a character of bash text a command runs psCostBash. A million units of any of them
+// took about a second on the development PC; the budget is half that. The largest command of the replay corpus
+// costs an eighth of it. Past it the call is refused with analysis-budget, never allowed.
+const (
+	psBudget      = 500_000
+	psCostCommand = 150
+	psCostWord    = 100
+	psCostName    = 400
+	psCostBash    = 20
+)
 
-// psVal is a PowerShell variable's value as far as it is known.
+const ruleAnalysisBudget = "analysis-budget"
+
+// spend charges units of work and reports whether the budget still holds. The first time it does not, the call
+// gets the analysis-budget finding (permanent: no action key, no override, no disabling).
+func (s *scan) spend(units int) bool {
+	if s.overBudget {
+		return false
+	}
+	s.work += units
+	if s.work <= psBudget {
+		return true
+	}
+	s.overBudget = true
+	s.add(&ruleFinding{
+		RuleID: ruleAnalysisBudget,
+		Reason: "the command is too large or nested too deeply for opskit to read in full; split it into smaller commands",
+	})
+	return false
+}
+
+// psVal is a PowerShell variable's value as far as it is known; fetched marks a value that came from the network.
 type psVal struct {
-	text string
-	ok   bool
+	text    string
+	ok      bool
+	fetched bool
 }
 
 // psEnv holds what earlier statements of the text set: variables, and process environment variables
-// ($env:NAME = ...), which reach every later command.
+// ($env:NAME = ...), which reach every later command, in every scope.
 type psEnv struct {
 	vars map[string]psVal
 	env  map[string]string // upper-case name
@@ -52,32 +81,58 @@ type psEnv struct {
 
 func newPSEnv() *psEnv { return &psEnv{vars: map[string]psVal{}, env: map[string]string{}} }
 
-func (e *psEnv) copy() *psEnv {
-	c := newPSEnv()
+// scope is a nested block's view: its own copy of the variables, the same process environment.
+func (e *psEnv) scope() *psEnv {
+	c := &psEnv{vars: make(map[string]psVal, len(e.vars)), env: e.env}
 	for k, v := range e.vars {
 		c.vars[k] = v
-	}
-	for k, v := range e.env {
-		c.env[k] = v
 	}
 	return c
 }
 
+// merge brings back what a nested block did to the variables: one it changed may or may not hold its new value
+// afterwards (a block runs in this scope or its own), so it is no longer known; a downloaded value stays marked.
+func (e *psEnv) merge(c *psEnv) {
+	for k, v := range c.vars {
+		if old, had := e.vars[k]; !had || old != v {
+			e.vars[k] = psVal{text: "$" + k, fetched: v.fetched || old.fetched}
+		}
+	}
+	for k, old := range e.vars {
+		if _, kept := c.vars[k]; !kept {
+			e.vars[k] = psVal{text: "$" + k, fetched: old.fetched}
+		}
+	}
+}
+
+// psChildEnv is a new process's environment: no variables, a copy of the process environment.
+func psChildEnv(env map[string]string) *psEnv {
+	return &psEnv{vars: map[string]psVal{}, env: copyEnv(env)}
+}
+
+// psKnownEnv are environment variables whose value the rules may assume: the Windows folders they name.
+var psKnownEnv = map[string]string{"SYSTEMROOT": `C:\Windows`, "WINDIR": `C:\Windows`, "SYSTEMDRIVE": "C:"}
+
 // resolveVar is a variable's value. $HOME and $env:USERPROFILE stay as "$HOME" and "$USERPROFILE", which the rules
-// know (as the bash walk keeps them); any other variable not set earlier in the text is not known.
+// know (as the bash walk keeps them), $PWD is the current directory, and $env:SystemRoot, $env:windir and
+// $env:SystemDrive are the usual Windows places; any other variable not set earlier in the text is not known and
+// stays "$name", opaque to every reading.
 func (e *psEnv) resolveVar(name string) (string, bool) {
 	if env, isEnv := strings.CutPrefix(name, "env:"); isEnv {
 		up := strings.ToUpper(env)
 		if v, ok := e.env[up]; ok {
 			return v, true
 		}
-		if up == "HOME" || up == "USERPROFILE" {
-			return "$" + up, true
+		if v, ok := psKnownEnv[up]; ok {
+			return v, true
 		}
-		return "$" + up, false
+		return "$" + up, up == "HOME" || up == "USERPROFILE"
 	}
-	if name == "home" {
+	switch name {
+	case "home":
 		return "$HOME", true
+	case "pwd":
+		return ".", true
 	}
 	if v, ok := e.vars[name]; ok {
 		return v.text, v.ok
@@ -85,7 +140,9 @@ func (e *psEnv) resolveVar(name string) (string, bool) {
 	return "$" + name, false
 }
 
-// resolve is a word's value and whether it is known exactly.
+// resolve is a word's value and whether it is known exactly. A part that is not known is written as "$name" (a
+// variable) or "$(...)", which every reading takes as a value it does not know, so the known parts around it are
+// still read.
 func (e *psEnv) resolve(w *psWord) (string, bool) {
 	if w == nil {
 		return "", false
@@ -95,7 +152,7 @@ func (e *psEnv) resolve(w *psWord) (string, bool) {
 	for _, pt := range w.parts {
 		switch {
 		case pt.unknown:
-			b.WriteString(pt.src)
+			b.WriteString("$(...)")
 			ok = false
 		case pt.varName != "":
 			v, vok := e.resolveVar(pt.varName)
@@ -108,13 +165,45 @@ func (e *psEnv) resolve(w *psWord) (string, bool) {
 	return b.String(), ok
 }
 
-// evalPowerShell judges PowerShell text.
-func (s *scan) evalPowerShell(text string, depth int, baseDir string) {
-	if depth > maxASTDepth {
-		s.literalNames(text, baseDir)
+// set records an assignment.
+func (e *psEnv) set(name string, v psVal) {
+	if envName, isEnv := strings.CutPrefix(name, "env:"); isEnv {
+		if v.ok {
+			e.env[strings.ToUpper(envName)] = v.text
+		} else {
+			delete(e.env, strings.ToUpper(envName))
+		}
 		return
 	}
-	s.judgePSScript(parsePowerShell(text), newPSEnv(), depth+1, baseDir)
+	if !v.ok {
+		v.text = "$" + name
+	}
+	e.vars[name] = v
+}
+
+// fetchedWord reports a word whose value is downloaded: a variable assigned from a fetch, or a fetch inside it.
+func (e *psEnv) fetchedWord(w *psWord) bool {
+	if w == nil {
+		return false
+	}
+	for _, pt := range w.parts {
+		if pt.varName != "" && e.vars[pt.varName].fetched {
+			return true
+		}
+	}
+	return psTextFetches(psText{bare: w.src}) || psScriptsFetch(w.nested)
+}
+
+// evalPowerShell judges PowerShell text in env.
+func (s *scan) evalPowerShell(text string, env *psEnv, depth int, baseDir string) {
+	if !s.spend(len(text)) {
+		return
+	}
+	if depth > maxASTDepth {
+		s.literalNames(psText{bare: text}, baseDir)
+		return
+	}
+	s.judgePSScript(parsePowerShell(text), env, depth+1, baseDir)
 }
 
 func (s *scan) judgePSScript(sc *psScript, env *psEnv, depth int, baseDir string) {
@@ -126,73 +215,73 @@ func (s *scan) judgePSScript(sc *psScript, env *psEnv, depth int, baseDir string
 	}
 }
 
+// judgePSNested judges nested scripts, each once.
 func (s *scan) judgePSNested(scripts []*psScript, env *psEnv, depth int, baseDir string) {
 	for _, n := range scripts {
-		s.judgePSScript(n, env.copy(), depth+1, baseDir)
+		if !s.spend(1 + len(env.vars)) {
+			return
+		}
+		c := env.scope()
+		s.judgePSScript(n, c, depth+1, baseDir)
+		env.merge(c)
 	}
 }
 
 func (s *scan) judgePSStmt(st *psStmt, env *psEnv, depth int, baseDir string) {
-	switch st.kind {
-	case psAssign:
-		var val psVal
-		known := false
-		if st.value != nil {
-			s.judgePSNested(st.value.nested, env, depth, baseDir)
-			val.text, val.ok = env.resolve(st.value)
-			known = !st.compound
-		}
-		if len(st.elems) > 0 {
-			s.judgePSPipeline(st.elems, env, depth, baseDir)
-		}
-		if st.residual != "" {
-			s.literalNames(st.residual, baseDir)
-		}
-		s.judgePSNested(st.nested, env, depth, baseDir)
-		if envName, isEnv := strings.CutPrefix(st.variable, "env:"); isEnv {
-			if known && val.ok {
-				env.env[strings.ToUpper(envName)] = val.text
-			} else {
-				delete(env.env, strings.ToUpper(envName))
-			}
-			return
-		}
-		if known {
-			env.vars[st.variable] = val
-		} else {
-			delete(env.vars, st.variable)
-		}
-	case psPipeline:
-		s.judgePSPipeline(st.elems, env, depth, baseDir)
-	default:
-		s.literalNames(st.residual, baseDir)
-		s.judgePSNested(st.nested, env, depth, baseDir)
+	s.judgePSPipeline(st.elems, env, depth, baseDir)
+	s.literalNames(st.residual, baseDir)
+	s.judgePSNested(st.nested, env, depth, baseDir)
+	if st.kind != psAssign {
+		return
 	}
+	val := psVal{fetched: psTextFetches(st.residual) || psScriptsFetch(st.nested)}
+	for _, e := range st.elems {
+		val.fetched = val.fetched || psElemFetches(e)
+	}
+	if st.value != nil {
+		s.judgePSNested(st.value.nested, env, depth, baseDir)
+		val.fetched = val.fetched || env.fetchedWord(st.value)
+		if !st.compound {
+			val.text, val.ok = env.resolve(st.value)
+		}
+	}
+	env.set(st.variable, val)
 }
 
-// psFetchCommands download content; psSinkCommands run text they are given.
-var psFetchCommands = map[string]bool{
-	"invoke-webrequest": true, "invoke-restmethod": true, "curl": true, "wget": true, "start-bitstransfer": true,
-	"http": true, "xh": true, "fetch": true,
-}
+// psFetchOnly are PowerShell's download commands, which bash text never names.
+var psFetchOnly = map[string]bool{"invoke-webrequest": true, "invoke-restmethod": true, "start-bitstransfer": true}
+
+func psFetchCommand(name string) bool { return networkFetchCommands[name] || psFetchOnly[name] }
 
 func psSink(name string) bool {
 	return shellSinkCommands[name] || name == "cmd" || name == "invoke-command"
 }
 
-// psFetches reports whether a script downloads: a fetch command, or a .NET download method, anywhere in it.
+// psFetches reports whether a script downloads: a fetch command, or a .NET download method, anywhere in it. Each
+// script is looked at once.
 func psFetches(sc *psScript) bool {
 	if sc == nil {
 		return false
 	}
-	for _, st := range sc.stmts {
-		if psTextFetches(st.residual) || psScriptsFetch(st.nested) {
-			return true
-		}
-		for _, e := range st.elems {
-			if psElemFetches(e) {
-				return true
+	if sc.fetch == 0 {
+		sc.fetch = 1
+		for _, st := range sc.stmts {
+			if psStmtFetches(st) {
+				sc.fetch = 2
+				break
 			}
+		}
+	}
+	return sc.fetch == 2
+}
+
+func psStmtFetches(st *psStmt) bool {
+	if psTextFetches(st.residual) || psScriptsFetch(st.nested) || st.value != nil && (psTextFetches(psText{bare: st.value.src}) || psScriptsFetch(st.value.nested)) {
+		return true
+	}
+	for _, e := range st.elems {
+		if psElemFetches(e) {
+			return true
 		}
 	}
 	return false
@@ -207,75 +296,107 @@ func psScriptsFetch(scs []*psScript) bool {
 	return false
 }
 
-func psTextFetches(t string) bool {
-	l := strings.ToLower(t)
-	return strings.Contains(l, "downloadstring") || strings.Contains(l, "downloaddata") || strings.Contains(l, "downloadfile")
-}
-
-func psElemFetches(e *psElem) bool {
-	if !e.command {
-		return psTextFetches(e.residual) || psScriptsFetch(e.nested)
+// psTextFetches reports a .NET download method named in text.
+func psTextFetches(t psText) bool {
+	has := func(v string) bool {
+		l := strings.ToLower(v)
+		return strings.Contains(l, "downloadstring") || strings.Contains(l, "downloaddata") || strings.Contains(l, "downloadfile")
 	}
-	if e.name != nil && psFetchCommands[psCommandName(literalParts(e.name.parts))] {
+	if has(t.bare) {
 		return true
 	}
-	for _, w := range append([]*psWord{e.name}, e.args...) {
-		if w != nil && (psTextFetches(w.src) || psScriptsFetch(w.nested)) {
+	for _, v := range t.strs {
+		if has(v) {
 			return true
 		}
 	}
 	return false
 }
 
+func psElemFetches(e *psElem) bool {
+	if e.fetch == 0 {
+		e.fetch = 1
+		if psElemFetchesOnce(e) {
+			e.fetch = 2
+		}
+	}
+	return e.fetch == 2
+}
+
+func psElemFetchesOnce(e *psElem) bool {
+	if psTextFetches(e.residual) || psScriptsFetch(e.nested) {
+		return true
+	}
+	if e.value != nil {
+		return psTextFetches(psText{bare: e.value.src})
+	}
+	if e.name != nil && psFetchCommand(psCommandName(literalParts(e.name.parts))) {
+		return true
+	}
+	for _, w := range append([]*psWord{e.name}, e.args...) {
+		if w != nil && (psTextFetches(psText{bare: w.src}) || psScriptsFetch(w.nested) || w.value != nil && psScriptsFetch(w.value.nested)) {
+			return true
+		}
+	}
+	return false
+}
+
+// psListed is what a get-childitem or get-item lists, for the command it is piped to.
+type psListed struct {
+	paths    []string // its literal path operands
+	names    []string // its -Filter and -Include values
+	filtered bool
+}
+
 func (s *scan) judgePSPipeline(elems []*psElem, env *psEnv, depth int, baseDir string) {
-	var prev []string // the paths the previous element lists (get-childitem, get-item), for remove-item
+	var prev psListed
+	upFetch := false // an earlier element downloads
 	for i, e := range elems {
-		if !s.disabled["pipe-to-shell"] && i > 0 && psSinkElem(e, env) {
-			for _, up := range elems[:i] {
-				if psElemFetches(up) {
-					s.add(&ruleFinding{RuleID: "pipe-to-shell", Reason: "piping network or encoded payload directly into a shell/interpreter is blocked", ActionKey: "pipe-to-shell"})
-					break
-				}
-			}
+		if upFetch && !s.disabled["pipe-to-shell"] && psSinkElem(e, env) {
+			s.add(&ruleFinding{RuleID: "pipe-to-shell", Reason: "piping network or encoded payload directly into a shell/interpreter is blocked", ActionKey: "pipe-to-shell"})
 		}
-		if !e.command {
+		switch {
+		case e.value != nil:
 			s.judgePSNested(e.nested, env, depth, baseDir)
-			prev = nil
-			if e.value == nil {
-				s.literalNames(e.residual, baseDir)
-				continue
-			}
-			// A string alone is output. Piped on, it may bind to a parameter such as -Path, so its names are
-			// checked; Invoke-Expression runs it, so it is read as PowerShell.
+			prev = psListed{}
+			// A value alone is output. Piped on, it may bind to a parameter such as -Path, so its names are
+			// checked; Invoke-Expression runs it, so it is read as PowerShell, its unknown parts opaque.
 			if i+1 < len(elems) {
-				s.literalNames(" '"+literalParts(e.value.parts)+"' ", baseDir)
-				if v, ok := env.resolve(e.value); ok && psRunsText(elems[i+1], env) {
-					s.evalPowerShell(v, depth+1, baseDir)
+				s.literalNames(psText{strs: []string{literalParts(e.value.parts)}}, baseDir)
+				if psRunsText(elems[i+1], env) {
+					v, _ := env.resolve(e.value)
+					s.evalPowerShell(v, env, depth+1, baseDir)
 				}
 			}
-			continue
-		}
-		for _, w := range append([]*psWord{e.name}, e.args...) {
-			if w != nil {
-				s.judgePSNested(w.nested, env, depth, baseDir)
-				if w.value != nil {
-					s.judgePSNested(w.value.nested, env, depth, baseDir)
+			upFetch = upFetch || env.fetchedWord(e.value)
+		case !e.command:
+			s.judgePSNested(e.nested, env, depth, baseDir)
+			s.literalNames(e.residual, baseDir)
+			prev = psListed{}
+		default:
+			for _, w := range append([]*psWord{e.name}, e.args...) {
+				if w != nil {
+					s.judgePSNested(w.nested, env, depth, baseDir)
+					if w.value != nil {
+						s.judgePSNested(w.value.nested, env, depth, baseDir)
+					}
 				}
 			}
-		}
-		for _, r := range e.redirs {
-			if r.target == nil {
-				continue
+			for _, r := range e.redirs {
+				if r.target == nil {
+					continue
+				}
+				s.judgePSNested(r.target.nested, env, depth, baseDir)
+				target, ok := env.resolve(r.target)
+				pos := guardWrite
+				if r.op == "<" {
+					pos = guardRead
+				}
+				s.checkRedirTarget(baseDir, target, ok, pos)
 			}
-			s.judgePSNested(r.target.nested, env, depth, baseDir)
-			target, ok := env.resolve(r.target)
-			pos := guardWrite
-			if r.op == "<" {
-				pos = guardRead
-			}
-			s.checkRedirTarget(baseDir, target, ok, pos)
+			prev = s.judgePSCommand(e, env, prev, depth, baseDir)
 		}
-		prev = s.judgePSCommand(e, env, prev, depth, baseDir)
+		upFetch = upFetch || psElemFetches(e)
 	}
 }
 
@@ -301,9 +422,58 @@ func psRunsText(e *psElem, env *psEnv) bool {
 	return ok && psCommandName(name) == "invoke-expression"
 }
 
-// judgePSCommand judges one command invocation and returns the paths it lists when it is get-childitem or
-// get-item (what a following remove-item deletes).
-func (s *scan) judgePSCommand(e *psElem, env *psEnv, prev []string, depth int, baseDir string) []string {
+// psWordText is the literal text of a word, for the name scan.
+func psWordText(w *psWord) string {
+	if w == nil {
+		return ""
+	}
+	t := w.param + " " + literalParts(w.parts)
+	if w.value != nil {
+		t += " " + literalParts(w.value.parts)
+	}
+	return t
+}
+
+// psScriptsText is the literal text of the commands and values in nested scripts, for the name scan of a value
+// computed from them ("(Join-Path $root '.env')").
+func psScriptsText(scs []*psScript, t *psText) {
+	for _, sc := range scs {
+		for _, st := range sc.stmts {
+			t.bare += " " + st.residual.bare
+			t.strs = append(t.strs, st.residual.strs...)
+			if st.value != nil {
+				t.strs = append(t.strs, literalParts(st.value.parts))
+			}
+			for _, e := range st.elems {
+				t.bare += " " + e.residual.bare
+				t.strs = append(t.strs, e.residual.strs...)
+				if e.value != nil {
+					t.strs = append(t.strs, literalParts(e.value.parts))
+				}
+				for _, w := range append([]*psWord{e.name}, e.args...) {
+					if w != nil {
+						t.strs = append(t.strs, psWordText(w))
+						psScriptsText(w.nested, t)
+					}
+				}
+				psScriptsText(e.nested, t)
+			}
+			psScriptsText(st.nested, t)
+		}
+	}
+}
+
+// psPathCommand reports a command whose operands are files it reads or writes.
+func psPathCommand(name string) bool {
+	return psSecretReaders[name] || isSecretAccessCommand(name, "")
+}
+
+// psPureReaders only read the files they are given, and read every file a -Filter or -Include picks.
+var psPureReaders = map[string]bool{"get-content": true, "select-string": true, "format-hex": true, "import-csv": true}
+
+// judgePSCommand judges one command invocation and returns what it lists when it is get-childitem or get-item
+// (what a following command is given).
+func (s *scan) judgePSCommand(e *psElem, env *psEnv, prev psListed, depth int, baseDir string) psListed {
 	rawName, nameOK := env.resolve(e.name)
 	if !nameOK {
 		// A command whose name is not known: its words are checked for protected names only (literal-only), and a
@@ -311,41 +481,42 @@ func (s *scan) judgePSCommand(e *psElem, env *psEnv, prev []string, depth int, b
 		if !s.disabled["pipe-to-shell"] && psSinkElem(e, env) && psElemFetches(e) {
 			s.add(&ruleFinding{RuleID: "pipe-to-shell", Reason: "running downloaded text as a script block is blocked", ActionKey: "pipe-to-shell"})
 		}
+		var t psText
 		for _, w := range e.args {
-			if v, ok := env.resolve(w); ok {
-				s.literalNames(psQuote(v), baseDir)
-			}
+			t.strs = append(t.strs, psWordText(w))
 		}
-		return nil
+		s.literalNames(t, baseDir)
+		return psListed{}
 	}
 	name := psCommandName(rawName)
 	args, ok, info := psArgs(name, e.args, env)
 
 	switch name {
 	case "invoke-expression":
-		if !s.disabled["pipe-to-shell"] {
-			for _, w := range e.args {
-				if psTextFetches(w.src) || psScriptsFetch(w.nested) {
-					s.add(&ruleFinding{RuleID: "pipe-to-shell", Reason: "running downloaded text with Invoke-Expression is blocked", ActionKey: "pipe-to-shell"})
-					break
-				}
+		for _, w := range e.args {
+			if !s.disabled["pipe-to-shell"] && env.fetchedWord(w) {
+				s.add(&ruleFinding{RuleID: "pipe-to-shell", Reason: "running downloaded text with Invoke-Expression is blocked", ActionKey: "pipe-to-shell"})
+			}
+			text := w
+			if w.param != "" {
+				text = w.value
+			}
+			if text != nil {
+				v, _ := env.resolve(text)
+				s.evalPowerShell(v, env, depth+1, baseDir)
 			}
 		}
-		for i, a := range args {
-			if ok[i] && !strings.HasPrefix(a, "-") {
-				s.evalPowerShell(a, depth+1, baseDir)
-			}
-		}
+		return psListed{}
 	case "start-process":
-		if argv, argvOK, found := psStartProcess(e.args, env); found {
-			s.evalUnwrappedCommand(argv[0], argv[1:], argvOK[1:], copyEnvUpper(env.env), map[string]string{}, depth, baseDir, DialectPowerShell)
-			return nil
+		fargs, fok := psStartProcessArgs(e.args, env)
+		if argv, argvOK, found := startProcessCommand(fargs, fok, true); found {
+			s.runCommand(argv[0], argv[1:], argvOK[1:], env.env, depth, baseDir)
+			return psListed{}
 		}
 	case "remove-item":
-		if len(info.operands) == 0 && len(prev) > 0 {
-			args = append(args, prev...)
-			for range prev {
-				ok = append(ok, true)
+		if len(info.operands) == 0 && !prev.filtered {
+			for _, p := range prev.paths {
+				args, ok = append(args, p), append(ok, true)
 			}
 		}
 		for _, a := range info.operands {
@@ -353,29 +524,120 @@ func (s *scan) judgePSCommand(e *psElem, env *psEnv, prev []string, depth int, b
 				delete(env.env, strings.ToUpper(strings.TrimLeft(l[4:], `\/`)))
 			}
 		}
+	case "set-item", "new-item", "set-content", "add-content":
+		if n, v, isEnv := psEnvItem(e.args, env); isEnv {
+			env.env[n] = v
+		}
 	}
-	s.evalUnwrappedCommand(name, args, ok, copyEnvUpper(env.env), map[string]string{}, depth, baseDir, DialectPowerShell)
+	if psPureReaders[name] {
+		if len(info.operands) == 0 {
+			for _, p := range append(prev.paths, prev.names...) {
+				args, ok = append(args, p), append(ok, true)
+			}
+		}
+		for _, n := range info.names {
+			args, ok = append(args, n), append(ok, true)
+		}
+	}
+	s.runCommand(name, args, ok, env.env, depth, baseDir)
 	// On Linux and macOS these names are not aliases: they run the system's own program. Both readings are judged.
 	if raw := strings.ToLower(strings.TrimSpace(rawName)); psUnixNative[raw] {
 		nargs, nok, _ := psArgs(raw, e.args, env)
-		s.evalUnwrappedCommand(raw, nargs, nok, copyEnvUpper(env.env), map[string]string{}, depth, baseDir, DialectPowerShell)
+		s.runCommand(raw, nargs, nok, env.env, depth, baseDir)
 	}
-	if (name == "get-childitem" || name == "get-item") && !info.filtered {
-		return info.operands
+	// An operand computed from values not known ("(Join-Path $root '.env')", "$dir\.env") is checked for the
+	// names it is made of.
+	if psPathCommand(name) {
+		var t psText
+		for _, w := range e.args {
+			if v := w.value; w.param == "" || v != nil {
+				if v == nil {
+					v = w
+				}
+				if _, known := env.resolve(v); !known {
+					t.strs = append(t.strs, literalParts(v.parts))
+					psScriptsText(v.nested, &t)
+				}
+			}
+		}
+		s.literalNames(t, baseDir)
 	}
-	return nil
+	if name == "get-childitem" || name == "get-item" {
+		return psListed{paths: info.operands, names: info.names, filtered: info.filtered}
+	}
+	return psListed{}
 }
 
-func copyEnvUpper(m map[string]string) map[string]string {
-	out := make(map[string]string, len(m))
-	for k, v := range m {
-		out[k] = v
+// psEnvItem reads Set-Item, New-Item, Set-Content and Add-Content on the environment drive ("Env:NAME", or -Path
+// Env: -Name NAME): the variable and the value it gets. isEnv is false for any other path.
+func psEnvItem(words []*psWord, env *psEnv) (name, value string, isEnv bool) {
+	var pos []string
+	path, nameParam, val := "", "", ""
+	takeNext := ""
+	for _, w := range words {
+		v, _ := env.resolve(w)
+		if takeNext != "" {
+			switch takeNext {
+			case "path":
+				path = v
+			case "name":
+				nameParam = v
+			case "value":
+				val = v
+			}
+			takeNext = ""
+			continue
+		}
+		if w.param == "" {
+			pos = append(pos, v)
+			continue
+		}
+		p := strings.ToLower(strings.TrimPrefix(w.param, "-"))
+		kind := ""
+		switch {
+		case p == "lp" || p == "pspath" || len(p) >= 2 && (strings.HasPrefix("path", p) || strings.HasPrefix("literalpath", p)):
+			kind = "path"
+		case len(p) >= 1 && strings.HasPrefix("name", p):
+			kind = "name"
+		case len(p) >= 1 && strings.HasPrefix("value", p):
+			kind = "value"
+		default:
+			continue
+		}
+		if w.value != nil {
+			wv, _ := env.resolve(w.value)
+			switch kind {
+			case "path":
+				path = wv
+			case "name":
+				nameParam = wv
+			default:
+				val = wv
+			}
+			continue
+		}
+		takeNext = kind
 	}
-	return out
+	if path == "" && len(pos) > 0 {
+		path, pos = pos[0], pos[1:]
+	}
+	if val == "" && len(pos) > 0 {
+		val = pos[0]
+	}
+	l := strings.ToLower(path)
+	rest, ok := strings.CutPrefix(l, "env:")
+	if !ok {
+		return "", "", false
+	}
+	n := strings.TrimLeft(path[len(path)-len(rest):], `\/`)
+	if n == "" {
+		n = nameParam
+	}
+	if n == "" {
+		return "", "", false
+	}
+	return strings.ToUpper(n), val, true
 }
-
-// psQuote wraps a value so the literal-name scan reads it as one quoted token.
-func psQuote(v string) string { return "'" + strings.ReplaceAll(v, "'", " ") + "'" }
 
 // psAliases are PowerShell's built-in aliases for the commands the rules know, as Windows PowerShell 5.1 and
 // PowerShell 7 define them (Get-Alias). curl, wget and sc are left alone: they are aliases in 5.1 only.
@@ -387,7 +649,7 @@ var psAliases = map[string]string{
 	"cat": "get-content", "gc": "get-content", "type": "get-content",
 	"ac": "add-content", "clc": "clear-content", "ni": "new-item", "tee": "tee-object",
 	"cd": "set-location", "chdir": "set-location", "sl": "set-location", "pushd": "push-location", "popd": "pop-location",
-	"ls": "get-childitem", "dir": "get-childitem", "gci": "get-childitem", "gi": "get-item",
+	"ls": "get-childitem", "dir": "get-childitem", "gci": "get-childitem", "gi": "get-item", "si": "set-item",
 	"iwr": "invoke-webrequest", "irm": "invoke-restmethod", "iex": "invoke-expression", "icm": "invoke-command",
 	"saps": "start-process", "start": "start-process",
 	"echo": "write-output", "write": "write-output", "sls": "select-string", "fhx": "format-hex",
@@ -401,6 +663,18 @@ var psUnixNative = map[string]bool{
 	"ls": true, "man": true, "mount": true, "mv": true, "ps": true, "rm": true, "rmdir": true, "sleep": true,
 	"sort": true, "start": true, "tee": true, "write": true,
 }
+
+// psSecretReaders are the PowerShell commands, besides the readers bash text shares (isSecretAccessCommand), that
+// read or copy a file they are given: they join the secret-file rule for PowerShell text only.
+var psSecretReaders = map[string]bool{
+	"select-string": true, "copy-item": true, "move-item": true, "rename-item": true, "remove-item": true,
+	"set-content": true, "add-content": true, "clear-content": true, "out-file": true, "new-item": true,
+	"tee-object": true, "format-hex": true, "import-csv": true, "compress-archive": true,
+	"invoke-webrequest": true, "invoke-restmethod": true,
+}
+
+// psFormatCommands format or wipe a volume.
+var psFormatCommands = map[string]bool{"format-volume": true, "clear-disk": true}
 
 // psCommandName is the name the rules know a PowerShell command by: lower case, an alias replaced by its command,
 // a path and a program extension removed.
@@ -443,7 +717,21 @@ func psParamIs(prefix string, names []string) bool {
 // psArgInfo is what psArgs learned about a command's words.
 type psArgInfo struct {
 	operands []string // literal operands (not parameters or their dropped values)
+	names    []string // the values of -Filter and -Include: names it picks
 	filtered bool     // -Filter, -Include or -Exclude narrows what it lists
+}
+
+// psProviderPrefixes name the file system provider before a path ("FileSystem::C:\").
+var psProviderPrefixes = []string{"microsoft.powershell.core\\filesystem::", "filesystem::"}
+
+func stripPSProvider(t string) string {
+	l := strings.ToLower(t)
+	for _, p := range psProviderPrefixes {
+		if strings.HasPrefix(l, p) {
+			return t[len(p):]
+		}
+	}
+	return t
 }
 
 // psArgs turns a command's words into the argument list the rules read. A cmdlet's "-Name:value" becomes "-Name"
@@ -457,25 +745,37 @@ func psArgs(name string, words []*psWord, env *psEnv) ([]string, []bool, psArgIn
 	var info psArgInfo
 	cmdlet := isCmdlet(name)
 	whatIf := false
-	skipNext, dropping := false, false
+	skipNext, dropping, naming := false, false, false
 	emit := func(t string, k bool) { args = append(args, t); ok = append(ok, k) }
 	operand := func(w *psWord) {
 		t, k := env.resolve(w)
+		t = stripPSProvider(t)
 		emit(t, k)
 		if k {
 			info.operands = append(info.operands, t)
 		}
 	}
+	name1 := func(w *psWord) {
+		if v, k := env.resolve(w); k {
+			info.names = append(info.names, v)
+		}
+	}
 	for _, w := range words {
 		if skipNext && w.param == "" {
 			skipNext, dropping = false, true
+			if naming {
+				name1(w)
+			}
 			continue
 		}
 		skipNext = false
 		if dropping && w.comma {
+			if naming {
+				name1(w)
+			}
 			continue
 		}
-		dropping = false
+		dropping, naming = false, false
 		if w.param == "" {
 			operand(w)
 			continue
@@ -496,12 +796,15 @@ func psArgs(name string, words []*psWord, env *psEnv) ([]string, []bool, psArgIn
 		}
 		if len(pname) >= 3 && (strings.HasPrefix("filter", pname) || strings.HasPrefix("include", pname) || strings.HasPrefix("exclude", pname)) {
 			info.filtered = true
+			naming = !strings.HasPrefix("exclude", pname)
 		}
 		dropValue := len(pname) >= 2 && !psParamIs(pname, psPathParams) && psParamIs(pname, psDroppedParams)
 		valueAfter := func() {
 			switch {
 			case w.value == nil && dropValue:
 				skipNext = true
+			case w.value != nil && naming:
+				name1(w.value)
 			case w.value != nil && switchVal == "" && !dropValue:
 				operand(w.value)
 			}
@@ -540,94 +843,114 @@ func psArgs(name string, words []*psWord, env *psEnv) ([]string, []bool, psArgIn
 	return args, ok, info
 }
 
-// psStartProcess reads Start-Process: the program is -FilePath or the first positional word, its arguments
-// -ArgumentList or the second. PowerShell joins the elements of -ArgumentList with blanks into one command line,
-// which the program splits again (windowsArgv).
-func psStartProcess(words []*psWord, env *psEnv) ([]string, []bool, bool) {
-	file, fileOK := "", true
-	var list []string
-	listOK := true
-	positional := 0
-	takeList := func(i int) int {
-		for j := i; j < len(words); j++ {
-			if j > i && !words[j].comma {
-				return j - 1
-			}
-			v, k := env.resolve(words[j])
-			list = append(list, v)
-			listOK = listOK && k
-		}
-		return len(words) - 1
-	}
-	for i := 0; i < len(words); i++ {
-		w := words[i]
-		if w.param == "" {
-			if w.comma {
-				continue
-			}
-			switch positional {
-			case 0:
-				file, fileOK = env.resolve(w)
-			case 1:
-				i = takeList(i)
-			}
-			positional++
-			continue
-		}
-		p := strings.ToLower(strings.TrimPrefix(w.param, "-"))
-		switch {
-		case p == "path" || p == "pspath" || len(p) >= 1 && strings.HasPrefix("filepath", p):
-			if w.value != nil {
-				file, fileOK = env.resolve(w.value)
-			} else if i+1 < len(words) {
-				i++
-				file, fileOK = env.resolve(words[i])
-			}
-		case p == "args" || len(p) >= 1 && strings.HasPrefix("argumentlist", p):
+// psStartProcessArgs spells Start-Process's words for startProcessCommand: parameters as "-name" followed by their
+// value, and an array ("a,b") as one argument whose elements are joined by blanks, as PowerShell joins
+// -ArgumentList into one command line.
+func psStartProcessArgs(words []*psWord, env *psEnv) ([]string, []bool) {
+	var args []string
+	var ok []bool
+	for _, w := range words {
+		if w.param != "" {
+			args, ok = append(args, strings.ToLower(w.param)), append(ok, true)
 			if w.value != nil {
 				v, k := env.resolve(w.value)
-				list = append(list, v)
-				listOK = listOK && k
-			} else if i+1 < len(words) {
-				i = takeList(i + 1)
+				args, ok = append(args, v), append(ok, k)
 			}
-		case w.value != nil:
-		case strings.HasPrefix("wait", p), strings.HasPrefix("nonewwindow", p), p == "nnw", strings.HasPrefix("passthru", p),
-			strings.HasPrefix("usenewenvironment", p), strings.HasPrefix("loaduserprofile", p), p == "lup",
-			strings.HasPrefix("whatif", p), strings.HasPrefix("confirm", p):
-		default:
-			i++ // -WorkingDirectory, -WindowStyle, -Verb, -Redirect*, -Credential, -Environment: a value follows
+			continue
 		}
+		v, k := env.resolve(w)
+		if w.comma && len(args) > 0 {
+			args[len(args)-1] += " " + v
+			ok[len(ok)-1] = ok[len(ok)-1] && k
+			continue
+		}
+		args, ok = append(args, v), append(ok, k)
 	}
-	if file == "" {
-		return nil, nil, false
+	return args, ok
+}
+
+// runCommand judges a command that PowerShell or cmd.exe text runs, as Windows runs it: wrappers are taken off, a
+// launcher's program is judged in its place, what pwsh -Command and cmd /c run is read in their own dialect, and
+// what a POSIX shell's -c runs is read as bash. A value not known stays opaque inside the text it is part of: the
+// rest of the text is read all the same. This is the one place the PowerShell front-end meets the rules
+// (commandRules).
+func (s *scan) runCommand(cmd string, args []string, ok []bool, assigns map[string]string, depth int, baseDir string) {
+	assigns = copyEnv(assigns)
+	usedXargs := false
+	for step := 0; step < maxWrapperDepth; step++ {
+		if !s.spend(psCostCommand + psCostWord*len(args)) {
+			return
+		}
+		norm := normalizeCommandName(cmd)
+		if wrapperCommands[norm] {
+			if norm == "env" {
+				s.evalEnvSplitStrings(args, ok, assigns, depth, baseDir)
+			}
+			usedXargs = usedXargs || norm == "xargs"
+			next, nargs, nok, extra, handled := stripWrapper(norm, args, ok)
+			for k, v := range extra {
+				assigns[k] = v
+			}
+			if !handled || next == "" {
+				return
+			}
+			cmd, args, ok = next, nargs, nok
+			continue
+		}
+		switch norm {
+		case "pwsh", "powershell":
+			s.psCLI(norm, args, ok, assigns, depth, baseDir)
+			return
+		case "cmd":
+			if line, found := cmdLine(args); found {
+				s.evalCmdText(line, assigns, depth+1, baseDir)
+			}
+			return
+		}
+		if argv, argvOK, found := innerCommand(norm, args, ok); found {
+			switch {
+			case !argvOK[0]:
+				s.literalNames(psText{strs: argv}, baseDir)
+				return
+			case len(argv) == 1 && strings.ContainsAny(argv[0], " \t"):
+				s.evalCmdText(argv[0], assigns, depth+1, baseDir) // one word holding a command line: runas "..."
+				return
+			}
+			cmd, args, ok = argv[0], argv[1:], argvOK[1:]
+			continue
+		}
+		if subshellCommands[norm] {
+			if inline, _, hasInline := extractSubshellInline(norm, args, ok); hasInline && s.spend(psCostBash*len(inline)) {
+				s.evalShell(inline, copyEnv(assigns), depth+1, baseDir)
+			}
+		}
+		if usedXargs && !s.disabled["destructive-fs"] && isXargsRecursiveDeleteWithoutSafeTarget(norm, args) {
+			s.add(&ruleFinding{
+				RuleID:    "destructive-fs",
+				Reason:    fmt.Sprintf("xargs feeding stdin paths into recursive delete (%s) is blocked", norm),
+				ActionKey: "xargs:" + norm,
+			})
+		}
+		s.commandRules(cmd, args, assigns, baseDir)
+		return
 	}
-	argv := []string{file}
-	oks := []bool{fileOK}
-	for _, a := range windowsArgv(strings.Join(list, " ")) {
-		argv = append(argv, a)
-		oks = append(oks, listOK)
-	}
-	return argv, oks, true
+	s.add(&ruleFinding{
+		RuleID:    "indirect-shell-exec",
+		Reason:    "command wrapper nesting exceeded safety depth",
+		ActionKey: "indirect-shell-exec:depth",
+	})
 }
 
 // psCLI judges what pwsh or powershell.exe runs: the text after -Command (several words are joined, as the
 // program does), an -EncodedCommand (base64 of UTF-16LE text), or for powershell.exe the first positional word and
-// what follows. -File runs a script, a program outside the analysis (ADR-0009 Decision 1).
-func (s *scan) psCLI(norm string, args []string, ok []bool, depth int, baseDir string) {
-	allOK := func(from int) bool {
-		for _, k := range ok[from:] {
-			if !k {
-				return false
-			}
-		}
-		return true
-	}
+// what follows. -File runs a script, a program outside the analysis (ADR-0009 Decision 1). The text runs in a new
+// process: no variables, the environment inherited.
+func (s *scan) psCLI(norm string, args []string, ok []bool, assigns map[string]string, depth int, baseDir string) {
 	for i := 0; i < len(args); i++ {
 		a := strings.ToLower(args[i])
 		if !strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "/") {
-			if norm == "powershell" && allOK(i) {
-				s.evalPowerShell(strings.Join(args[i:], " "), depth+1, baseDir)
+			if norm == "powershell" {
+				s.evalPowerShell(strings.Join(args[i:], " "), psChildEnv(assigns), depth+1, baseDir)
 			}
 			return
 		}
@@ -635,15 +958,15 @@ func (s *scan) psCLI(norm string, args []string, ok []bool, depth int, baseDir s
 		switch {
 		case p == "":
 			return
-		case strings.HasPrefix("command", p):
-			if i+1 < len(args) && args[i+1] != "-" && allOK(i+1) {
-				s.evalPowerShell(strings.Join(args[i+1:], " "), depth+1, baseDir)
+		case isPwshCommandParam("-" + p):
+			if i+1 < len(args) && args[i+1] != "-" {
+				s.evalPowerShell(strings.Join(args[i+1:], " "), psChildEnv(assigns), depth+1, baseDir)
 			}
 			return
 		case p == "e" || p == "ec" || len(p) >= 2 && strings.HasPrefix("encodedcommand", p):
 			if i+1 < len(args) && ok[i+1] {
 				if text, decoded := decodePSEncoded(args[i+1]); decoded {
-					s.evalPowerShell(text, depth+1, baseDir)
+					s.evalPowerShell(text, psChildEnv(assigns), depth+1, baseDir)
 				}
 			}
 			return
@@ -676,16 +999,45 @@ func decodePSEncoded(v string) (string, bool) {
 	return string(utf16.Decode(u)), true
 }
 
+// cmdLine is the command line cmd.exe runs for "cmd /c ...": the words after /c (or /k, /r) joined as PowerShell
+// passes them (a word holding a blank is quoted), and cmd's own rule applied: a line that starts with a quote loses
+// that quote and the last one.
+func cmdLine(args []string) (string, bool) {
+	for i, a := range args {
+		if l := strings.ToLower(a); l != "/c" && l != "/k" && l != "/r" {
+			continue
+		}
+		words := make([]string, 0, len(args)-i-1)
+		for _, w := range args[i+1:] {
+			if strings.ContainsAny(w, " \t") && !strings.HasPrefix(w, `"`) {
+				w = `"` + w + `"`
+			}
+			words = append(words, w)
+		}
+		line := strings.Join(words, " ")
+		if strings.HasPrefix(line, `"`) {
+			if j := strings.LastIndex(line, `"`); j > 0 {
+				line = line[1:j] + line[j+1:]
+			}
+		}
+		return line, true
+	}
+	return "", false
+}
+
 // evalCmdText judges cmd.exe text met inside PowerShell (cmd /c "..."): statements split on unquoted &, &&, ||, |
 // and newlines, words on blanks with double quotes grouping and ^ escaping, SET NAME=value kept for later git
 // commands, redirection targets checked. A statement that starts a block or a keyword (if, for, call, a
 // parenthesis) is checked for protected names only.
-func (s *scan) evalCmdText(text string, depth int, baseDir string) {
-	if depth > maxASTDepth {
-		s.literalNames(text, baseDir)
+func (s *scan) evalCmdText(text string, assigns map[string]string, depth int, baseDir string) {
+	if !s.spend(len(text)) {
 		return
 	}
-	assigns := map[string]string{}
+	if depth > maxASTDepth {
+		s.literalNames(psText{strs: []string{text}}, baseDir)
+		return
+	}
+	assigns = copyEnv(assigns)
 	for _, stmt := range splitCmdStatements(text) {
 		words, redirs := cmdWords(stmt)
 		for _, r := range redirs {
@@ -693,7 +1045,7 @@ func (s *scan) evalCmdText(text string, depth int, baseDir string) {
 			if r.read {
 				pos = guardRead
 			}
-			s.checkRedirTarget(baseDir, r.target, !strings.Contains(r.target, "%"), pos)
+			s.checkRedirTarget(baseDir, r.target, !cmdUnknown(r.target), pos)
 		}
 		if len(words) == 0 {
 			continue
@@ -706,15 +1058,29 @@ func (s *scan) evalCmdText(text string, depth int, baseDir string) {
 			}
 			continue
 		case first == "if" || first == "for" || first == "call" || strings.HasPrefix(first, "("):
-			s.literalNames(psQuote(stmt), baseDir)
+			s.literalNames(psText{strs: []string{stmt}}, baseDir)
 			continue
 		}
 		oks := make([]bool, len(words)-1)
 		for i, w := range words[1:] {
-			oks[i] = !strings.Contains(w, "%") && !strings.Contains(w, "!")
+			oks[i] = !cmdUnknown(w)
 		}
-		s.evalUnwrappedCommand(strings.TrimPrefix(words[0], "@"), words[1:], oks, copyEnvUpper(assigns), map[string]string{}, depth+1, baseDir, dialectCmd)
+		s.runCommand(strings.TrimPrefix(words[0], "@"), words[1:], oks, assigns, depth+1, baseDir)
 	}
+}
+
+// cmdUnknown reports a cmd word whose value is not known: a %variable%, a !delayed! one, or a PowerShell value
+// that was not known when the line was made ("$name", "$(...)").
+func cmdUnknown(w string) bool {
+	if strings.ContainsAny(w, "%!") {
+		return true
+	}
+	for i := 0; i+1 < len(w); i++ {
+		if c := rune(w[i+1]); w[i] == '$' && (unicode.IsLetter(c) || c == '(' || c == '{') {
+			return true
+		}
+	}
+	return false
 }
 
 func splitCmdStatements(text string) []string {
@@ -812,20 +1178,32 @@ func cmdWords(stmt string) ([]string, []cmdRedir) {
 // literalNames is the literal-name scan (ADR-0009 Decision 3): text the front-end does not read is denied when one
 // of its literal words names a secret file (secret-file-access) or one of the guard's own files or the override
 // tokens (override-tamper), and otherwise allowed. Only names count: a link or a variable that leads there is not
-// seen (SECURITY.md).
-func (s *scan) literalNames(text, baseDir string) {
-	if strings.TrimSpace(text) == "" {
+// seen (SECURITY.md). A string's value is one token: its quotes are never written back and read again.
+func (s *scan) literalNames(t psText, baseDir string) {
+	if t.empty() {
 		return
 	}
-	if hit, ok := findInlineSecretReference("powershell", text, baseDir, s.pol.ExtraSecretPaths); ok {
-		s.add(&ruleFinding{
-			RuleID:    ruleSecretFileAccess,
-			Reason:    fmt.Sprintf("PowerShell text opskit does not parse names secret material (%s)", hit),
-			ActionKey: "secret:powershell:" + hit,
-			Guidance:  "use 'opskit exec-env' or safe template files (.env.example) instead of reading plaintext secrets",
-		})
+	toks := scanInlineSnippetTokens("powershell", t.bare)
+	n := len(t.bare)
+	for _, v := range t.strs {
+		toks = append(toks, inlineToken{text: v, quoted: true})
+		n += len(v)
 	}
-	for _, tok := range scanInlineSnippetTokens("powershell", text) {
+	if !s.spend(n + psCostName*len(toks)) {
+		return
+	}
+	for _, tok := range toks {
+		if hit, ok := inlineSecretToken(tok, baseDir, s.pol.ExtraSecretPaths); ok {
+			s.add(&ruleFinding{
+				RuleID:    ruleSecretFileAccess,
+				Reason:    fmt.Sprintf("PowerShell text opskit does not parse names secret material (%s)", hit),
+				ActionKey: "secret:powershell:" + hit,
+				Guidance:  "use 'opskit exec-env' or safe template files (.env.example) instead of reading plaintext secrets",
+			})
+			break
+		}
+	}
+	for _, tok := range toks {
 		cands := []string{strings.TrimSpace(tok.text)}
 		if tok.quoted {
 			cands = append(cands, splitInlineSubTokens(tok.text)...)

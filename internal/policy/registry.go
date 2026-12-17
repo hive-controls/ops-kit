@@ -31,6 +31,8 @@ func (m ruleMeta) permanent() bool { return !m.Overridable && !m.Disableable }
 var ruleTable = []ruleMeta{
 	{ID: ruleSecretFileAccess},
 	{ID: ruleOverrideTamper},
+	// analysis-budget refuses a command too large to read in full (ADR-0009 Decision 6): never released.
+	{ID: ruleAnalysisBudget},
 	{ID: "destructive-fs", Overridable: true, Disableable: true},
 	{ID: "git-destructive-worktree", Overridable: true, Disableable: true},
 	{ID: "git-force-push", Overridable: true, Disableable: true},

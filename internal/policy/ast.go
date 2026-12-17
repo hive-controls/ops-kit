@@ -48,6 +48,12 @@ type scan struct {
 	canons    map[string]*paths.Canonicalizer
 	cwdMoved  bool // a cd or pushd ran earlier in the call: later relative paths have no known place
 
+	// psNames: the call's text is PowerShell, so its cmdlet names join the rule tables (psSecretReaders and the
+	// like); a bash call never sees them. work is what reading PowerShell has spent of psBudget.
+	psNames    bool
+	work       int
+	overBudget bool
+
 	findings []ruleFinding
 	seen     map[string]bool
 }
@@ -328,13 +334,10 @@ func (s *scan) evalCallExpr(call *syntax.CallExpr, env map[string]string, depth 
 		return
 	}
 
-	s.evalUnwrappedCommand(resolvedArgs[0], resolvedArgs[1:], argOK[1:], localAssigns, env, depth, baseDir, DialectBash)
+	s.evalUnwrappedCommand(resolvedArgs[0], resolvedArgs[1:], argOK[1:], localAssigns, env, depth, baseDir)
 }
 
-// evalUnwrappedCommand strips wrappers and launchers from one command and judges what runs. d is the dialect of
-// the text the command came from: from PowerShell (and cmd text inside it) a nested text is read in its runner's
-// dialect and a value that cannot be known is left unjudged (Dialect.byRunner); from bash, as before.
-func (s *scan) evalUnwrappedCommand(cmdName string, args []string, argOK []bool, assigns, env map[string]string, depth int, baseDir string, d Dialect) {
+func (s *scan) evalUnwrappedCommand(cmdName string, args []string, argOK []bool, assigns, env map[string]string, depth int, baseDir string) {
 	curCmd := cmdName
 	curArgs := args
 	curOK := argOK
@@ -343,7 +346,7 @@ func (s *scan) evalUnwrappedCommand(cmdName string, args []string, argOK []bool,
 
 	for step := 0; step < maxWrapperDepth; step++ {
 		norm := normalizeCommandName(curCmd)
-		if norm == "env" && !d.byRunner() {
+		if norm == "env" {
 			s.evalEnvSplitStrings(curArgs, curOK, env, depth, baseDir)
 		}
 		if wrapperCommands[norm] {
@@ -363,16 +366,10 @@ func (s *scan) evalUnwrappedCommand(cmdName string, args []string, argOK []bool,
 			continue
 		}
 
-		if d.byRunner() && (norm == "pwsh" || norm == "powershell") {
-			s.psCLI(norm, curArgs, curOK, depth, baseDir)
-			s.commandRules(curCmd, curArgs, curAssigns, baseDir)
-			return
-		}
-
 		// A launcher, or `cmd /c` / PowerShell -Command given several words, runs the rest as a command of its own.
 		if argv, argvOK, found := innerCommand(norm, curArgs, curOK); found {
 			if !argvOK[0] {
-				if !s.disabled["indirect-shell-exec"] && !d.byRunner() {
+				if !s.disabled["indirect-shell-exec"] {
 					s.add(&ruleFinding{
 						RuleID:    "indirect-shell-exec",
 						Reason:    fmt.Sprintf("%s runs a command whose name cannot be read in advance", norm),
@@ -382,26 +379,14 @@ func (s *scan) evalUnwrappedCommand(cmdName string, args []string, argOK []bool,
 				return
 			}
 			if len(argv) == 1 && strings.ContainsAny(argv[0], " \t") {
-				if d.byRunner() {
-					s.evalCmdText(argv[0], depth+1, baseDir)
-				} else {
-					s.evalShell(argv[0], copyEnv(env), depth+1, baseDir) // one word holding a command line: runas "..."
-				}
+				s.evalShell(argv[0], copyEnv(env), depth+1, baseDir) // one word holding a command line: runas "..."
 				return
 			}
 			curCmd, curArgs, curOK = argv[0], argv[1:], argvOK[1:]
 			continue
 		}
 
-		if subshellCommands[norm] && d.byRunner() {
-			if inline, isStatic, hasInline := extractSubshellInline(norm, curArgs, curOK); hasInline && isStatic && norm != "eval" {
-				if norm == "cmd" {
-					s.evalCmdText(inline, depth+1, baseDir)
-				} else {
-					s.evalShell(inline, copyEnv(env), depth+1, baseDir)
-				}
-			}
-		} else if subshellCommands[norm] {
+		if subshellCommands[norm] {
 			if inline, isStatic, hasInline := extractSubshellInline(norm, curArgs, curOK); hasInline {
 				if !isStatic && !s.disabled["indirect-shell-exec"] {
 					s.add(&ruleFinding{
