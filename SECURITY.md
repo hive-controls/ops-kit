@@ -28,11 +28,11 @@ The installers and `opskit upgrade` check the SHA-256 only; they do not check th
 
 It protects three kinds of target. The threat model is in [ADR-0009](docs/adr/0009-policy-floor-shell-analysis.md), Decision 1.
 
-- **The guard's own files and the commands that grant approvals** (rule `override-tamper`): its override tokens, its trust ledgers and the local daemon's token (limit 9). An agent tool call may not run `opskit override`, `opskit hook trust`, `opskit git-gate trust`, `opskit fleet trust` or `opskit room owner`, however it is wrapped. Asking for their `--help`, and text that only mentions them (`echo`, `grep`, a commit message), are allowed. This rule is permanent: no override and no repository setting releases it. The wrappers it sees through are listed in [commands only a person can run](#details-commands-only-a-person-can-run).
+- **The guard's own files and the commands that grant approvals** (rule `override-tamper`): its override tokens, its trust ledgers, the phone-approval files and the local daemon's token (limit 9). An agent tool call may not run `opskit override`, `opskit hook trust`, `opskit git-gate trust`, `opskit fleet trust`, `opskit approvals trust` or `opskit room owner`, however it is wrapped. Asking for their `--help`, and text that only mentions them (`echo`, `grep`, a commit message), are allowed. This rule is permanent: no override and no repository setting releases it. The wrappers it sees through are listed in [commands only a person can run](#details-commands-only-a-person-can-run).
 - **Secret files** such as `.env` files, private keys, cloud credential files and `settings.local.json` (rule `secret-file-access`). This rule is permanent too. For shell commands it covers only a fixed list of reader commands (limit 8).
 - **Destructive operations**, each with its own rule: a recursive delete of a [protected delete target](#details-protected-delete-targets) such as a root, the home directory, a system folder, the repository itself or its `.git` folder (`rm -rf src` is allowed), formatting a disk or writing to a raw device, force pushes, deleting a protected branch, a direct push to a protected branch, skipping git hooks, destructive working-tree commands such as `git reset --hard`, a download piped into a shell or interpreter, and shell text the analyser cannot parse or that starts another shell. A single-use override releases each of these. A repository's own config can ask to switch most of them off; that takes effect only once a human has approved it at a terminal on this machine (limit 7).
 
-An override is single use and is bound to one rule and one action. It is minted by `opskit override`. That command, `opskit hook trust`, `opskit git-gate trust`, `opskit fleet trust` and `opskit room owner` run only for a person at a terminal. They check that standard input is a terminal, that no known agent program is a parent process, and that the person types `yes`. [Details and what these checks do not cover](#details-commands-only-a-person-can-run).
+An override is single use and is bound to one rule and one action. It is minted by `opskit override`. That command, `opskit hook trust`, `opskit git-gate trust`, `opskit fleet trust`, `opskit approvals trust` and `opskit room owner` run only for a person at a terminal. They check that standard input is a terminal, that no known agent program is a parent process, and that the person types `yes`. [Details and what these checks do not cover](#details-commands-only-a-person-can-run).
 
 `opskit git-gate` is a separate check at `git commit` and `git push` time. It looks at the staged content of a commit and, for a public repository or when you configure a private word list, at everything a push would publish.
 
@@ -48,7 +48,7 @@ The floor is **not a sandbox**. It does not stop a determined human, and it does
 6. **Shell constructs not analysed.** The current analyser allows some shell text it cannot parse or does not recognise, unless a keyword check fires. ADR-0009 planned a walk that asks or denies on anything it does not understand; built and measured, it would ask too often, so it was dropped and today's reading stays, with small fixes. So a plainly written harmful command is the case the floor is built for, and a cleverly written one may pass. PowerShell is read by opskit's own reader: what it does not read is only checked for protected names. [Details](#details-powershell-limit-6).
 7. **A repository can ask to switch most rules off, and an agent can write that request.** The repository's own `.opskit.yaml` can switch off most destructive-command rules, allow direct pushes to a protected branch and turn git-gate off. Each takes effect only after a person approves exactly that setting at a terminal; until then it is ignored. A person who approves without reading the file approves whatever an agent wrote into it. [Details](#details-repository-settings-limit-7).
 8. **Secret reads through the shell are caught for a fixed list of commands.** `cat .env` and `Get-Content .env` are denied, but `sort .env` or `cut -d= -f1 .env` is allowed, because those commands are not on the list. A secret kept under an ordinary name is not seen. [Details](#details-secret-reads-limit-8).
-9. **The guard's files are protected for a fixed list of writer commands.** A command that is not on the list, and any program that writes files itself, can still change the override tokens, the trust ledgers and the daemon token. [Details](#details-the-guards-files-limit-9).
+9. **The guard's files are protected for a fixed list of writer commands.** A command that is not on the list, and any program that writes files itself, can still change the override tokens, the trust ledgers, the phone-approval files and the daemon token. [Details](#details-the-guards-files-limit-9).
 
 If you find a command that gets past the floor, please report it privately as above.
 
@@ -57,7 +57,7 @@ If you find a command that gets past the floor, please report it privately as ab
 Each part below says what is protected, how the check decides, and what is not covered.
 ### Details: commands only a person can run
 
-**What is protected.** Four commands grant what the floor withholds: `opskit override`, `opskit hook trust`, `opskit git-gate trust` (including `--policy`) and `opskit fleet trust`. An override they mint is single use and bound to one rule and one action. A fifth, `opskit room owner`, acts as the owner of a Cockpit's rooms with the admin token, in every one of its actions; it is one of the human-only commands and has the same checks.
+**What is protected.** Four commands grant what the floor withholds: `opskit override`, `opskit hook trust`, `opskit git-gate trust` (including `--policy`) and `opskit fleet trust`. An override they mint is single use and bound to one rule and one action. A fifth, `opskit room owner`, acts as the owner of a Cockpit's rooms with the admin token, in every one of its actions; it is one of the human-only commands and has the same checks. A sixth, `opskit approvals trust`, switches [phone approval](#phone-approval-built-off-and-unable-to-approve) on and lists the rules a phone may approve; it has the same checks too.
 
 **How it decides.** An agent tool call (rule `override-tamper`, permanent):
 
@@ -181,7 +181,7 @@ What an ordinary user owns under a system folder stays deletable: anything insid
 **What is protected** (rule `override-tamper`, permanent):
 
 - the override tokens; and
-- in the data directory: the trust ledgers (`trusted-hooks.json`, which also holds the policy approvals of limit 7, and `trusted-lifecycle-hooks.json`) and the daemon token (`daemon.token`).
+- in the data directory: the trust ledgers (`trusted-hooks.json`, which also holds the policy approvals of limit 7, and `trusted-lifecycle-hooks.json`), the daemon token (`daemon.token`), the phone-approval trust file (`approvals-trust.json`) and the phone-approval folder (`approvals`) with everything in it.
 
 **How it decides.** The hook works out which names a command writes, and where.
 
@@ -206,7 +206,8 @@ The same file names anywhere else, such as a test fixture, are allowed.
 
 A write is denied when the place is not known (a path behind a variable the hook cannot resolve, or a relative path after `cd` or `pushd` earlier in the same command) and:
 
-- its name is one of these names, a short name, or a glob that can match one; or
+- its name is one of these names, a short name, or a glob that can match one;
+- its path has a folder named `approvals` in it, or an earlier `cd` in the same command went into one (this also denies such a write in an unrelated folder of that name); or
 - its text names the data directory: its last two path names, or a variable that leads to it, such as `$OPSKIT_DATA_DIR` or `$XDG_DATA_HOME/ops-kit`.
 
 Reading is denied only for these files in the data directory, also through a glob there that can match one.
@@ -221,12 +222,23 @@ Reading is denied only for these files in the data directory, also through a glo
 - A file name produced by command substitution or by another program.
 - Deleting a parent of the data directory. That only deletes approvals, and `destructive-fs` judges it.
 
+## Phone approval: built, off and unable to approve
+
+[ADR-0008](docs/adr/0008-remote-approval-queue.md) describes letting a person approve one exact refused command from a phone. This version holds only the part that runs on the machine, and nothing can be approved by phone.
+
+- It is off unless a person runs `opskit approvals trust` in their own terminal (the checks in [commands only a person can run](#details-commands-only-a-person-can-run)). That writes `approvals-trust.json` in the data directory: phone approval switched on, and the rules a phone may approve (none by default).
+- No phone can be enrolled and no phone's answer can be checked, so phone approval is never `armed`. `opskit doctor` and `opskit approvals status` report `absent` (no trust file) or `present-inert`, with the reason. A harness without opskit's hook is reported `absent`.
+- With no trust file, every refusal is exactly what it was before. With one, a refusal gains one line saying why phone approval is not offered. The call is still refused, and the terminal override is still printed in full.
+- Some rules can never be approved by phone, whatever the trust file says: every permanent rule, `analysis-budget`, `unparsed-shell`, `indirect-shell-exec` and `pipe-to-shell`. A trust file that lists one is not used at all.
+- When a later version can approve, it will offer only a command that is plain text: printable ASCII, at most 1,024 bytes, simple commands joined by `&&`, `||` or `;`, with no variable, substitution, redirection or glob, and no command that runs other text. It also needs a harness session it can name, and it allows one request at a time, at most 10 an hour, none within 15 minutes after a refusal of the same command. A machine whose daemon starts agent sessions, or takes relay turns from a Cockpit, is never offered: this version cannot tell those sessions from a person's.
+- The trust file and the `approvals` folder are guard files ([limit 9](#details-the-guards-files-limit-9)).
+
 ## What is in scope
 
 - Ways to defeat the floor with a plain or lightly disguised command (limits 6 to 9 above are known; a concrete case helps us test the replacement).
 - Anything that makes `opskit` write a plaintext secret into a harness config, log or `equip.yaml`.
 - Flaws in `opskit upgrade` and the installers: checksum or host verification, archive extraction, replacing the binary.
-- Weaknesses in override tokens, policy approvals, the local daemon's authentication, the MCP proxy, or the Cockpit client's authentication handling.
+- Weaknesses in override tokens, policy approvals, the phone-approval files and checks, the local daemon's authentication, the MCP proxy, or the Cockpit client's authentication handling.
 - Config patching that destroys or exposes user data.
 
 Reports that need a determined human at the keyboard, or an agent built to evade the floor (limits 1 to 5), are known limits rather than vulnerabilities, but we still want to hear them if the documentation understates the limit.
