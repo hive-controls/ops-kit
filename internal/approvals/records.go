@@ -180,25 +180,34 @@ func (r Record) EffectiveState(now time.Time) string {
 	return st
 }
 
-func readRequestFile(dataDir, path string) (Request, string, error) {
-	if err := paths.RejectSymlinks(dataDir, path); err != nil {
-		return Request{}, "", err
+// readRequestFile reads one request file: a regular file of at most maxRequestFileBytes whose id matches its name.
+// A file read from the inbox is the hook's hand-off and never carries a decision: its state, decision time and
+// source are cleared, so only a record in requests/ can say a request was decided.
+func readRequestFile(dataDir, path string, inbox bool) (Request, string, error) {
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		return Request{}, "", os.ErrNotExist
 	}
-	snap, err := atomicfile.ReadSnapshot(path)
+	if err := paths.RejectSymlinks(dataDir, path); err != nil {
+		return Request{}, "", errLinkOnTheWay(filepath.Base(path))
+	}
+	data, sha, exists, err := readRegular(path, maxRequestFileBytes)
 	if err != nil {
 		return Request{}, "", err
 	}
-	if !snap.Exists {
+	if !exists {
 		return Request{}, "", os.ErrNotExist
 	}
 	var r Request
-	if err := json.Unmarshal(snap.Bytes, &r); err != nil {
+	if err := json.Unmarshal(data, &r); err != nil {
 		return Request{}, "", fmt.Errorf("%s: not a request: %w", filepath.Base(path), err)
 	}
 	if !ValidRequestID(r.RequestID) || filepath.Base(path) != r.RequestID+".json" {
 		return Request{}, "", fmt.Errorf("%s: its request id does not match its name", filepath.Base(path))
 	}
-	return r, snap.SHA256, nil
+	if inbox {
+		r.State, r.DecidedAt, r.Source = "", "", ""
+	}
+	return r, sha, nil
 }
 
 // ListRecords returns every request the machine has, newest first: each record in requests/, and each inbox file
@@ -224,7 +233,7 @@ func ListRecords(dataDir string) ([]Record, error) {
 			if e.IsDir() || !strings.HasSuffix(name, ".json") || !ValidRequestID(strings.TrimSuffix(name, ".json")) {
 				continue
 			}
-			r, sha, err := readRequestFile(dataDir, filepath.Join(d.dir, name))
+			r, sha, err := readRequestFile(dataDir, filepath.Join(d.dir, name), d.inbox)
 			if err != nil {
 				return nil, err
 			}
@@ -258,12 +267,12 @@ func LoadRecord(dataDir, id string) (Record, error) {
 	}
 	rec := Record{}
 	found := false
-	if r, sha, err := readRequestFile(dataDir, filepath.Join(RequestsDir(dataDir), id+".json")); err == nil {
+	if r, sha, err := readRequestFile(dataDir, filepath.Join(RequestsDir(dataDir), id+".json"), false); err == nil {
 		rec, found = Record{Request: r, sha: sha}, true
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return Record{}, err
 	}
-	if r, _, err := readRequestFile(dataDir, filepath.Join(InboxDir(dataDir), id+".json")); err == nil {
+	if r, _, err := readRequestFile(dataDir, filepath.Join(InboxDir(dataDir), id+".json"), true); err == nil {
 		if !found {
 			rec = Record{Request: r}
 			found = true
@@ -354,11 +363,14 @@ func readAuditTail(dataDir string) ([]AuditEvent, error) {
 		return nil, nil
 	}
 	if err := paths.RejectSymlinks(dataDir, path); err != nil {
-		return nil, err
+		return nil, errLinkOnTheWay(AuditFileName)
 	}
-	f, err := os.Open(path)
+	f, exists, err := openRegular(path, -1)
 	if err != nil {
 		return nil, err
+	}
+	if !exists {
+		return nil, nil
 	}
 	defer func() { _ = f.Close() }()
 	info, err := f.Stat()

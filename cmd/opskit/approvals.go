@@ -15,6 +15,7 @@ import (
 	"github.com/hive-controls/ops-kit/internal/approvals"
 	"github.com/hive-controls/ops-kit/internal/atomicfile"
 	"github.com/hive-controls/ops-kit/internal/paths"
+	"github.com/hive-controls/ops-kit/internal/redact"
 )
 
 const approvalsUsage = `usage: opskit approvals <status|list|show|deny|wait|trust>
@@ -28,7 +29,10 @@ nothing can approve anything yet: no phone can be enrolled, so the state is neve
   deny <id>                  refuse a request here; it is never sent, and its command cools down for 15 minutes
   wait <id> [--timeout 120]  read the request once a second until it is decided (at most 600 seconds)
   trust [--rule <id>]...     a person at the terminal switches phone approval on and lists the rules a phone
-                             may approve (none by default; allowed: %s)`
+                             may approve (none by default; allowed: %s)
+  trust --off                a person at the terminal switches phone approval off (the rules stay listed)
+
+An agent's tool call may not run any form of "approvals trust": the policy floor refuses it.`
 
 func runApprovals(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
@@ -45,7 +49,7 @@ func runApprovals(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 		fmt.Fprintf(stderr, "opskit approvals: resolve data dir: %v\n", err)
 		return 1
 	}
-	return runApprovalsWithDeps(args, dataDir, stdinGate(stdin), time.Now, time.Second, stdout, terminalSafe(stderr))
+	return runApprovalsWithDeps(args, dataDir, stdinGate(stdin), time.Now, time.Second, terminalSafe(stdout), terminalSafe(stderr))
 }
 
 func runApprovalsWithDeps(args []string, dataDir string, gate humanGate, now func() time.Time, poll time.Duration, stdout, stderr io.Writer) int {
@@ -69,6 +73,10 @@ func runApprovalsWithDeps(args []string, dataDir string, gate humanGate, now fun
 	}
 }
 
+// field is a value read from a request file, made safe to print on one line: a file in the approvals folder may
+// hold any text, so no control character or line break in it reaches the terminal.
+func field(s string) string { return redact.OneLine(s) }
+
 func approvalsFlags(name string, stderr io.Writer) *flag.FlagSet {
 	fs := flag.NewFlagSet("approvals "+name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -83,11 +91,12 @@ func runApprovalsStatus(args []string, dataDir string, now func() time.Time, std
 	}
 	t, terr := approvals.LoadTrust(dataDir)
 	state, why := approvals.StateOf(t, terr)
-	fmt.Fprintf(stdout, "Phone approval: %s", state)
+	line := "Phone approval: " + string(state)
 	if why != "" {
-		fmt.Fprintf(stdout, " (%s)", why)
+		line += " (" + why + ")"
 	}
-	fmt.Fprintln(stdout)
+	// One write per line: the terminal-safe writer trims each write.
+	fmt.Fprintln(stdout, line)
 	fmt.Fprintf(stdout, "Trust file: %s\n", approvals.TrustPath(dataDir))
 	if t.Present && terr == nil {
 		rules := "none"
@@ -106,7 +115,7 @@ func runApprovalsStatus(args []string, dataDir string, now func() time.Time, std
 	}
 	for _, r := range recs {
 		if r.EffectiveState(now()) == approvals.StatePending {
-			fmt.Fprintf(stdout, "Waiting: request %s (expires %s)\n", r.RequestID, r.ExpiresAt)
+			fmt.Fprintf(stdout, "Waiting: request %s (expires %s)\n", r.RequestID, field(r.ExpiresAt))
 		}
 	}
 	return 0
@@ -130,9 +139,9 @@ func runApprovalsList(args []string, dataDir string, now func() time.Time, stdou
 	for _, r := range recs {
 		rules := make([]string, 0, len(r.Covers))
 		for _, c := range r.Covers {
-			rules = append(rules, c.RuleID)
+			rules = append(rules, field(c.RuleID))
 		}
-		fmt.Fprintf(stdout, "%s  %-8s  %s  %s  %s\n", r.RequestID, r.EffectiveState(now()), r.CreatedAt, strings.Join(rules, ","), shortCommand(r.Command))
+		fmt.Fprintf(stdout, "%s  %-8s  %s  %s  %s\n", r.RequestID, field(r.EffectiveState(now())), field(r.CreatedAt), strings.Join(rules, ","), shortCommand(field(r.Command)))
 	}
 	return 0
 }
@@ -167,16 +176,16 @@ func runApprovalsShow(args []string, dataDir string, now func() time.Time, stdou
 		fmt.Fprintf(stderr, "opskit approvals show: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "Request: %s\nState: %s\nCreated: %s\nExpires: %s\n", r.RequestID, r.EffectiveState(now()), r.CreatedAt, r.ExpiresAt)
+	fmt.Fprintf(stdout, "Request: %s\nState: %s\nCreated: %s\nExpires: %s\n", r.RequestID, field(r.EffectiveState(now())), field(r.CreatedAt), field(r.ExpiresAt))
 	if r.DecidedAt != "" {
-		fmt.Fprintf(stdout, "Decided: %s (%s)\n", r.DecidedAt, r.Source)
+		fmt.Fprintf(stdout, "Decided: %s (%s)\n", field(r.DecidedAt), field(r.Source))
 	}
 	fmt.Fprintf(stdout, "Approval code: %s\nHarness: %s (session %s)\nTool: %s (%s)\nFolder: %s\nRepository: %s\n",
-		r.ApprovalCode, r.Harness, r.SessionID, r.Tool, r.Dialect, r.Cwd, r.RepoRoot)
+		field(r.ApprovalCode), field(r.Harness), field(r.SessionID), field(r.Tool), field(r.Dialect), field(r.Cwd), field(r.RepoRoot))
 	for _, c := range r.Covers {
-		fmt.Fprintf(stdout, "Rule: %s (%s)\n", c.RuleID, c.ActionKey)
+		fmt.Fprintf(stdout, "Rule: %s (%s)\n", field(c.RuleID), field(c.ActionKey))
 	}
-	fmt.Fprintf(stdout, "Command (%d characters):\n  %s\n", len(r.Command), r.Command)
+	fmt.Fprintf(stdout, "Command (%d characters):\n  %s\n", len(r.Command), field(r.Command))
 	return 0
 }
 
@@ -191,7 +200,7 @@ func runApprovalsDeny(args []string, dataDir string, now func() time.Time, stdou
 		return 1
 	}
 	if !changed {
-		fmt.Fprintf(stdout, "request %s was already %s; nothing changed\n", id, rec.EffectiveState(now()))
+		fmt.Fprintf(stdout, "request %s was already %s; nothing changed\n", id, field(rec.EffectiveState(now())))
 		return 0
 	}
 	fmt.Fprintf(stdout, "refused request %s; it will not be sent, and its command cannot be asked for again for %s\n", id, approvals.RefusalCooldown)
@@ -238,7 +247,7 @@ func runApprovalsWait(args []string, dataDir string, now func() time.Time, poll 
 			return 1
 		}
 		if done || !now().Before(deadline) {
-			fmt.Fprintln(stdout, out.Line)
+			fmt.Fprintln(stdout, field(out.Line))
 			if out.State == approvals.StateApproved || out.State == approvals.StateApplied {
 				return 0
 			}
@@ -246,7 +255,7 @@ func runApprovalsWait(args []string, dataDir string, now func() time.Time, poll 
 		}
 		select {
 		case <-ctx.Done():
-			fmt.Fprintln(stdout, out.Line)
+			fmt.Fprintln(stdout, field(out.Line))
 			return 1
 		case <-time.After(poll):
 		}
@@ -257,9 +266,13 @@ func runApprovalsTrust(args []string, dataDir string, gate humanGate, now func()
 	fs := approvalsFlags("trust", stderr)
 	var rules stringSliceFlag
 	fs.Var(&rules, "rule", "a rule a phone may approve (repeat for more; none by default)")
-	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
-		fmt.Fprintln(stderr, "usage: opskit approvals trust [--rule <id>]...")
+	off := fs.Bool("off", false, "switch phone approval off (the rules stay listed)")
+	if err := fs.Parse(args); err != nil || fs.NArg() > 0 || *off && len(rules) > 0 {
+		fmt.Fprintln(stderr, "usage: opskit approvals trust [--rule <id>]... | --off")
 		return 2
+	}
+	if *off {
+		return runApprovalsTrustOff(dataDir, gate, now, stdout, stderr)
 	}
 	picked := make([]string, 0, len(rules))
 	for _, r := range rules {
@@ -302,5 +315,37 @@ func runApprovalsTrust(args []string, dataDir string, gate humanGate, now func()
 	}
 	state, why := approvals.StateOf(t, nil)
 	fmt.Fprintf(stdout, "phone approval is on; rules: %s; state: %s (%s)\n", listed, state, why)
+	return 0
+}
+
+// runApprovalsTrustOff switches phone approval off and keeps the listed rules. It only lowers what can happen, but
+// it is the same human-only command as switching it on (the floor refuses every form of "approvals trust" from an
+// agent), so it passes the same gate.
+func runApprovalsTrustOff(dataDir string, gate humanGate, now func() time.Time, stdout, stderr io.Writer) int {
+	if !gate.admit("approvals trust", stderr) {
+		return 1
+	}
+	cur, err := approvals.LoadTrust(dataDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "opskit approvals trust --off: %v; it was not changed (fix or remove it first; removing it also switches phone approval off)\n", err)
+		return 1
+	}
+	if !cur.Present {
+		fmt.Fprintln(stdout, "phone approval is already off: there is no trust file")
+		return 0
+	}
+	grant := []string{"phone approval switched off for this machine (" + approvals.TrustPath(dataDir) + "); the listed rules stay in the file"}
+	if !gate.confirm("approvals trust", grant, stderr) {
+		return 1
+	}
+	if _, err := approvals.WriteTrust(dataDir, approvals.TrustEdit{Enabled: false, Rules: cur.Rules}, cur.SHA256, now()); err != nil {
+		if errors.Is(err, atomicfile.ErrConcurrentModification) {
+			fmt.Fprintln(stderr, "opskit approvals trust --off: the trust file changed while you were confirming; nothing was written, run it again")
+			return 1
+		}
+		fmt.Fprintf(stderr, "opskit approvals trust --off: %v\n", err)
+		return 1
+	}
+	fmt.Fprintln(stdout, "phone approval is off")
 	return 0
 }

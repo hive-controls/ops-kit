@@ -200,3 +200,75 @@ func TestApprovalsVerbs(t *testing.T) {
 		t.Fatalf("wait expired: %d %s", code, out)
 	}
 }
+
+// The review's hand-made inbox file (a decided state, an escape sequence in the command, an OSC title sequence in
+// the decision time): wait does not report it approved, and show and list print no control character.
+func TestApprovalsHandMadeInboxFile(t *testing.T) {
+	data := t.TempDir()
+	t.Setenv("OPSKIT_DATA_DIR", data)
+	now := time.Now().UTC()
+	r := approvalsCLIRequest(t, data, now)
+	body := `{"version":1,"request_id":"` + r.RequestID + `","created_at":"` + r.CreatedAt + `","expires_at":"` + r.ExpiresAt +
+		`","command":"git push \u001b[31m--force\nState: approved","state":"approved","decided_at":"\u001b]0;owned\u0007","source":"phone"}`
+	if err := os.WriteFile(filepath.Join(approvals.InboxDir(data), r.RequestID+".json"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"show", r.RequestID}, {"list"}, {"status"}, {"wait", r.RequestID, "--timeout", "0"}} {
+		var stdout, stderr bytes.Buffer
+		code := runApprovals(args, strings.NewReader(""), &stdout, &stderr)
+		out := stdout.String() + stderr.String()
+		if strings.ContainsAny(out, "\x1b\x07") {
+			t.Errorf("%v printed a control character: %q", args, out)
+		}
+		for _, line := range strings.Split(out, "\n") {
+			if strings.HasPrefix(line, "State: approved") || strings.HasPrefix(line, "approved") || strings.HasPrefix(line, "Decided:") {
+				t.Errorf("%v reported the hand-made state: %q", args, out)
+			}
+		}
+		if args[0] == "wait" && (code != 1 || !strings.Contains(out, "still waiting")) {
+			t.Errorf("wait: exit %d %q", code, out)
+		}
+	}
+}
+
+// `approvals trust --off` switches phone approval off and keeps the rules; it passes the same human gate.
+func TestApprovalsTrustOff(t *testing.T) {
+	now := func() time.Time { return time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC) }
+	data := t.TempDir()
+	person := func() humanGate {
+		return humanGate{isTTY: func() bool { return true }, ancestry: personAncestry, answers: strings.NewReader("yes\n")}
+	}
+	var stdout, stderr bytes.Buffer
+	if code := runApprovalsWithDeps([]string{"trust", "--off"}, data, person(), now, time.Millisecond, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "already off") {
+		t.Fatalf("off with no file: %d %s %s", code, stdout.String(), stderr.String())
+	}
+	if _, err := approvals.WriteTrust(data, approvals.TrustEdit{Enabled: true, Rules: []string{"git-force-push"}}, "", now()); err != nil {
+		t.Fatal(err)
+	}
+	for name, gate := range map[string]humanGate{
+		"no terminal":  {isTTY: func() bool { return false }, answers: strings.NewReader("yes\n")},
+		"agent parent": {isTTY: func() bool { return true }, ancestry: agentAncestry, answers: strings.NewReader("yes\n")},
+		"not yes":      {isTTY: func() bool { return true }, ancestry: personAncestry, answers: strings.NewReader("no\n")},
+	} {
+		if code := runApprovalsWithDeps([]string{"trust", "--off"}, data, gate, now, time.Millisecond, &stdout, &stderr); code != 1 {
+			t.Errorf("%s: exit %d", name, code)
+		}
+		if tr, _ := approvals.LoadTrust(data); !tr.Enabled {
+			t.Errorf("%s: phone approval was switched off", name)
+		}
+	}
+	if code := runApprovalsWithDeps([]string{"trust", "--off", "--rule", "git-force-push"}, data, person(), now, time.Millisecond, &stdout, &stderr); code != 2 {
+		t.Errorf("--off with --rule: exit %d", code)
+	}
+	stdout.Reset()
+	if code := runApprovalsWithDeps([]string{"trust", "--off"}, data, person(), now, time.Millisecond, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "phone approval is off") {
+		t.Fatalf("off: %d %s %s", code, stdout.String(), stderr.String())
+	}
+	tr, err := approvals.LoadTrust(data)
+	if err != nil || tr.Enabled || len(tr.Rules) != 1 {
+		t.Fatalf("after off: %+v %v", tr, err)
+	}
+	if st, _ := approvals.StateOf(tr, nil); st != approvals.StatePresentInert {
+		t.Fatalf("state after off: %s", st)
+	}
+}

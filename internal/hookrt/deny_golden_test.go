@@ -87,9 +87,32 @@ type denyGolden struct {
 
 const denyGoldenPath = "testdata/deny_golden.json"
 
+// intendedChanges are the only differences from main that a refusal may show on a machine with no trust file. Each
+// is named and exact; the comparison applies them to main's golden text and nothing else.
+var intendedChanges = []struct{ why, main, now string }{
+	{
+		why:  "the guard's guidance names opskit approvals trust among the commands only a person runs",
+		main: "'opskit override', 'opskit hook trust' and 'opskit git-gate trust' run by a person",
+		now:  "'opskit override', 'opskit hook trust', 'opskit git-gate trust' and 'opskit approvals trust' run by a person",
+	},
+}
+
+// fromMain turns a golden written by main into what this code must print: main's text with intendedChanges applied.
+func fromMain(stdout string) string {
+	for _, c := range intendedChanges {
+		stdout = strings.ReplaceAll(stdout, c.main, c.now)
+	}
+	return stdout
+}
+
 // TestDenialUnchangedWithoutTrustFile: on a machine with no approvals trust file, every refusal is byte for byte what
-// opskit printed before phone approval existed. testdata/deny_golden.json was written by this same test run against
-// the code on main before this change (OPSKIT_UPDATE_DENY_GOLDEN=1).
+// opskit printed before phone approval existed, apart from intendedChanges.
+//
+// testdata/deny_golden.json must be written by main, never by the code under test: written by this code it would
+// only prove "same as this code". To regenerate it, export main to a scratch folder
+// (git archive origin/main | tar -x -C <dir>), copy this file into <dir>/internal/hookrt, run
+// OPSKIT_UPDATE_DENY_GOLDEN=1 go test -run TestDenialUnchangedWithoutTrustFile ./internal/hookrt/ there, and copy
+// <dir>/internal/hookrt/testdata/deny_golden.json back. A new difference from main goes into intendedChanges, named.
 func TestDenialUnchangedWithoutTrustFile(t *testing.T) {
 	var got []denyGolden
 	for _, c := range denyCases {
@@ -124,6 +147,7 @@ func TestDenialUnchangedWithoutTrustFile(t *testing.T) {
 		t.Fatalf("%d golden cases, %d run", len(want), len(got))
 	}
 	for i := range want {
+		want[i].Stdout = fromMain(want[i].Stdout)
 		if got[i] != want[i] {
 			t.Errorf("%s changed:\n got  exit %d %q\n want exit %d %q", want[i].Name, got[i].Exit, got[i].Stdout, want[i].Exit, want[i].Stdout)
 		}

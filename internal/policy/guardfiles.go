@@ -24,7 +24,7 @@ import (
 // only for a guard file in the data directory.
 
 // guardGuidance is the guidance of every override-tamper finding about the guard's own files.
-const guardGuidance = "override tokens and trust approvals are created only by 'opskit override', 'opskit hook trust' and 'opskit git-gate trust' run by a person in their own terminal"
+const guardGuidance = "override tokens and trust approvals are created only by 'opskit override', 'opskit hook trust', 'opskit git-gate trust' and 'opskit approvals trust' run by a person in their own terminal"
 
 // guardFileNames are the guard's own files in the machine data directory: the trust ledgers (approved repository
 // hook commands, lifecycle hooks and policy weakenings), the phone-approval trust file and the local daemon's

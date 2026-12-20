@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -110,20 +111,20 @@ func LoadTrust(dataDir string) (Trust, error) {
 	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
 		return Trust{}, nil
 	} else if err != nil {
-		return Trust{Present: true}, fmt.Errorf("stat %s: %w", path, err)
+		return Trust{Present: true}, fmt.Errorf("%s cannot be read: %w", TrustFileName, cause(err))
 	}
 	if err := paths.RejectSymlinks(dataDir, path); err != nil {
-		return Trust{Present: true}, fmt.Errorf("trust file: %w", err)
+		return Trust{Present: true}, errLinkOnTheWay(TrustFileName)
 	}
-	snap, err := atomicfile.ReadSnapshot(path)
+	data, sha, exists, err := readRegular(path, maxTrustFileBytes)
 	if err != nil {
 		return Trust{Present: true}, err
 	}
-	if !snap.Exists {
+	if !exists {
 		return Trust{}, nil
 	}
-	t, err := parseTrust(snap.Bytes)
-	t.Present, t.SHA256 = true, snap.SHA256
+	t, err := parseTrust(data)
+	t.Present, t.SHA256 = true, sha
 	return t, err
 }
 
@@ -137,6 +138,9 @@ func parseTrust(b []byte) (Trust, error) {
 	var raw map[string]json.RawMessage
 	if err := dec.Decode(&raw); err != nil || raw == nil {
 		return t, fmt.Errorf("trust file is not a JSON object")
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return t, fmt.Errorf("trust file holds more than one JSON value")
 	}
 	t.Raw = raw
 	v, err := intField(raw, trustKeyVersion, 0)
@@ -191,6 +195,12 @@ func parseTrust(b []byte) (Trust, error) {
 		}
 	}
 	return t, nil
+}
+
+// errLinkOnTheWay is the error for a file reached through a symbolic link or outside the data directory. It names
+// the file by its name only.
+func errLinkOnTheWay(name string) error {
+	return fmt.Errorf("%s: a symbolic link, or a path outside the data directory, is on the way", name)
 }
 
 func intField(raw map[string]json.RawMessage, key string, def int) (int, error) {
@@ -249,16 +259,16 @@ func WriteTrust(dataDir string, edit TrustEdit, expectedSHA256 string, now time.
 	}
 	path := TrustPath(dataDir)
 	if err := paths.RejectSymlinks(dataDir, path); err != nil {
-		return Trust{}, fmt.Errorf("trust file: %w", err)
+		return Trust{}, errLinkOnTheWay(TrustFileName)
 	}
-	snap, err := atomicfile.ReadSnapshot(path)
+	data, _, exists, err := readRegular(path, maxTrustFileBytes)
 	if err != nil {
-		return Trust{}, err
+		return Trust{}, fmt.Errorf("%w; it was not changed (fix or remove it first)", err)
 	}
 	raw := map[string]json.RawMessage{}
 	version := TrustVersion
-	if snap.Exists {
-		cur, perr := parseTrust(snap.Bytes)
+	if exists {
+		cur, perr := parseTrust(data)
 		if perr != nil {
 			return Trust{}, fmt.Errorf("%w; it was not changed (fix or remove it first)", perr)
 		}

@@ -53,6 +53,8 @@ func TestApprovalsGuardFilesAreProtected(t *testing.T) {
 		{"powershell: set-location, then new-item", "PowerShell", repo, "Set-Location " + slash(inbox) + "; New-Item x.json", nil},
 		{"powershell: remove the folder", "PowerShell", repo, "Remove-Item -Recurse -Force " + dir, nil},
 		{"agent runs approvals trust", "Bash", repo, "opskit approvals trust --rule git-force-push", nil},
+		{"agent switches approvals off", "Bash", repo, "opskit approvals trust --off", nil},
+		{"agent runs approvals trust in powershell", "PowerShell", repo, "opskit approvals trust --off", nil},
 	}
 	for _, c := range blocked {
 		t.Run(c.name, func(t *testing.T) {

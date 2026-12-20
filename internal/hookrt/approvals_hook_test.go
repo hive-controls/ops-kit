@@ -26,6 +26,7 @@ func loadDenyGoldens(t *testing.T) map[string]denyGolden {
 	}
 	m := map[string]denyGolden{}
 	for _, g := range list {
+		g.Stdout = fromMain(g.Stdout)
 		m[g.Name] = g
 	}
 	return m
@@ -65,6 +66,12 @@ type approvalsMode struct {
 	offerable bool
 }
 
+// forceArmed makes the checks see an armed machine with a machine id and no daemon sessions, which no shipped code
+// path reaches in this version.
+func forceArmed(in *approvals.Input) {
+	in.State, in.StateReason, in.MachineID, in.DaemonSessions = approvals.StateArmed, "", "machine-test", ""
+}
+
 var approvalsModes = []approvalsMode{
 	{name: "trust file, phone approval off", setup: func(t *testing.T, e denyEnv) {
 		if err := os.WriteFile(approvals.TrustPath(e.data), []byte(`{"version":1}`), 0o600); err != nil {
@@ -76,6 +83,11 @@ var approvalsModes = []approvalsMode{
 	}},
 	{name: "trust file cannot be used", setup: func(t *testing.T, e denyEnv) {
 		if err := os.WriteFile(approvals.TrustPath(e.data), []byte(`{"version":1,"enabled":true,"rules":["secret-file-access"]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}},
+	{name: "trust file is a folder", setup: func(t *testing.T, e denyEnv) {
+		if err := os.Mkdir(approvals.TrustPath(e.data), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}},
@@ -127,6 +139,9 @@ func TestPhoneApprovalNeverChangesARefusal(t *testing.T) {
 				}
 				if strings.Contains(line, "\n") || !strings.HasPrefix(line, "phone approval: ") {
 					t.Fatalf("added text %q is not one phone-approval line", line)
+				}
+				if strings.Contains(line, "<ROOT>") {
+					t.Fatalf("the added line names a path in the machine's folders: %q", line)
 				}
 				offered := strings.HasPrefix(line, "phone approval: request ")
 				inbox, _ := os.ReadDir(approvals.InboxDir(e.data))
@@ -180,7 +195,7 @@ func TestForcedArmedOffersOnlyEligibleCalls(t *testing.T) {
 		}
 		e := newDenyEnv(t)
 		writeTrustFile(t, e.data, "git-force-push", "destructive-fs")
-		_, stdout := runDenyCase(t, e, c, approvalsModes[3].seam, e.payload(t, c))
+		_, stdout := runDenyCase(t, e, c, forceArmed, e.payload(t, c))
 		reason, _ := reasonOf(t, c.harness, stdout)
 		if !strings.Contains(reason, w) {
 			t.Errorf("%s: %q does not contain %q", c.name, reason, w)
@@ -218,7 +233,7 @@ func TestPhoneApprovalSessionBinding(t *testing.T) {
 				}
 				payload = strings.Replace(payload, tc.old, tc.new, 1)
 			}
-			_, stdout := runDenyCase(t, e, c, approvalsModes[3].seam, payload)
+			_, stdout := runDenyCase(t, e, c, forceArmed, payload)
 			reason, _ := reasonOf(t, c.harness, stdout)
 			files, _ := filepath.Glob(filepath.Join(approvals.InboxDir(e.data), "*.json"))
 			if tc.wantSession == "" {
@@ -285,7 +300,7 @@ func TestPhoneApprovalNeedsAPrintableOverride(t *testing.T) {
 			`{"hook_event_name":"PreToolUse","session_id":"s-claude","tool_name":"PowerShell","tool_input":{"command":"` + command + `"},"cwd":{{CWD}}}`}
 		e := newDenyEnv(t)
 		writeTrustFile(t, e.data, approvals.PhoneRules()...)
-		code, stdout := runDenyCase(t, e, c, approvalsModes[3].seam, e.payload(t, c))
+		code, stdout := runDenyCase(t, e, c, forceArmed, e.payload(t, c))
 		reason, _ := reasonOf(t, c.harness, stdout)
 		if code != 2 || !strings.Contains(reason, "cannot be allowed by a pasted override command") ||
 			!strings.Contains(reason, "phone approval: not offered (the terminal prints no override command for destructive-fs") {
