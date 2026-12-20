@@ -8,7 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hive-controls/ops-kit/cockpitapi"
 	"github.com/hive-controls/ops-kit/internal/approvals"
+	pk "github.com/hive-controls/ops-kit/internal/approvals/passkeytest"
 	"github.com/hive-controls/ops-kit/internal/doctor"
 )
 
@@ -62,5 +64,38 @@ func TestApprovalsCheckStatesAndHarnesses(t *testing.T) {
 	r = run()
 	if r.Status != doctor.StatusWarn || r.Mechanism != doctor.MechPresentInert || !strings.Contains(r.Hint, approvals.TrustFileName) {
 		t.Fatalf("unusable trust file: %+v", r)
+	}
+}
+
+// The row lists the enrolled passkeys (label, short id, algorithm, when, revoked or not) and stays present-inert.
+func TestApprovalsCheckListsEnrolledPhones(t *testing.T) {
+	e := newFloorEnv(t, "linux")
+	data := filepath.Join(filepath.Dir(e.home), "data")
+	k := pk.New(cockpitapi.ApprovalAlgES256)
+	c := approvals.Credential{ID: pk.B64(k.ID), Label: "work phone", Alg: k.Alg, PublicKeySPKI: pk.B64(k.SPKI), RPID: "cockpit.example.test",
+		Origin: "https://cockpit.example.test", EnrolledAt: "2026-12-20T12:00:00Z", Transports: []string{}}
+	tr, err := approvals.WriteTrust(data, approvals.TrustEdit{Enabled: true, Rules: []string{"git-force-push"}}, "", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := approvals.PinCredential(data, c, tr.SHA256, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	r := doctor.NewApprovalsCheck(e.adapters, e.target, data).Run(context.Background())
+	if r.Mechanism != doctor.MechPresentInert || !strings.Contains(r.Message, "this opskit cannot check a phone's answer yet; 1 phone(s) enrolled") {
+		t.Fatalf("row: %+v", r)
+	}
+	list, _ := r.Details["credentials"].([]map[string]any)
+	if len(list) != 1 || list[0]["label"] != "work phone" || list[0]["id"] != c.ShortID() || list[0]["algorithm"] != "ES256" ||
+		list[0]["enrolled_at"] != "2026-12-20T12:00:00Z" || list[0]["revoked"] != false {
+		t.Fatalf("details: %#v", r.Details["credentials"])
+	}
+	if _, err := approvals.Revoke(data, c.ShortID(), false, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	r = doctor.NewApprovalsCheck(e.adapters, e.target, data).Run(context.Background())
+	list, _ = r.Details["credentials"].([]map[string]any)
+	if !strings.Contains(r.Message, "no phone is enrolled on this machine; 0 phone(s) enrolled, 1 revoked") || len(list) != 1 || list[0]["revoked"] != true {
+		t.Fatalf("after revoke: %q %#v", r.Message, list)
 	}
 }

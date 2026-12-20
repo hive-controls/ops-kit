@@ -18,21 +18,28 @@ import (
 	"github.com/hive-controls/ops-kit/internal/redact"
 )
 
-const approvalsUsage = `usage: opskit approvals <status|list|show|deny|wait|trust>
+const approvalsUsage = `usage: opskit approvals <status|list|show|deny|wait|trust|enroll|revoke>
 
 Phone approval lets a person approve one exact refused command from a phone (ADR-0008). In this version
-nothing can approve anything yet: no phone can be enrolled, so the state is never armed.
+nothing can approve anything yet: a phone can be enrolled, but no answer from it is checked for a request,
+so the state is never armed.
 
-  status                     the state on this machine and why, the trust file, the rules, the limits
+  status                     the state on this machine and why, the trust file, the rules, the limits, the phones
   list                       the requests this machine has, newest first
   show <id>                  one request in full
   deny <id>                  refuse a request here; it is never sent, and its command cools down for 15 minutes
   wait <id> [--timeout 120]  read the request once a second until it is decided (at most 600 seconds)
   trust [--rule <id>]...     a person at the terminal switches phone approval on and lists the rules a phone
                              may approve (none by default; allowed: %s)
-  trust --off                a person at the terminal switches phone approval off (the rules stay listed)
+  trust --off                a person at the terminal switches phone approval off (the rules stay listed); this
+                             is the "disable" of ADR-0008
+  enroll [--label <name>]    a person at the terminal registers a passkey on the Cockpit's page and pins it here,
+                             after typing the page's code and confirming the key's fingerprint
+  revoke <phone> | --all     revoke an enrolled passkey (its short id from status, or its full id); it can never
+                             approve again, and it stays listed as revoked
 
-An agent's tool call may not run any form of "approvals trust": the policy floor refuses it.`
+An agent's tool call may not run any form of "approvals trust", "approvals enroll" or "approvals revoke": the
+policy floor refuses them.`
 
 func runApprovals(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
@@ -66,6 +73,10 @@ func runApprovalsWithDeps(args []string, dataDir string, gate humanGate, now fun
 		return runApprovalsWait(args[1:], dataDir, now, poll, stdout, stderr)
 	case "trust":
 		return runApprovalsTrust(args[1:], dataDir, gate, now, stdout, stderr)
+	case "enroll":
+		return runApprovalsEnroll(args[1:], dataDir, gate, now, 2*poll, loadEnrolCockpit, stdout, stderr)
+	case "revoke":
+		return runApprovalsRevoke(args[1:], dataDir, now, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "opskit approvals: unknown command %q\n", args[0])
 		fmt.Fprintf(stderr, approvalsUsage+"\n", strings.Join(approvals.PhoneRules(), ", "))
@@ -106,6 +117,9 @@ func runApprovalsStatus(args []string, dataDir string, now func() time.Time, std
 		fmt.Fprintf(stdout, "Enabled: %t\nRules a phone may approve: %s\nEnrolled phones: %d\n", t.Enabled, rules, t.ActiveCredentials())
 		fmt.Fprintf(stdout, "Limits: a request lasts %s; %d requests an hour; one request at a time; %s cooldown after a refusal\n",
 			t.RequestTTL, t.MaxPerHour, approvals.RefusalCooldown)
+		for _, line := range credentialLines(t) {
+			fmt.Fprintln(stdout, line)
+		}
 	}
 	fmt.Fprintf(stdout, "Never approved by phone: every permanent rule, %s\n", strings.Join(approvals.NeverRules(), ", "))
 	recs, err := approvals.ListRecords(dataDir)

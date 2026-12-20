@@ -55,6 +55,12 @@ func TestApprovalsGuardFilesAreProtected(t *testing.T) {
 		{"agent runs approvals trust", "Bash", repo, "opskit approvals trust --rule git-force-push", nil},
 		{"agent switches approvals off", "Bash", repo, "opskit approvals trust --off", nil},
 		{"agent runs approvals trust in powershell", "PowerShell", repo, "opskit approvals trust --off", nil},
+		{"agent runs approvals enroll", "Bash", repo, "opskit approvals enroll", nil},
+		{"agent runs approvals enroll with a label", "Bash", repo, "opskit approvals enroll --label phone", nil},
+		{"agent runs approvals enroll in powershell", "PowerShell", repo, "opskit approvals enroll --label phone", nil},
+		{"agent runs approvals revoke", "Bash", repo, "opskit approvals revoke 0a1b2c3d", nil},
+		{"agent revokes every phone", "Bash", repo, "opskit approvals revoke --all", nil},
+		{"agent runs approvals revoke in powershell", "PowerShell", repo, "opskit approvals revoke --all", nil},
 	}
 	for _, c := range blocked {
 		t.Run(c.name, func(t *testing.T) {
@@ -85,6 +91,8 @@ func TestApprovalsGuardFilesAreProtected(t *testing.T) {
 		{"approvals deny", "Bash", repo, "opskit approvals deny 0123456789abcdef0123456789abcdef", nil},
 		{"approvals wait", "Bash", repo, "opskit approvals wait 0123456789abcdef0123456789abcdef --timeout 60", nil},
 		{"approvals trust help", "Bash", repo, "opskit approvals trust --help", nil},
+		{"approvals enroll help", "Bash", repo, "opskit approvals enroll --help", nil},
+		{"approvals revoke help", "Bash", repo, "opskit approvals revoke -h", nil},
 	}
 	for _, c := range allowed {
 		t.Run("allowed: "+c.name, func(t *testing.T) {

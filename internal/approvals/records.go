@@ -323,8 +323,9 @@ func DenyLocal(dataDir, id string, now time.Time) (Record, bool, error) {
 // AuditEvent is one line of audit.jsonl.
 type AuditEvent struct {
 	At          string `json:"at"`
-	Event       string `json:"event"` // requested, dropped, denied (later slices add the rest)
+	Event       string `json:"event"` // requested, dropped, denied, enrolled, revoked (later slices add the rest)
 	RequestID   string `json:"request_id,omitempty"`
+	Credential  string `json:"credential,omitempty"` // a passkey's short id (Credential.ShortID)
 	CooldownKey string `json:"cooldown_key,omitempty"`
 	Source      string `json:"source,omitempty"`
 	Reason      string `json:"reason,omitempty"`
