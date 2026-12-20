@@ -88,7 +88,7 @@ func runHookTrustWithDeps(
 			fmt.Fprintf(stderr, "opskit hook trust: resolve --repo %q: %v\n", repoRoot, err)
 			return 1
 		}
-		if err := paths.RejectSymlinks(filepath.Dir(abs), abs); err != nil {
+		if err := paths.RejectSymlinksOnly(filepath.Dir(abs), abs); err != nil {
 			fmt.Fprintf(stderr, "opskit hook trust: invalid --repo %q: %v\n", repoRoot, err)
 			return 2
 		}
