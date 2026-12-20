@@ -2,6 +2,7 @@ package approvals
 
 import (
 	"bytes"
+	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
@@ -38,7 +39,7 @@ func testRequest(t *testing.T) Request {
 		Tool: "Bash", Command: "git push --force origin feature", Cwd: "C:/work/repo", RepoRoot: "C:/work/repo",
 		Harness: "claude", SessionID: "s-1", MachineID: testMachineID, Dialect: policy.DialectBash, Now: vNow,
 	}
-	r, err := newRequest(in, []Covered{{RuleID: "git-force-push", ActionKey: "git:push:force", ActionDigest: "aa"}}, DefaultRequestTTL)
+	r, err := newRequest(in, []Covered{{RuleID: "git-force-push", ActionKey: "git:push:force", ActionDigest: policy.ActionDigest("git-force-push", "git:push:force", "/work/repo")}}, DefaultRequestTTL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,6 +253,7 @@ func TestEachCheckFailsAloneWhenBroken(t *testing.T) {
 					p.client = []byte(`{"type":1,"challenge":"` + base64.RawURLEncoding.EncodeToString(ch) + `","origin":"` + testOrigin + `"}`)
 				}, vNow},
 				{"crossOrigin not a boolean", CheckV4, func(p *part) { p.client = jsonClient(ch, `,"crossOrigin":"false"`) }, vNow},
+				{"crossOrigin null", CheckV4, func(p *part) { p.client = jsonClient(ch, `,"crossOrigin":null`) }, vNow},
 				{"not an object", CheckV4, func(p *part) { p.client = []byte(`["webauthn.get"]`) }, vNow},
 			}
 			for _, c := range cases {
@@ -302,6 +304,48 @@ func TestWrongAlgorithmForTheKey(t *testing.T) {
 		if got := checks(fails); !slices.Equal(got, []string{CheckV10}) {
 			t.Errorf("pinned %s, key %s: failed %v, want only V10", AlgName(pair[0]), AlgName(pair[1]), got)
 		}
+	}
+}
+
+// A pin with an empty origin (a hand-written trust file) approves nothing, even when the client data's origin is
+// empty too, as a pin with an empty RP ID approves nothing.
+func TestEmptyPinnedOriginRefused(t *testing.T) {
+	k := pk.New(cockpitapi.ApprovalAlgEdDSA)
+	c := credentialFor(k, "phone")
+	c.Origin = ""
+	tr := pinned(t, t.TempDir(), c)
+	r := testRequest(t)
+	_, fails := checkApproval(ApprovalCheck{Record: r, MachineID: testMachineID, Trust: tr, Assertion: k.Get(challengeOf(t, r), "", testRPID, uvFlags, 0), Now: vNow})
+	if got := checks(fails); !slices.Equal(got, []string{CheckV6}) {
+		t.Fatalf("failed %v, want only V6", got)
+	}
+}
+
+// V1: a check without this machine's own id refuses, even when the record carries no machine id either.
+func TestEmptyLocalMachineIDRefused(t *testing.T) {
+	k := pk.New(cockpitapi.ApprovalAlgEdDSA)
+	tr := pinned(t, t.TempDir(), credentialFor(k, "phone"))
+	r := testRequest(t)
+	a := k.Get(challengeOf(t, r), testOrigin, testRPID, uvFlags, 0)
+	r.MachineID = ""
+	_, fails := checkApproval(ApprovalCheck{Record: r, MachineID: "", Trust: tr, Assertion: a, Now: vNow})
+	if !slices.Contains(checks(fails), CheckV1) {
+		t.Fatalf("failed %v, want V1", checks(fails))
+	}
+}
+
+// V10: an ES256 pin holds a P-256 key only; a P-384 key is not one.
+func TestES256PinRefusesAP384Key(t *testing.T) {
+	k384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spki, err := x509.MarshalPKIXPublicKey(k384.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parsePublicKey(spki, cockpitapi.ApprovalAlgES256); err == nil {
+		t.Fatal("a P-384 key was accepted for ES256")
 	}
 }
 

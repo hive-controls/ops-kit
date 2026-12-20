@@ -123,11 +123,12 @@ func (f *enrolFixture) complete(t *testing.T, id string, c cockpitapi.EnrolmentC
 	return resp.StatusCode
 }
 
-func pageCode(e cockpitapi.Enrolment) string {
+// pageCode is the code the person's page shows: from the challenge and the passkey that page registered.
+func pageCode(e cockpitapi.Enrolment, pageKey pk.Key) string {
 	reg, _ := base64.RawURLEncoding.DecodeString(e.RegChallenge)
 	var ch [32]byte
 	copy(ch[:], reg)
-	return approvals.EnrolmentCode(ch)
+	return approvals.EnrolmentCode(ch, pageKey.SPKI)
 }
 
 // run runs the ceremony; person acts on the page once the enrolment is open and types on the terminal.
@@ -189,7 +190,7 @@ func TestEnrolAgainstTheApprovalsFake(t *testing.T) {
 		if st := f.complete(t, e.EnrolmentID, f.completion(e, enrolUV)); st != http.StatusOK {
 			t.Errorf("complete: %d", st)
 		}
-		typeLine(term, pageCode(e))
+		typeLine(term, pageCode(e, f.key))
 		typeLine(term, "yes")
 	})
 	if err != nil {
@@ -243,7 +244,7 @@ func TestEnrolRefusalsAgainstTheApprovalsFake(t *testing.T) {
 		}, "the code does not match"},
 		{"wrong fingerprint answer", time.Now, func(f *enrolFixture, e cockpitapi.Enrolment, term *io.PipeWriter) {
 			f.complete(t, e.EnrolmentID, f.completion(e, enrolUV))
-			typeLine(term, pageCode(e))
+			typeLine(term, pageCode(e, f.key))
 			typeLine(term, "no")
 		}, "not confirmed"},
 		{"expired enrolment", func() time.Time { return time.Now().Add(approvals.EnrolmentTTL) }, func(f *enrolFixture, e cockpitapi.Enrolment, term *io.PipeWriter) {
@@ -253,7 +254,7 @@ func TestEnrolRefusalsAgainstTheApprovalsFake(t *testing.T) {
 			c := f.completion(e, enrolUV)
 			c.Proof.Signature = pk.B64(pk.New(cockpitapi.ApprovalAlgES256).Sign([]byte("other")))
 			f.complete(t, e.EnrolmentID, c)
-			typeLine(term, pageCode(e))
+			typeLine(term, pageCode(e, f.key))
 			typeLine(term, "yes")
 		}, "proof of possession failed check V10"},
 		{"proof without user verification", time.Now, func(f *enrolFixture, e cockpitapi.Enrolment, term *io.PipeWriter) {

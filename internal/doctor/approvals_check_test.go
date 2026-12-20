@@ -2,6 +2,7 @@ package doctor_test
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -97,5 +98,17 @@ func TestApprovalsCheckListsEnrolledPhones(t *testing.T) {
 	list, _ = r.Details["credentials"].([]map[string]any)
 	if !strings.Contains(r.Message, "no phone is enrolled on this machine; 0 phone(s) enrolled, 1 revoked") || len(list) != 1 || list[0]["revoked"] != true {
 		t.Fatalf("after revoke: %q %#v", r.Message, list)
+	}
+
+	// A hand-written trust file with one id twice: both entries count as duplicate, not as enrolled, and the lock
+	// file beside the trust file is not counted as anything.
+	entry, _ := json.Marshal(c)
+	if err := os.WriteFile(approvals.TrustPath(data), []byte(`{"version":1,"enabled":true,"credentials":[`+string(entry)+`,`+string(entry)+`]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r = doctor.NewApprovalsCheck(e.adapters, e.target, data).Run(context.Background())
+	list, _ = r.Details["credentials"].([]map[string]any)
+	if !strings.Contains(r.Message, "0 phone(s) enrolled, 2 duplicate") || len(list) != 2 || list[0]["duplicate"] != true {
+		t.Fatalf("duplicate id: %q %#v", r.Message, list)
 	}
 }

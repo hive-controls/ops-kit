@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -18,6 +20,67 @@ import (
 	pk "github.com/hive-controls/ops-kit/internal/approvals/passkeytest"
 )
 
+// The enrolment code and the key fingerprint of the fixed vectors in testdata, which the enrolment page's own
+// tests use too. The vectors were computed outside Go, from the formula in EnrolmentCode's comment.
+func TestEnrolmentCodeVectors(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("testdata", "enrol-code-vectors.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Domain  string `json:"domain"`
+		Vectors []struct {
+			Alg             string `json:"alg"`
+			RegChallengeHex string `json:"reg_challenge_hex"`
+			SPKIHex         string `json:"spki_hex"`
+			Code            string `json:"code"`
+			Fingerprint     string `json:"fingerprint"`
+		} `json:"vectors"`
+	}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Domain != EnrolCodeDomain || len(doc.Vectors) != 3 {
+		t.Fatalf("vectors file: domain %q, %d vectors", doc.Domain, len(doc.Vectors))
+	}
+	algs := map[string]int{"ES256": cockpitapi.ApprovalAlgES256, "EdDSA": cockpitapi.ApprovalAlgEdDSA, "RS256": cockpitapi.ApprovalAlgRS256}
+	for _, v := range doc.Vectors {
+		regB, err1 := hex.DecodeString(v.RegChallengeHex)
+		spki, err2 := hex.DecodeString(v.SPKIHex)
+		if err1 != nil || err2 != nil || len(regB) != 32 {
+			t.Fatalf("%s: bad hex", v.Alg)
+		}
+		if _, err := parsePublicKey(spki, algs[v.Alg]); err != nil {
+			t.Fatalf("%s: the vector's key is not a key for its algorithm: %v", v.Alg, err)
+		}
+		var reg [32]byte
+		copy(reg[:], regB)
+		if got := EnrolmentCode(reg, spki); got != v.Code {
+			t.Errorf("%s: code %s, vector %s", v.Alg, got, v.Code)
+		}
+		if got := KeyFingerprint(spki); got != v.Fingerprint {
+			t.Errorf("%s: fingerprint %s, vector %s", v.Alg, got, v.Fingerprint)
+		}
+	}
+}
+
+// createClient is a registration's client data with extra members after the origin.
+func createClient(challenge []byte, tail string) []byte {
+	return []byte(`{"type":"webauthn.create","challenge":"` + base64.RawURLEncoding.EncodeToString(challenge) + `","origin":"` + testOrigin + `"` + tail + `}`)
+}
+
+// What the terminal accepts as the typed code: any case, surrounding spaces, one space or dash in the middle.
+func TestTypedCodeForms(t *testing.T) {
+	for in, want := range map[string]string{
+		"ab12cd34": "ab12cd34", "AB12CD34": "ab12cd34", "  ab12cd34\r": "ab12cd34", "ab12 cd34": "ab12cd34",
+		"AB12-CD34": "ab12cd34", "ab1 2cd34": "ab1 2cd34", "ab12--cd34": "ab12--cd34", "ab12_cd34": "ab12_cd34",
+	} {
+		if got := typedCode(in); got != want {
+			t.Errorf("typedCode(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 const enrolURL = "https://cockpit.example.test/some/path"
 
 // stubEnrolServer stores the intent it gets and answers the first read with what complete makes of it.
@@ -25,7 +88,9 @@ type stubEnrolServer struct {
 	mu       sync.Mutex
 	intent   cockpitapi.EnrolmentIntent
 	complete func(in cockpitapi.EnrolmentIntent) (string, *cockpitapi.EnrolmentCompletion)
-	alter    func(e *cockpitapi.Enrolment) // changes what the server answers, after storing
+	alter    func(e *cockpitapi.Enrolment)   // changes what the server answers, after storing
+	last     *cockpitapi.EnrolmentCompletion // the completion the server answered last
+	pageKey  []byte                          // the SPKI the person's page registered; nil: the one delivered
 }
 
 func (s *stubEnrolServer) CreateEnrolment(_ context.Context, in cockpitapi.EnrolmentIntent) (cockpitapi.Enrolment, error) {
@@ -46,6 +111,7 @@ func (s *stubEnrolServer) GetEnrolment(_ context.Context, id string) (cockpitapi
 	if s.alter != nil {
 		s.alter(&e)
 	}
+	s.last = e.Completion
 	return e, nil
 }
 
@@ -55,7 +121,11 @@ func (s *stubEnrolServer) code() string {
 	reg, _ := base64.RawURLEncoding.DecodeString(s.intent.RegChallenge)
 	var ch [32]byte
 	copy(ch[:], reg)
-	return EnrolmentCode(ch)
+	spki := s.pageKey
+	if spki == nil && s.last != nil {
+		spki, _ = base64.RawURLEncoding.DecodeString(s.last.PublicKeySPKI)
+	}
+	return EnrolmentCode(ch, spki)
 }
 
 // lazyTerminal types what lines returns, worked out at the first read (after the enrolment was made).
@@ -208,6 +278,15 @@ func TestEnrolRefusalsLeaveTheTrustFileUnchanged(t *testing.T) {
 	}{
 		{"wrong code", func(e *enrolRun) { e.answers = func(*stubEnrolServer) string { return "00000000\nyes\n" } }, "the code does not match"},
 		{"no code", func(e *enrolRun) { e.answers = func(*stubEnrolServer) string { return "" } }, "the code does not match"},
+		{"attacker key (session racer): the page's code is for the person's own key", func(e *enrolRun) {
+			// Someone holding a session completed the enrolment first with their own key; the person's page shows
+			// the code for the key it registered, which is not the one delivered.
+			e.srv.complete = completedBy(other, uvFlags)
+			e.srv.pageKey = k.SPKI
+		}, "the code does not match"},
+		{"code split in the wrong place", func(e *enrolRun) {
+			e.answers = func(s *stubEnrolServer) string { c := s.code(); return c[:3] + " " + c[3:] + "\nyes\n" }
+		}, "the code does not match"},
 		{"wrong fingerprint answer", func(e *enrolRun) { e.answers = func(s *stubEnrolServer) string { return s.code() + "\nno\n" } }, "not confirmed"},
 		{"y is not yes", func(e *enrolRun) { e.answers = func(s *stubEnrolServer) string { return s.code() + "\ny\n" } }, "not confirmed"},
 		{"expired at the server", func(e *enrolRun) {
@@ -259,6 +338,28 @@ func TestEnrolRefusalsLeaveTheTrustFileUnchanged(t *testing.T) {
 				c.ClientDataJSON = pk.B64(pk.ClientData(ClientDataCreate, reg(e.srv.intent), "https://evil.example.test"))
 			})
 		}, "another origin"},
+		{"registration in a cross-origin frame", func(e *enrolRun) {
+			e.srv.complete = edit(func(c *cockpitapi.EnrolmentCompletion) {
+				c.ClientDataJSON = pk.B64(createClient(reg(e.srv.intent), `,"crossOrigin":true`))
+			})
+		}, "inside another site's page"},
+		{"registration with a top origin", func(e *enrolRun) {
+			e.srv.complete = edit(func(c *cockpitapi.EnrolmentCompletion) {
+				c.ClientDataJSON = pk.B64(createClient(reg(e.srv.intent), `,"topOrigin":"https://other.example.test"`))
+			})
+		}, "inside another site's page"},
+		{"expired while the person answered", func(e *enrolRun) {
+			// The clock passes the expiry only once the person starts typing: the re-check after the answers
+			// refuses.
+			late := false
+			e.answers = func(s *stubEnrolServer) string { late = true; return s.code() + "\nyes\n" }
+			e.now = func() time.Time {
+				if late {
+					return vNow.Add(EnrolmentTTL)
+				}
+				return vNow
+			}
+		}, "expired by this machine's clock"},
 		{"a completion replayed from another enrolment", func(e *enrolRun) {
 			old := cockpitapi.EnrolmentIntent{RegChallenge: pk.B64(bytes.Repeat([]byte{1}, 32)), PopChallenge: pk.B64(bytes.Repeat([]byte{2}, 32))}
 			_, replay := completedBy(k, uvFlags)(old)
@@ -384,8 +485,9 @@ func TestEnrolmentChallengeVectors(t *testing.T) {
 	if pop == reg {
 		t.Fatal("the proof challenge does not have its own domain")
 	}
-	if EnrolmentCode(reg) != want[:8] {
-		t.Fatalf("code %s", EnrolmentCode(reg))
+	spki := bytes.Repeat([]byte{9}, 91)
+	if got, byHand := EnrolmentCode(reg, spki), sumHex([]byte(EnrolCodeDomain), reg[:], spki)[:8]; got != byHand {
+		t.Fatalf("code %s, by hand %s", got, byHand)
 	}
 	s, err := NewEnrolment(testMachineID, "build box", testOrigin, testRPID, vNow)
 	if err != nil {

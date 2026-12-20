@@ -52,7 +52,7 @@ func (p *pageServer) code() string {
 	reg, _ := base64.RawURLEncoding.DecodeString(p.intent.RegChallenge)
 	var ch [32]byte
 	copy(ch[:], reg)
-	return approvals.EnrolmentCode(ch)
+	return approvals.EnrolmentCode(ch, p.key.SPKI)
 }
 
 // typedLater types what lines returns, worked out at the first read (once the enrolment exists).

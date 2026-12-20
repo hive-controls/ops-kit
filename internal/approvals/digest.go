@@ -5,7 +5,9 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -71,12 +73,50 @@ func joinedPaths(ps []string) string {
 //
 //	SHA-256( LP("opskit-command/v1") ‖ LP(tool) ‖ LP(command) ‖ LP(join(sorted(normalised paths), NUL))
 //	         ‖ LP(normalised cwd) ‖ LP(normalised repo_root) ‖ LP(harness) ‖ LP(session_id) )
-func CommandDigest(in CommandInput) string {
+//
+// It refuses an input with a NUL in any field or path (ErrNULInInput): the paths are joined with NUL, so a path
+// holding one would give the digest of another list of paths. No operating system accepts NUL in a path.
+func CommandDigest(in CommandInput) (string, error) {
+	if err := checkNoNUL(in); err != nil {
+		return "", err
+	}
 	h := sha256.New()
 	for _, f := range []string{CommandDigestDomain, in.Tool, in.Command, joinedPaths(in.Paths), NormalizePath(in.Cwd), NormalizePath(in.RepoRoot), in.Harness, in.SessionID} {
 		h.Write(LP([]byte(f)))
 	}
-	return hex.EncodeToString(h.Sum(nil))
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// ErrNULInInput is returned for a command input or a request field that holds a NUL byte.
+var ErrNULInInput = errors.New("a field of the request holds a NUL byte")
+
+func checkNoNUL(in CommandInput) error {
+	for _, f := range append([]string{in.Tool, in.Command, in.Cwd, in.RepoRoot, in.Harness, in.SessionID}, in.Paths...) {
+		if strings.IndexByte(f, 0) >= 0 {
+			return ErrNULInInput
+		}
+	}
+	return nil
+}
+
+var (
+	safeRuleID      = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+	hexActionDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
+)
+
+// checkCovers refuses a covered finding whose rule id is not safe kebab case or whose action digest is not 64
+// lowercase hex characters. The challenge joins each list with NUL, so only such values keep it one-to-one; every
+// rule id and every policy.ActionDigest has this shape.
+func checkCovers(covers []Covered) error {
+	for _, c := range covers {
+		if !safeRuleID.MatchString(c.RuleID) {
+			return errors.New("a covered rule id is not lower-case kebab case")
+		}
+		if !hexActionDigest.MatchString(c.ActionDigest) {
+			return errors.New("a covered action digest is not 64 lower-case hex characters")
+		}
+	}
+	return nil
 }
 
 // CooldownDigest names a command for the refusal cooldown: CommandDigest without the harness and the session, so a

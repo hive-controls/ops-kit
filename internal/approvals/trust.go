@@ -298,7 +298,7 @@ func WriteTrust(dataDir string, edit TrustEdit, expectedSHA256 string, now time.
 	}
 	out = append(out, '\n')
 	if err := atomicfile.WriteAtomic(path, out, 0o600, atomicfile.WriteOptions{CheckCAS: true, ExpectedSHA256: expectedSHA256}); err != nil {
-		return Trust{}, err
+		return Trust{}, trustWriteErr(err)
 	}
 	return LoadTrust(dataDir)
 }

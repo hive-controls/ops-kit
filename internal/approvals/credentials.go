@@ -66,38 +66,64 @@ func KeyFingerprint(spki []byte) string {
 type CredentialEntry struct {
 	Credential Credential
 	Err        error
+	// Duplicate is set when another readable entry has the same id bytes (only a hand-written file has that):
+	// such an id approves nothing (CheckApproval, V3), and `doctor` and `status` count it as duplicate.
+	Duplicate bool
 }
 
 // CredentialEntries reads every entry of the trust file's credentials list, in file order.
 func (t Trust) CredentialEntries() []CredentialEntry {
 	out := make([]CredentialEntry, 0, len(t.Credentials))
+	seen := map[string]int{}
 	for _, raw := range t.Credentials {
 		var c Credential
 		if err := json.Unmarshal(raw, &c); err != nil {
 			out = append(out, CredentialEntry{Err: errors.New("the entry is not a credential this opskit reads")})
 			continue
 		}
-		if _, ok := decodeB64(c.ID); !ok || c.ID == "" {
+		id, ok := decodeB64(c.ID)
+		if !ok || c.ID == "" {
 			out = append(out, CredentialEntry{Credential: c, Err: errors.New("the entry's id is not base64url")})
 			continue
 		}
+		seen[string(id)]++
 		out = append(out, CredentialEntry{Credential: c})
+	}
+	for i := range out {
+		if out[i].Err == nil {
+			id, _ := decodeB64(out[i].Credential.ID)
+			out[i].Duplicate = seen[string(id)] > 1
+		}
 	}
 	return out
 }
 
-// findCredential returns the pinned credential whose id has the bytes id, comparing bytes, not spellings.
-func (t Trust) findCredential(id []byte) (Credential, bool) {
+// lookupCredential returns the readable entries whose id has the bytes id (bytes are compared, not spellings): the
+// first revoked one when any is revoked, so revocation wins, else the first; and how many entries match.
+func (t Trust) lookupCredential(id []byte) (Credential, int) {
+	var found Credential
+	n := 0
 	for _, e := range t.CredentialEntries() {
 		if e.Err != nil {
 			continue
 		}
 		pinned, _ := decodeB64(e.Credential.ID)
-		if len(pinned) == len(id) && subtle.ConstantTimeCompare(pinned, id) == 1 {
-			return e.Credential, true
+		if len(pinned) != len(id) || subtle.ConstantTimeCompare(pinned, id) != 1 {
+			continue
 		}
+		if n == 0 || (e.Credential.Revoked() && !found.Revoked()) {
+			found = e.Credential
+		}
+		n++
 	}
-	return Credential{}, false
+	return found, n
+}
+
+// findCredential returns the pinned credential whose id has the bytes id, a revoked one when any entry with those
+// bytes is revoked.
+func (t Trust) findCredential(id []byte) (Credential, bool) {
+	c, n := t.lookupCredential(id)
+	return c, n > 0
 }
 
 // backupsDirName is the folder, inside the approvals folder (a guard folder), of the trust file's backups.
@@ -115,9 +141,9 @@ func writeTrustRaw(dataDir string, raw map[string]json.RawMessage, expectedSHA25
 	if err := ensureDir(dataDir, backups); err != nil {
 		return err
 	}
-	return atomicfile.WriteAtomic(TrustPath(dataDir), out, 0o600, atomicfile.WriteOptions{
+	return trustWriteErr(atomicfile.WriteAtomic(TrustPath(dataDir), out, 0o600, atomicfile.WriteOptions{
 		CheckCAS: true, ExpectedSHA256: expectedSHA256, Backup: true, BackupDir: backups, MaxBackups: atomicfile.DefaultMaxBackups,
-	})
+	}))
 }
 
 // readTrustForWrite reads the trust file for a rewrite: refused on a symbolic link on the way or a file this
@@ -255,6 +281,9 @@ var ErrNoCredential = errors.New("no such passkey in the trust file")
 // when that second read shows its revoked_at.
 func Revoke(dataDir, selector string, all bool, now time.Time) ([]Credential, error) {
 	release, err := LockTrust(dataDir)
+	if errors.Is(err, ErrTrustBusy) {
+		return nil, fmt.Errorf("%w\ndeleting %s also switches phone approval off", err, TrustFileName)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -276,12 +305,16 @@ func revokeLocked(dataDir, selector string, all bool, now time.Time) ([]Credenti
 	}
 	selector = strings.TrimSpace(selector)
 	matches := func(c Credential) bool { return all || c.ShortID() == selector || c.ID == selector }
-	n := 0
+	// Passkeys are counted by their id bytes: every entry of a duplicated id is one passkey, and revoking it marks
+	// them all.
+	ids := map[string]bool{}
 	for _, e := range t.CredentialEntries() {
 		if e.Err == nil && matches(e.Credential) {
-			n++
+			id, _ := decodeB64(e.Credential.ID)
+			ids[string(id)] = true
 		}
 	}
+	n := len(ids)
 	switch {
 	case n == 0:
 		return nil, ErrNoCredential
@@ -332,8 +365,18 @@ func RequestChallenge(r Request, machineID string) ([32]byte, error) {
 	if len(r.Covers) == 0 {
 		return [32]byte{}, errors.New("the record covers no finding")
 	}
+	if err := checkCovers(r.Covers); err != nil {
+		return [32]byte{}, err
+	}
+	if strings.IndexByte(r.RequestID, 0) >= 0 || strings.IndexByte(machineID, 0) >= 0 {
+		return [32]byte{}, ErrNULInInput
+	}
 	cmd := CommandInput{Tool: r.Tool, Command: r.Command, Paths: r.Paths, Cwd: r.Cwd, RepoRoot: r.RepoRoot, Harness: r.Harness, SessionID: r.SessionID}
-	return Challenge(ChallengeInput{RequestID: r.RequestID, MachineID: machineID, Covers: r.Covers, CommandDigest: CommandDigest(cmd), ExpiresAt: exp, Nonce: nonce}), nil
+	digest, err := CommandDigest(cmd)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	return Challenge(ChallengeInput{RequestID: r.RequestID, MachineID: machineID, Covers: r.Covers, CommandDigest: digest, ExpiresAt: exp, Nonce: nonce}), nil
 }
 
 // ApprovalCheck is what CheckApproval needs: the machine's own record of the request, this machine's id from its
@@ -389,22 +432,24 @@ func checkApproval(in ApprovalCheck) (Verified, []*CheckError) {
 
 	id, idOK := decodeB64(in.Assertion.CredentialID)
 	var cred Credential
-	found := false
+	matches := 0
 	switch {
 	case !idOK || len(id) == 0 || len(id) > cockpitapi.ApprovalMaxCredentialIDBytes:
 		fails = append(fails, fail(CheckV3, fmt.Sprintf("the credential id is not base64url of 1 to %d bytes", cockpitapi.ApprovalMaxCredentialIDBytes)))
 	case !in.Trust.Present:
 		fails = append(fails, fail(CheckV3, "there is no trust file, so no passkey is pinned"))
 	default:
-		cred, found = in.Trust.findCredential(id)
+		cred, matches = in.Trust.lookupCredential(id)
 		switch {
-		case !found:
+		case matches == 0:
 			fails = append(fails, fail(CheckV3, "the passkey is not pinned on this machine"))
 		case cred.Revoked():
 			fails = append(fails, fail(CheckV3, "the passkey was revoked on this machine"))
+		case matches > 1:
+			fails = append(fails, fail(CheckV3, "the passkey's id appears more than once in the trust file"))
 		}
 	}
-	if !found || cred.Revoked() || chErr != nil {
+	if matches != 1 || cred.Revoked() || chErr != nil {
 		return Verified{}, fails
 	}
 	w := wantFor(cred, challenge)

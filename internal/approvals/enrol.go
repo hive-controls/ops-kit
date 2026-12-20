@@ -57,9 +57,36 @@ func ProofChallenge(enrolmentID, machineID string, p []byte) [32]byte {
 	return enrolChallenge(EnrolPopChallengeDomain, enrolmentID, machineID, p)
 }
 
-// EnrolmentCode is the code the enrolment page shows and the person types at the terminal: the first 4 bytes of
-// the registration challenge, as 8 lowercase hex characters. The terminal never prints it.
-func EnrolmentCode(reg [32]byte) string { return hex.EncodeToString(reg[:4]) }
+// EnrolCodeDomain is the domain of the enrolment code.
+const EnrolCodeDomain = "opskit-approval-enrol-code/v1"
+
+// EnrolmentCode is the code the enrolment page shows and the person types at the terminal. It binds the
+// registration challenge and the registered key:
+//
+//	lower-case hex of the first 4 bytes of SHA-256( LP("opskit-approval-enrol-code/v1") ‖ LP(reg) ‖ LP(spki) )
+//
+// with reg the 32 raw challenge bytes and spki the key's SubjectPublicKeyInfo DER exactly as delivered; 8
+// characters. The terminal computes it from the key the Cockpit delivered, so a completion by another key than
+// the one the person's page registered gives another code. The terminal never prints it. Fixed vectors are in
+// testdata/enrol-code-vectors.json.
+func EnrolmentCode(reg [32]byte, spki []byte) string {
+	h := sha256.New()
+	for _, f := range [][]byte{[]byte(EnrolCodeDomain), reg[:], spki} {
+		h.Write(LP(f))
+	}
+	return hex.EncodeToString(h.Sum(nil)[:4])
+}
+
+// typedCode is what the person typed as an enrolment code, as compared: surrounding spaces are dropped, letters
+// may be upper or lower case, and one space or dash may stand between the fourth and fifth characters
+// ("ab12 cd34", "AB12-CD34"). Anything else is compared as typed, and so does not match.
+func typedCode(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if len(s) == 9 && (s[4] == ' ' || s[4] == '-') {
+		s = s[:4] + s[5:]
+	}
+	return s
+}
 
 // RPIDForOrigin is owner decision O7 as built: (a), the relying party id is the Cockpit's exact host name. Choice
 // (b), a parent domain, would change this function only; the pinned origin stays exact either way (V6).
@@ -311,7 +338,7 @@ func Enrol(ctx context.Context, o EnrolOptions) (Credential, error) {
 
 	say(o.Out, "Type the 8-character code the page shows: ")
 	code, err := readLine(o.Terminal)
-	if err != nil || subtle.ConstantTimeCompare([]byte(strings.ToLower(strings.TrimSpace(code))), []byte(EnrolmentCode(s.RegChallenge))) != 1 {
+	if err != nil || subtle.ConstantTimeCompare([]byte(typedCode(code)), []byte(EnrolmentCode(s.RegChallenge, spki))) != 1 {
 		return Credential{}, fmt.Errorf("the code does not match the page's; %w", ErrNotPinned)
 	}
 	say(o.Out, "The page shows the key's fingerprint. This machine computed:\n  %s\nIf the page shows exactly this, type yes to pin the passkey: ", KeyFingerprint(spki))

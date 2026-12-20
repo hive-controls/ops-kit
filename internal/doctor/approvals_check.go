@@ -84,7 +84,7 @@ func runApprovalsCheck(ctx context.Context, adapters []harness.HarnessAdapter, t
 // and says in a few words how many there are.
 func credentialDetails(t approvals.Trust) ([]map[string]any, string) {
 	var out []map[string]any
-	active, revoked, unreadable := 0, 0, 0
+	active, revoked, unreadable, duplicate := 0, 0, 0, 0
 	for _, e := range t.CredentialEntries() {
 		if e.Err != nil {
 			unreadable++
@@ -92,14 +92,17 @@ func credentialDetails(t approvals.Trust) ([]map[string]any, string) {
 			continue
 		}
 		c := e.Credential
-		if c.Revoked() {
+		switch {
+		case e.Duplicate:
+			duplicate++ // an id in more than one entry approves nothing
+		case c.Revoked():
 			revoked++
-		} else {
+		default:
 			active++
 		}
 		out = append(out, map[string]any{
 			"label": c.Label, "id": c.ShortID(), "algorithm": approvals.AlgName(c.Alg), "enrolled_at": c.EnrolledAt,
-			"revoked": c.Revoked(), "revoked_at": c.RevokedAt, "backup_eligible": c.Flags.BackupEligible,
+			"revoked": c.Revoked(), "revoked_at": c.RevokedAt, "backup_eligible": c.Flags.BackupEligible, "duplicate": e.Duplicate,
 		})
 	}
 	if !t.Present || len(out) == 0 {
@@ -111,6 +114,9 @@ func credentialDetails(t approvals.Trust) ([]map[string]any, string) {
 	}
 	if unreadable > 0 {
 		parts = append(parts, fmt.Sprintf("%d unreadable", unreadable))
+	}
+	if duplicate > 0 {
+		parts = append(parts, fmt.Sprintf("%d duplicate", duplicate))
 	}
 	return out, strings.Join(parts, ", ")
 }

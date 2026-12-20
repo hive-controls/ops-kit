@@ -360,7 +360,7 @@ func checkAssertionParts(w assertionWant, authRaw, clientRaw, sig []byte, sigOK 
 			add(fail(CheckV5, "the signed challenge is not this request's own"))
 		}
 		switch {
-		case cd.Origin != w.origin:
+		case w.origin == "" || cd.Origin != w.origin:
 			add(fail(CheckV6, "the origin is not the pinned origin"))
 		case cd.CrossOrigin:
 			add(fail(CheckV6, "the passkey was used from a cross-origin frame"))

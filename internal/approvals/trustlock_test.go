@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	pk "github.com/hive-controls/ops-kit/internal/approvals/passkeytest"
 	"github.com/hive-controls/ops-kit/internal/filelock"
 	"github.com/hive-controls/ops-kit/internal/paths/pathstest"
+	"github.com/hive-controls/ops-kit/internal/policy"
 )
 
 // Three trust writers at the same moment (a revoke, a pin and `approvals trust`), many rounds: every write that
@@ -81,7 +83,7 @@ func TestTrustWriterGivesUpWhileTheLockIsHeld(t *testing.T) {
 	k := pk.New(cockpitapi.ApprovalAlgES256)
 	pinned(t, dataDir, credentialFor(k, "phone"))
 	before := trustBytes(t, dataDir)
-	held, err := filelock.TryLock(filepath.Join(Dir(dataDir), TrustLockName))
+	held, err := filelock.TryLock(filepath.Join(dataDir, TrustLockName))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,8 +96,11 @@ func TestTrustWriterGivesUpWhileTheLockIsHeld(t *testing.T) {
 	if !errors.Is(err, ErrTrustBusy) || time.Since(began) > 5*time.Second {
 		t.Fatalf("revoke while locked: %v after %v", err, time.Since(began))
 	}
-	if strings.Contains(err.Error(), dataDir) || !strings.Contains(err.Error(), "approvals/trust.lock") {
+	if strings.Contains(err.Error(), dataDir) || !strings.Contains(err.Error(), TrustLockName+" is held") {
 		t.Fatalf("the error must name the lock file by name only: %v", err)
+	}
+	if !strings.Contains(err.Error(), "deleting "+TrustFileName+" also switches phone approval off") {
+		t.Fatalf("a revoke that gives up must name the fail-safe: %v", err)
 	}
 	if _, err := WriteTrust(dataDir, TrustEdit{}, "", vNow); !errors.Is(err, ErrTrustBusy) {
 		t.Fatalf("trust write while locked: %v", err)
@@ -106,6 +111,61 @@ func TestTrustWriterGivesUpWhileTheLockIsHeld(t *testing.T) {
 	held.Release()
 	if _, err := Revoke(dataDir, "", true, vNow); err != nil {
 		t.Fatalf("after the lock was released: %v", err)
+	}
+}
+
+// The lock lives beside the trust file: writing the trust file makes no approvals folder, and the lock file stays
+// after use (deleting it would let a second writer lock a new file while the first holds the old one).
+func TestTrustLockBesideTheTrustFileAndKept(t *testing.T) {
+	dataDir := t.TempDir()
+	if _, err := WriteTrust(dataDir, TrustEdit{Enabled: true, Rules: []string{"git-force-push"}}, "", vNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(Dir(dataDir)); !os.IsNotExist(err) {
+		t.Fatalf("a trust write made the approvals folder: %v", err)
+	}
+	info, err := os.Lstat(filepath.Join(dataDir, TrustLockName))
+	if err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("the lock file is not kept as a regular file: %v %v", info, err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Fatalf("lock file mode %v, want 0600", info.Mode().Perm())
+	}
+	// The lock is a guard file: an agent's tool may not write it.
+	repo := t.TempDir()
+	res := policy.Evaluate(policy.Request{ToolName: "Write", Paths: []string{filepath.Join(dataDir, TrustLockName)}, Cwd: repo, RepoRoot: repo, DataDir: dataDir})
+	if res.Decision != policy.DecisionDeny || res.RuleID != "override-tamper" {
+		t.Fatalf("an agent's write of the lock file: %+v", res)
+	}
+}
+
+// A symbolic link or redirect in place of the lock file is refused, as for the trust file, and nothing is written.
+func TestTrustLockRedirectRefused(t *testing.T) {
+	for name, link := range map[string]func(lock, elsewhere string) error{
+		"symbolic link to a file": func(lock, elsewhere string) error {
+			return os.Symlink(filepath.Join(elsewhere, "target"), lock)
+		},
+		"folder link": func(lock, elsewhere string) error { return pathstest.MakeDirLink(lock, elsewhere) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			writeTrustFile(t, dataDir, `{"version":1}`)
+			before := trustBytes(t, dataDir)
+			elsewhere := t.TempDir()
+			if err := link(filepath.Join(dataDir, TrustLockName), elsewhere); err != nil {
+				t.Skipf("cannot make a redirect here: %v", err)
+			}
+			_, err := WriteTrust(dataDir, TrustEdit{Enabled: true}, "", vNow)
+			if err == nil || strings.Contains(err.Error(), dataDir) || err.Error() != errLinkOnTheWay(TrustLockName).Error() {
+				t.Fatalf("trust write through a redirected lock: %v", err)
+			}
+			if !bytes.Equal(before, trustBytes(t, dataDir)) {
+				t.Fatal("the trust file changed")
+			}
+			if ents, _ := os.ReadDir(elsewhere); len(ents) != 0 {
+				t.Fatalf("written through the redirect: %v", ents)
+			}
+		})
 	}
 }
 

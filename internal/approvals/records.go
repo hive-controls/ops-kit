@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -116,11 +115,15 @@ func newRequest(in Input, covers []Covered, ttl time.Duration) (Request, error) 
 	now := in.Now.UTC().Truncate(time.Second)
 	exp := now.Add(ttl)
 	cmd := in.commandInput()
+	digest, err := CommandDigest(cmd)
+	if err != nil {
+		return Request{}, err
+	}
 	r := Request{
 		Version: RequestVersion, RequestID: id, CreatedAt: now.Format(time.RFC3339), ExpiresAt: exp.Format(time.RFC3339),
 		MachineID: in.MachineID, Harness: in.Harness, SessionID: in.SessionID, Tool: in.Tool, Dialect: dialectName(in.Dialect),
 		Command: in.Command, Paths: append([]string{}, in.Paths...), Cwd: in.Cwd, RepoRoot: in.RepoRoot, Nonce: nonceHex,
-		Covers: covers, CommandDigest: CommandDigest(cmd), CooldownKey: CooldownDigest(cmd),
+		Covers: covers, CommandDigest: digest, CooldownKey: CooldownDigest(cmd),
 	}
 	ch := Challenge(ChallengeInput{RequestID: id, MachineID: in.MachineID, Covers: covers, CommandDigest: r.CommandDigest, ExpiresAt: exp, Nonce: nonce})
 	r.Challenge, r.ApprovalCode = ChallengeText(ch), ApprovalCode(ch)
@@ -144,11 +147,7 @@ func ensureDir(dataDir, dir string) error {
 		return errLinkOnTheWay(name)
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		var pe *fs.PathError
-		if errors.As(err, &pe) {
-			err = pe.Err
-		}
-		return fmt.Errorf("%s: cannot be made (%v)", name, err)
+		return fmt.Errorf("%s: cannot be made (%v)", name, pathErrCause(err))
 	}
 	if err := paths.RejectSymlinks(dataDir, dir); err != nil {
 		return errLinkOnTheWay(name)

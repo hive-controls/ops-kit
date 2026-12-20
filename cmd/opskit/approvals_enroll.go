@@ -168,6 +168,9 @@ func credentialLines(t approvals.Trust) []string {
 		if c.Flags.BackupEligible {
 			synced = ", synced passkey"
 		}
+		if e.Duplicate {
+			st = "duplicate id in the trust file; it approves nothing (" + st + ")"
+		}
 		out = append(out, fmt.Sprintf("  %s  %s  %s  enrolled %s  %s%s", c.ShortID(), field(c.Label), approvals.AlgName(c.Alg), field(c.EnrolledAt), st, synced))
 	}
 	return out
