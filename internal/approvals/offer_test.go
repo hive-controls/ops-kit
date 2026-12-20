@@ -20,7 +20,7 @@ func armedInput() Input {
 	return Input{
 		State:    StateArmed,
 		Trust:    Trust{Present: true, Version: 1, Enabled: true, Rules: []string{"git-force-push"}, RequestTTL: DefaultRequestTTL, MaxPerHour: DefaultMaxPerHour},
-		Findings: []policy.Finding{{RuleID: "git-force-push", ActionKey: "git:push:force", ActionDigest: "aa"}},
+		Findings: []policy.Finding{{RuleID: "git-force-push", ActionKey: "git:push:force", ActionDigest: "aa", ScopeRoot: "/work/repo"}},
 		Dialect:  policy.DialectBash, Tool: "Bash", Command: "git push --force origin feature",
 		Cwd: "/work/repo", RepoRoot: "/work/repo", Harness: "claude", SessionID: "s-1", MachineID: "m-1", Now: testNow,
 	}
@@ -52,7 +52,7 @@ func TestCheckEveryReason(t *testing.T) {
 		{"unparsed-shell", func(in *Input) { in.Findings = []policy.Finding{{RuleID: "unparsed-shell"}} }, Local{}, "never approved"},
 		{"indirect-shell-exec", func(in *Input) { in.Findings = []policy.Finding{{RuleID: "indirect-shell-exec"}} }, Local{}, "never approved"},
 		{"a second finding not listed", func(in *Input) {
-			in.Findings = append(in.Findings, policy.Finding{RuleID: "destructive-fs", ActionKey: "rm"})
+			in.Findings = append(in.Findings, policy.Finding{RuleID: "destructive-fs", ActionKey: "rm", ScopeRoot: "/work/repo"})
 		}, Local{}, "destructive-fs is not listed"},
 		{"more commands", func(in *Input) { in.MoreCommands = true }, Local{}, "more than one command"},
 		{"not plain", func(in *Input) { in.Command = "git push --force origin $BRANCH" }, Local{}, "not plain text"},
@@ -63,6 +63,17 @@ func TestCheckEveryReason(t *testing.T) {
 		{"hourly limit", func(*Input) {}, Local{RequestedLastHour: 10}, "10 requests an hour"},
 		{"lower hourly limit", func(in *Input) { in.Trust.MaxPerHour = 2 }, Local{RequestedLastHour: 2}, "2 requests an hour"},
 		{"cooldown", func(*Input) {}, Local{CooledUntil: testNow.Add(time.Minute)}, "refused at 11:46 UTC"},
+		{"no override printable: key ends in a backslash", func(in *Input) {
+			in.Trust.Rules = append(in.Trust.Rules, "destructive-fs")
+			in.Findings = append(in.Findings, policy.Finding{RuleID: "destructive-fs", ActionKey: `rm-rf:C:\`, ScopeRoot: "/work/repo"})
+		}, Local{}, "the terminal prints no override command for destructive-fs"},
+		{"no override printable: no scope root", func(in *Input) { in.Findings[0].ScopeRoot = "" }, Local{}, "the terminal prints no override command for git-force-push"},
+		{"no override printable: scope root with a double quote", func(in *Input) { in.Findings[0].ScopeRoot = `/work/re"po` }, Local{}, "the terminal prints no override command"},
+		{"session id with a control character", func(in *Input) { in.SessionID = "s\x1b[31m" }, Local{}, "session id is not plain text"},
+		{"session id too long", func(in *Input) { in.SessionID = strings.Repeat("s", 129) }, Local{}, "session id is not plain text"},
+		{"session id padded", func(in *Input) { in.SessionID = " s-1" }, Local{}, "session id is not plain text"},
+		{"harness name not ascii", func(in *Input) { in.Harness = "clau\u00e9de" }, Local{}, "harness name is not plain text"},
+		{"machine id too long", func(in *Input) { in.MachineID = strings.Repeat("m", 200) }, Local{}, "machine id is not plain text"},
 	}
 	for _, c := range cases {
 		in := armedInput()

@@ -87,6 +87,15 @@ type Outcome struct {
 	Reused  bool
 }
 
+// maxIdentityBytes caps the session id, harness name and machine id a request carries.
+const maxIdentityBytes = 128
+
+// identityField reports whether s may go into a request as an identity: printable ASCII, no space at either end,
+// at most maxIdentityBytes.
+func identityField(s string) bool {
+	return s != "" && len(s) <= maxIdentityBytes && policy.IsPrintableASCII(s) && strings.TrimSpace(s) == s
+}
+
 // Check runs every eligibility check (amendment, step 2) on in and local, in a fixed order, and says why the call is
 // not offered, or that it is. It writes nothing and reads nothing.
 func Check(in Input, local Local) (reason string, ok bool) {
@@ -106,6 +115,11 @@ func Check(in Input, local Local) (reason string, ok bool) {
 		if !in.Trust.HasRule(f.RuleID) {
 			return fmt.Sprintf("%s is not listed for phone approval on this machine", f.RuleID), false
 		}
+		// What the terminal cannot release, a phone may not release: every finding needs an override command the
+		// refusal prints in full.
+		if !policy.OverridePrintable(f.RuleID, f.ActionKey, f.ScopeRoot) {
+			return fmt.Sprintf("the terminal prints no override command for %s, so a phone may not approve it", f.RuleID), false
+		}
 	}
 	if in.MoreCommands {
 		return "the call carries more than one command", false
@@ -118,6 +132,11 @@ func Check(in Input, local Local) (reason string, ok bool) {
 	}
 	if strings.TrimSpace(in.MachineID) == "" {
 		return "no machine id is configured", false
+	}
+	for _, f := range []struct{ name, value string }{{"session id", in.SessionID}, {"harness name", in.Harness}, {"machine id", in.MachineID}} {
+		if !identityField(f.value) {
+			return fmt.Sprintf("the %s is not plain text of at most %d characters", f.name, maxIdentityBytes), false
+		}
 	}
 	if in.DaemonSessions != "" {
 		return in.DaemonSessions + "; a session the daemon started must not be offered, and those sessions are not marked yet", false

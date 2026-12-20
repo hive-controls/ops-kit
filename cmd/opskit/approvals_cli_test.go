@@ -126,7 +126,7 @@ func approvalsCLIRequest(t *testing.T, data string, now time.Time) *approvals.Re
 	out := approvals.Offer(data, approvals.Input{
 		State:    approvals.StateArmed,
 		Trust:    approvals.Trust{Present: true, Version: 1, Enabled: true, Rules: []string{"git-force-push"}, RequestTTL: approvals.DefaultRequestTTL, MaxPerHour: approvals.DefaultMaxPerHour},
-		Findings: []policy.Finding{{RuleID: "git-force-push", ActionKey: "git:push:force", ActionDigest: "aa"}},
+		Findings: []policy.Finding{{RuleID: "git-force-push", ActionKey: "git:push:force", ActionDigest: "aa", ScopeRoot: "/work/repo"}},
 		Dialect:  policy.DialectBash, Tool: "Bash", Command: "git push --force origin feature",
 		Cwd: "/work/repo", RepoRoot: "/work/repo", Harness: "claude", SessionID: "s-1", MachineID: "m-1", Now: now,
 	})

@@ -168,8 +168,9 @@ func TestForcedArmedOffersOnlyEligibleCalls(t *testing.T) {
 		"claude-bash-unparsed":              "never approved",
 		"claude-bash-env-bash-c":            "not plain text",
 		"claude-bash-rm-rf":                 "phone approval: request ",
-		// A backslash means nothing in PowerShell, so C:\ is plain text there.
-		"claude-powershell-remove": "phone approval: request ",
+		// Plain text in PowerShell, but its action key ends in a backslash, so the terminal prints no override
+		// command for it: a phone may not approve it either.
+		"claude-powershell-remove": "the terminal prints no override command for destructive-fs",
 	}
 	for _, c := range denyCases {
 		w, ok := want[c.name]
@@ -273,5 +274,25 @@ func TestPhoneApprovalRefusedWhenTheDaemonRunsSessions(t *testing.T) {
 	_, stdout := runDenyCase(t, e, c, func(in *approvals.Input) { in.State = approvals.StateArmed }, e.payload(t, c))
 	if reason, _ := reasonOf(t, c.harness, stdout); !strings.Contains(reason, "phone approval: request ") {
 		t.Fatalf("the control was not offered: %q", reason)
+	}
+}
+
+// What the terminal cannot release, a phone may not release: a refusal whose action key cannot be pasted as an
+// override command is never offered, whatever the trust file lists (review finding 2).
+func TestPhoneApprovalNeedsAPrintableOverride(t *testing.T) {
+	for _, command := range []string{`Remove-Item -Recurse -Force C:\\`, `rm -r -fo C:\\`, `Remove-Item -Recurse -Force \\`} {
+		c := denyCase{"ps-" + command, "claude", "PreToolUse", "windows",
+			`{"hook_event_name":"PreToolUse","session_id":"s-claude","tool_name":"PowerShell","tool_input":{"command":"` + command + `"},"cwd":{{CWD}}}`}
+		e := newDenyEnv(t)
+		writeTrustFile(t, e.data, approvals.PhoneRules()...)
+		code, stdout := runDenyCase(t, e, c, approvalsModes[3].seam, e.payload(t, c))
+		reason, _ := reasonOf(t, c.harness, stdout)
+		if code != 2 || !strings.Contains(reason, "cannot be allowed by a pasted override command") ||
+			!strings.Contains(reason, "phone approval: not offered (the terminal prints no override command for destructive-fs") {
+			t.Errorf("%s: exit %d, %q", command, code, reason)
+		}
+		if _, err := os.Stat(approvals.InboxDir(e.data)); !os.IsNotExist(err) {
+			t.Errorf("%s: an inbox was made", command)
+		}
 	}
 }

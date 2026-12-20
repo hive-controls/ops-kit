@@ -52,6 +52,9 @@ type scan struct {
 	// cwdInApprovals: a cd earlier in the call went into the approvals folder (or may have): every later write whose
 	// place is not known is refused.
 	cwdInApprovals bool
+	// cwdInDataDir: a cd earlier in the call went into the data directory (or may have): a later relative path
+	// into its approvals folder counts as that folder.
+	cwdInDataDir bool
 
 	// psNames: the call's text is PowerShell, so its cmdlet names join the rule tables (psSecretReaders and the
 	// like); a bash call never sees them. work is what reading PowerShell has spent of psBudget.

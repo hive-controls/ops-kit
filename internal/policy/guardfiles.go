@@ -43,16 +43,15 @@ const ApprovalsDirName = "approvals"
 // approvalsShortName is the Windows 8.3 short spelling of the approvals folder or trust file (APPROV~1, APPROV~1.JSO).
 var approvalsShortName = regexp.MustCompile(`^approv~[0-9]+(\.jso)?$`)
 
-// hasApprovalsComponent reports whether a path spelled p passes through, or ends at, a folder named like the
-// approvals folder (its plain or short spelling). It judges a write whose place is not known.
-func hasApprovalsComponent(p string) bool {
-	for _, c := range strings.Split(strings.ReplaceAll(strings.TrimSpace(p), `\`, "/"), "/") {
-		c = guardBase(c)
-		if c == ApprovalsDirName || approvalsShortName.MatchString(c) {
-			return true
-		}
+// startsWithApprovals reports whether the relative path p starts with a folder named like the approvals folder (its
+// plain or short spelling). It judges a relative write or cd after a cd into the data directory.
+func startsWithApprovals(p string) bool {
+	if isAbsAnyOS(strings.TrimSpace(p)) {
+		return false
 	}
-	return false
+	first, _, _ := strings.Cut(path.Clean(strings.ReplaceAll(strings.TrimSpace(p), `\`, "/")), "/")
+	first = guardBase(first)
+	return first == ApprovalsDirName || approvalsShortName.MatchString(first)
 }
 
 // inApprovals reports whether the comparable path r is the approvals folder of the data directory dd or lies in it.
@@ -345,8 +344,9 @@ func (s *scan) judgeWrite(baseDir string, w written) (string, bool) {
 		if what, ok := guardNameOf(guardBase(p)); ok && !w.into {
 			return "protected " + what, true
 		}
-		// The approvals folder: a write after a cd into it, or through a folder named like it.
-		if s.cwdInApprovals || hasApprovalsComponent(p) {
+		// The approvals folder of the data directory: a write after a cd into it, a path whose text names it, or a
+		// relative path into it after a cd into the data directory. A folder named approvals anywhere else is not it.
+		if s.cwdInApprovals || s.namesApprovals(p) || s.cwdInDataDir && startsWithApprovals(p) {
 			return "protected approvals folder", true
 		}
 		return "", false
@@ -700,8 +700,10 @@ func redirPosition(op syntax.RedirOperator) guardPosition {
 	return guardWrite
 }
 
-// noteCd records a cd (or Set-Location) into the approvals folder: its target, where known, lies in it, or where not
-// known passes through a folder named like it. It runs before the cd marks later relative paths as not known.
+// noteCd records a cd (or Set-Location) into the data directory or its approvals folder: a target whose place is
+// known and lies there, or a target whose text names them (namesDataDir, namesApprovals), or a relative target into
+// the approvals folder after a cd into the data directory. A folder named approvals anywhere else does not count.
+// Once set, the marks stay for the rest of the call. It runs before the cd marks later relative paths as not known.
 func (s *scan) noteCd(args []string, baseDir string) {
 	target := ""
 	for _, a := range args {
@@ -715,10 +717,13 @@ func (s *scan) noteCd(args []string, baseDir string) {
 	}
 	dataDir := s.dataDirCanon(baseDir)
 	if s.placeKnown(target) && dataDir != "" {
-		s.cwdInApprovals = inApprovals(foldPath(s.resolved(baseDir, target)), foldPath(dataDir))
+		r, dd := foldPath(s.resolved(baseDir, target)), foldPath(dataDir)
+		s.cwdInApprovals = inApprovals(r, dd)
+		s.cwdInDataDir = s.cwdInDataDir || r == dd
 		return
 	}
-	s.cwdInApprovals = hasApprovalsComponent(target)
+	s.cwdInApprovals = s.namesApprovals(target) || s.cwdInDataDir && startsWithApprovals(target)
+	s.cwdInDataDir = s.cwdInDataDir || s.namesDataDir(target)
 }
 
 // namesApprovals reports whether the text p names the approvals folder of the data directory or a path in it: a

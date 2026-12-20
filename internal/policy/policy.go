@@ -96,6 +96,8 @@ type Finding struct {
 	RuleID       string
 	ActionKey    string
 	ActionDigest string
+	// ScopeRoot is the folder an override for this finding is bound to (the repository root, else the cwd).
+	ScopeRoot string
 }
 
 // Findings returns every finding the decision collected, in the order they were found. It reads only; it changes
@@ -169,7 +171,7 @@ func Decide(req Request) Decision {
 
 	found := make([]Finding, len(sc.findings))
 	for i, f := range sc.findings {
-		found[i] = Finding{RuleID: f.RuleID, ActionKey: f.ActionKey, ActionDigest: ActionDigest(f.RuleID, f.ActionKey, scopeRoot)}
+		found[i] = Finding{RuleID: f.RuleID, ActionKey: f.ActionKey, ActionDigest: ActionDigest(f.RuleID, f.ActionKey, scopeRoot), ScopeRoot: scopeRoot}
 	}
 	// A permanent finding anywhere denies, alone, with no override hint: no override could ever be enough.
 	for _, f := range sc.findings {
@@ -257,6 +259,13 @@ func overrideHint(ruleID, actionKey, scopeRoot string) (string, bool) {
 }
 
 // unsafeHintParts names the parts of f's override command that fail hintSafe.
+// OverridePrintable reports whether a refusal prints a complete override command for this finding: the rule id,
+// action key and repository path are all safe to paste into a shell. A finding the terminal cannot release this way
+// must not be released by any other route (phone approval is never offered for it).
+func OverridePrintable(ruleID, actionKey, scopeRoot string) bool {
+	return len(unsafeHintParts(ruleID, actionKey, scopeRoot)) == 0
+}
+
 func unsafeHintParts(ruleID, actionKey, scopeRoot string) []string {
 	var parts []string
 	if !hintSafe(ruleID, false) {
