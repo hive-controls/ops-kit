@@ -43,6 +43,7 @@ type fkMsg struct {
 	askTo                     string
 	forward                   int
 	wentTo                    string // the lead an ask went to, kept after it became the owner's
+	human                     bool   // an owner's message sent from a human session (contract 1.8)
 }
 
 type fkRoom struct {
@@ -470,15 +471,23 @@ func (f *roomsFake) append(room *fkRoom, m fkMsg) int {
 		matches = append(matches, []string{"@" + h, h})
 	}
 	room.msgs = append(room.msgs, m)
+	if m.kind == cockpitapi.MessageKindSeat && f.everyone(m.mentions) && f.brk["seat-all-drops-mentions"] {
+		matches = nil
+	}
+	before := len(f.turns)
 	for _, mm := range matches {
 		h := mm[1]
-		if h == m.author || !room.member(h) || f.queued(room.id, h) != nil || room.status != cockpitapi.RoomStatusOpen {
+		if h == m.author || !room.member(h) || room.status != cockpitapi.RoomStatusOpen {
+			continue
+		}
+		if q := f.queued(room.id, h); q != nil {
+			f.foldMention(room.id, q)
 			continue
 		}
 		f.turns = append(f.turns, &fkTurn{id: int64(len(f.turns) + 1), room: room.id, seat: h, status: cockpitapi.TurnQueued, trigger: cockpitapi.TurnTriggerMention,
 			byOwner: m.kind == cockpitapi.MessageKindOwner})
 	}
-	f.afterAppend(room, m)
+	f.afterAppend(room, m, f.turns[before:])
 	return m.seq
 }
 
@@ -583,6 +592,7 @@ func (f *roomsFake) post(w http.ResponseWriter, seat *fkSeat, in cockpitapi.Post
 		resp.Notes = []string{"your @owner question went to the owner: the room lead @" + room.lead + " cannot answer now"}
 	}
 	resp.Notes = append(resp.Notes, f.postNotes(text)...)
+	resp.Notes = append(resp.Notes, f.aliasNotes(room, handlesIn(text))...)
 	f.reply(w, http.StatusOK, resp)
 }
 
@@ -1025,7 +1035,9 @@ func (f *roomsFake) owner(w http.ResponseWriter, r *http.Request, who fkWho, act
 	case who == whoNone:
 		f.fail(w, http.StatusUnauthorized, "credential required")
 		return
-	case who == whoAdmin || who == whoMachine && f.brk["owner-accepts-machine"]:
+	case who == whoAdmin || who == whoMachine && (f.brk["owner-accepts-machine"] ||
+		f.brk["discuss-accepts-machine"] && action == cockpitapi.RoomOwnerDiscuss ||
+		f.brk["set-alias-accepts-machine"] && action == cockpitapi.RoomOwnerSetAlias):
 	case who == whoHuman && (r.Header.Get("Origin") == f.origin || f.brk["human-no-origin-check"]):
 	default:
 		f.fail(w, http.StatusForbidden, "owner actions need the admin tier or a human session")
@@ -1125,7 +1137,10 @@ func (f *roomsFake) owner(w http.ResponseWriter, r *http.Request, who fkWho, act
 				}
 			}
 		}
-		seq := f.append(room, fkMsg{kind: cockpitapi.MessageKindOwner, author: cockpitapi.OwnerMention, text: in.Text, id: in.ID})
+		seq := f.append(room, fkMsg{kind: cockpitapi.MessageKindOwner, author: cockpitapi.OwnerMention, text: in.Text, id: in.ID, human: who == whoHuman})
+		for _, note := range f.aliasNotes(room, handlesIn(in.Text)) {
+			f.systemLine(room, note)
+		}
 		f.reply(w, http.StatusOK, cockpitapi.RoomOwnerResponse{Room: room.id, Seq: seq})
 	case cockpitapi.RoomOwnerPause:
 		if !need() {

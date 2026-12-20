@@ -660,8 +660,10 @@ func suiteFamilies() []family {
 			},
 			tierProbes: invitesTierProbes(),
 			run:        (*suite).roomsInvitesFamily},
-		{name: "rooms-discussion", caps: []string{cockpitapi.CapabilityRoomsDiscussion}, run: (*suite).roomsDiscussionFamily},
-		{name: "rooms-alias", caps: []string{cockpitapi.CapabilityRoomsAlias}, run: (*suite).roomsAliasFamily},
+		{name: "rooms-discussion", caps: []string{cockpitapi.CapabilityRoomsDiscussion},
+			tierProbes: ownerActionTierProbes(cockpitapi.RoomOwnerDiscuss), run: (*suite).roomsDiscussionFamily},
+		{name: "rooms-alias", caps: []string{cockpitapi.CapabilityRoomsAlias},
+			tierProbes: ownerActionTierProbes(cockpitapi.RoomOwnerSetAlias), run: (*suite).roomsAliasFamily},
 		{name: "rooms-all", caps: []string{cockpitapi.CapabilityRoomsAll}, run: (*suite).roomsAllFamily},
 		{name: "session-end", run: (*suite).sessionEndFamily},
 	}

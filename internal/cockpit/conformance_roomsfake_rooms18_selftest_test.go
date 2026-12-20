@@ -5,6 +5,7 @@ package cockpit_test
 // rest of the fake. Like the rest, it keeps only the rules the cases assert.
 
 import (
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -53,7 +54,7 @@ func (f *roomsFake) settleDiscussions() {
 			continue
 		}
 		switch {
-		case room.status == cockpitapi.RoomStatusClosed:
+		case room.status == cockpitapi.RoomStatusClosed && !f.brk["close-keeps-discussion"]:
 			f.endDiscussion(room, cockpitapi.DiscussionEndedClosed)
 		case room.status == cockpitapi.RoomStatusPaused && !f.brk["pause-keeps-discussion"]:
 			f.endDiscussion(room, cockpitapi.DiscussionEndedPaused)
@@ -70,14 +71,49 @@ func (f *roomsFake) endDiscussion(room *fkRoom, reason string) {
 	d.ended = reason
 	if !f.brk["end-keeps-discussion-turns"] {
 		for _, t := range f.turns {
-			if t.status == cockpitapi.TurnQueued && slices.Contains(d.turnIDs, t.id) {
+			if t.status == cockpitapi.TurnQueued && (slices.Contains(d.turnIDs, t.id) || f.brk["end-cancels-mention-turns"] && t.room == room.id) {
 				t.status, t.reason = cockpitapi.TurnCancelled, "the discussion ended"
 			}
 		}
 	}
-	if room.status != cockpitapi.RoomStatusClosed {
+	// An end by closing the room writes no line of its own (rooms_discussion.go).
+	if (room.status != cockpitapi.RoomStatusClosed || f.brk["discussion-close-second-line"]) && !f.brk["discussion-end-no-line"] {
 		f.systemLine(room, "Discussion ended ("+reason+").")
 	}
+}
+
+// foldMention is a mention that folds into the queued turn t: a discussion turn
+// becomes a mention turn, which the end of the discussion does not cancel.
+func (f *roomsFake) foldMention(room string, t *fkTurn) {
+	d := f.discussion(room)
+	if d == nil || f.brk["folded-mention-cancelled"] {
+		return
+	}
+	if f.brk["discussion-fold-counted"] && slices.Contains(d.turnIDs, t.id) && d.ended == "" {
+		d.turns++
+	}
+	d.turnIDs = slices.DeleteFunc(d.turnIDs, func(id int64) bool { return id == t.id })
+}
+
+// aliasNotes are the notes for mentions of a seat's alias in the room: no seat
+// has that name, and the note names the seat whose alias it is.
+func (f *roomsFake) aliasNotes(room *fkRoom, mentions []string) []string {
+	var out []string
+	for _, name := range mentions {
+		if room.member(name) || cockpitapi.ReservedHandle(name) {
+			continue
+		}
+		for _, h := range room.members {
+			if a := f.aliasOf(h); a != "" && a == name {
+				note := "no seat @" + name + " in this room"
+				if !f.brk["alias-note-no-handle"] {
+					note += " (the shown name of @" + h + ")"
+				}
+				out = append(out, note)
+			}
+		}
+	}
+	return out
 }
 
 func (f *roomsFake) discussionView(room string, ended bool) *cockpitapi.RoomDiscussion {
@@ -117,10 +153,11 @@ func (f *roomsFake) systemLine(room *fkRoom, text string) {
 }
 
 // afterAppend is what a message does in contract 1.8 once its own mention turns
-// are queued: an owner's @all wakes every member that can answer, and a
-// discussion wakes every other member.
-func (f *roomsFake) afterAppend(room *fkRoom, m fkMsg) {
-	if m.kind == cockpitapi.MessageKindSystem || room.status != cockpitapi.RoomStatusOpen {
+// (mentioned) are queued: an owner's @all wakes every member that can answer, and
+// a discussion counts a seat's mention turns and wakes every other member.
+func (f *roomsFake) afterAppend(room *fkRoom, m fkMsg, mentioned []*fkTurn) {
+	pausedAll := room.status == cockpitapi.RoomStatusPaused && m.kind == cockpitapi.MessageKindOwner && f.brk["all-wakes-in-paused-room"]
+	if m.kind == cockpitapi.MessageKindSystem || room.status != cockpitapi.RoomStatusOpen && !pausedAll {
 		return
 	}
 	stored := &room.msgs[len(room.msgs)-1]
@@ -141,6 +178,9 @@ func (f *roomsFake) afterAppend(room *fkRoom, m fkMsg) {
 	if f.everyone(m.mentions) && (m.kind == cockpitapi.MessageKindOwner || f.brk["seat-all-wakes"]) && !f.brk["all-wakes-nobody"] {
 		woken := 0
 		for _, h := range room.members {
+			if q := f.queued(room.id, h); q != nil && h != m.author {
+				f.foldMention(room.id, q)
+			}
 			if canAnswer(h) {
 				queue(h)
 				if !slices.Contains(stored.mentions, h) {
@@ -164,8 +204,23 @@ func (f *roomsFake) afterAppend(room *fkRoom, m fkMsg) {
 		return
 	}
 	d := f.discussion(room.id)
-	if m.kind == cockpitapi.MessageKindOwner {
+	// Only a word from the owner in a human session moves the away limit.
+	if m.kind == cockpitapi.MessageKindOwner && (m.human && !f.brk["away-not-moved-by-person"] || !m.human && f.brk["away-moved-by-admin-token"]) {
 		d.awayAt = time.Now().Add(cockpitapi.RoomDiscussionAwayMinutes * time.Minute)
+	}
+	// A seat's mention turns and its lead turn are made free and counted.
+	if m.kind == cockpitapi.MessageKindSeat {
+		for _, t := range mentioned {
+			lead := t.seat == m.askTo
+			if lead && f.brk["discussion-lead-turn-not-counted"] || !lead && f.brk["discussion-mention-not-counted"] {
+				continue
+			}
+			d.turns++
+			if d.turns >= cockpitapi.RoomMaxDiscussionTurns {
+				f.endDiscussion(room, cockpitapi.DiscussionEndedTurns)
+				return
+			}
+		}
 	}
 	if f.brk["discussion-no-fanout"] {
 		return
@@ -214,6 +269,13 @@ func (f *roomsFake) aliasRefusal(alias, self string) int {
 			others = append(others, h)
 		}
 	}
+	if !f.brk["alias-invite-handle-ok"] {
+		for _, inv := range f.invites {
+			if live(inv) {
+				others = append(others, inv.Seat)
+			}
+		}
+	}
 	switch p := cockpitapi.AliasPassesFor(alias, others); {
 	case p == "":
 	case cockpitapi.ReservedHandle(p):
@@ -226,7 +288,7 @@ func (f *roomsFake) aliasRefusal(alias, self string) int {
 		}
 	}
 	for h, a := range f.aliases {
-		if h != self && a == alias {
+		if h != self && a == alias && !f.brk["alias-other-alias-ok"] {
 			return http.StatusConflict
 		}
 	}
@@ -236,16 +298,21 @@ func (f *roomsFake) aliasRefusal(alias, self string) int {
 // changeAlias stores a new alias and writes its line in each room the seat is in.
 func (f *roomsFake) changeAlias(handle, alias string) {
 	f.setAlias(handle, alias)
-	if f.brk["alias-no-line"] {
+	if f.brk["alias-no-line"] || alias == "" && f.brk["alias-clear-no-line"] {
 		return
 	}
 	line := "@" + handle + " is now shown as \"" + alias + "\"."
 	if alias == "" {
 		line = "@" + handle + " has no shown name any more."
 	}
-	for _, room := range f.rooms {
-		if room.member(handle) && room.status != cockpitapi.RoomStatusClosed {
+	ids := slices.Sorted(maps.Keys(f.rooms))
+	for _, id := range ids {
+		room := f.rooms[id]
+		if room.member(handle) && (room.status != cockpitapi.RoomStatusClosed || f.brk["alias-line-in-closed-room"]) {
 			f.systemLine(room, line)
+			if f.brk["alias-line-in-one-room"] {
+				return
+			}
 		}
 	}
 }
@@ -259,16 +326,18 @@ func (f *roomsFake) ownerRooms18(w http.ResponseWriter, who fkWho, action string
 			minutes = *in.Minutes
 		}
 		switch {
+		case room == nil && f.brk["discuss-unknown-room-ok"]:
+			f.reply(w, http.StatusOK, cockpitapi.RoomOwnerResponse{})
 		case room == nil:
 			f.fail(w, http.StatusNotFound, "no such room")
 		case in.Minutes == nil && !f.brk["discuss-minutes-optional"],
-			minutes < 0, minutes > cockpitapi.RoomMaxDiscussionMinutes && !f.brk["discuss-no-max"]:
+			minutes < 0 && !f.brk["discuss-negative-ok"], minutes > cockpitapi.RoomMaxDiscussionMinutes && !f.brk["discuss-no-max"]:
 			f.fail(w, http.StatusBadRequest, "minutes must be 0 to "+strconv.Itoa(cockpitapi.RoomMaxDiscussionMinutes))
 		case room.status == cockpitapi.RoomStatusClosed && !f.brk["closed-room-discuss-ok"]:
 			f.fail(w, http.StatusConflict, "the room is closed")
 		case minutes > 0 && who != whoHuman && !f.brk["discuss-admin-starts"]:
 			f.fail(w, http.StatusForbidden, "a discussion starts only from a person signed in to the Cockpit")
-		case minutes > 0 && room.status == cockpitapi.RoomStatusPaused:
+		case minutes > 0 && room.status == cockpitapi.RoomStatusPaused && !f.brk["paused-room-discuss-ok"]:
 			f.fail(w, http.StatusConflict, "the room is paused")
 		case minutes == 0:
 			if f.on(room.id) && !f.brk["discuss-off-ignored"] {
@@ -281,12 +350,14 @@ func (f *roomsFake) ownerRooms18(w http.ResponseWriter, who fkWho, action string
 		default:
 			now := time.Now()
 			d := f.discussion(room.id)
-			if d == nil || d.ended != "" {
+			if d == nil || d.ended != "" || f.brk["extend-resets-turns"] {
 				d = &fkDiscussion{}
 				f.discussions[room.id] = d
 			}
 			d.until, d.awayAt = now.Add(time.Duration(minutes)*time.Minute), now.Add(cockpitapi.RoomDiscussionAwayMinutes*time.Minute)
-			f.systemLine(room, "Discussion on for "+strconv.Itoa(minutes)+" minutes.")
+			if !f.brk["discussion-start-no-line"] {
+				f.systemLine(room, "Discussion on for "+strconv.Itoa(minutes)+" minutes.")
+			}
 			f.reply(w, http.StatusOK, cockpitapi.RoomOwnerResponse{Room: room.id})
 		}
 		return true
@@ -299,7 +370,7 @@ func (f *roomsFake) ownerRooms18(w http.ResponseWriter, who fkWho, action string
 			f.reply(w, http.StatusOK, cockpitapi.RoomOwnerResponse{})
 		case seat == nil:
 			f.fail(w, http.StatusNotFound, "no such seat")
-		case in.Alias == f.aliasOf(seat.handle) && !f.brk["alias-repeat-line"]:
+		case in.Alias == f.aliasOf(seat.handle) && !f.brk["alias-repeat-line"] && !f.brk["alias-repeat-judged"]:
 			f.reply(w, http.StatusOK, cockpitapi.RoomOwnerResponse{})
 		case in.Alias == "" && f.brk["alias-clear-ignored"]:
 			f.reply(w, http.StatusOK, cockpitapi.RoomOwnerResponse{})
@@ -308,7 +379,9 @@ func (f *roomsFake) ownerRooms18(w http.ResponseWriter, who fkWho, action string
 				f.fail(w, st, "the alias "+in.Alias+" passes for another name")
 				return true
 			}
-			f.changeAlias(seat.handle, in.Alias)
+			if in.Alias != f.aliasOf(seat.handle) || !f.brk["alias-repeat-judged"] {
+				f.changeAlias(seat.handle, in.Alias)
+			}
 			f.reply(w, http.StatusOK, cockpitapi.RoomOwnerResponse{})
 		}
 		return true
