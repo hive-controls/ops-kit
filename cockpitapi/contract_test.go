@@ -220,6 +220,8 @@ func TestMarshalGolden(t *testing.T) {
 		{"RoomOwnerRequestClearAlias", RoomOwnerRequest{Seat: "s"}, func() any { return new(RoomOwnerRequest) }},
 
 		// Contract 1.9 additions (approvals). Every entry above must stay byte-identical.
+		// Contract 1.10 adds the required rp_id and credential_ids to the upload,
+		// so the four lines that carry an upload changed with it; no other line did.
 		{"ApprovalUploadFull", upload, func() any { return new(ApprovalUpload) }},
 		{"ApprovalPending", Approval{ApprovalUpload: upload, State: ApprovalStatePending, MachineStatus: []ApprovalStatus{}, ReceivedAt: "2026-01-02T03:04:06Z", Uploader: ApprovalUploaderMachine}, func() any { return new(Approval) }},
 		{"ApprovalApplied", Approval{ApprovalUpload: upload, State: ApprovalStateApplied, DecidedAt: "2026-01-02T03:05:00Z", Assertion: &assertion, MachineStatus: []ApprovalStatus{status}, ReceivedAt: "2026-01-02T03:04:06Z", Uploader: ApprovalUploaderMachine}, func() any { return new(Approval) }},
@@ -379,7 +381,7 @@ func TestErrorBodyAndMeta(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = `{"contract_version":"1.9","server_version":"1.2.3","mode":"standalone","capabilities":["bus","rooms"]}`
+	const want = `{"contract_version":"1.10","server_version":"1.2.3","mode":"standalone","capabilities":["bus","rooms"]}`
 	if string(got) != want {
 		t.Fatalf("meta JSON\n got: %s\nwant: %s", got, want)
 	}
@@ -436,8 +438,8 @@ func TestRoutes(t *testing.T) {
 			t.Errorf("route = %q, want %q", got, want)
 		}
 	}
-	if ContractVersion != "1.9" {
-		t.Errorf("ContractVersion = %q, want 1.9", ContractVersion)
+	if ContractVersion != "1.10" {
+		t.Errorf("ContractVersion = %q, want 1.10", ContractVersion)
 	}
 }
 

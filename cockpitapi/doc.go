@@ -34,7 +34,8 @@
 //     reply (rooms_owner.go); invites, the room lead and daemon starts
 //     (rooms_invites.go); timed discussions (rooms_discussion.go), the owner's
 //     @all and the alias rule (rooms_state.go).
-//   - Phone approval (approvals.go, contract 1.9): the request, its states and
+//   - Phone approval (approvals.go, contract 1.9; 1.10 adds the upload's
+//     browser hints): the request, its states and
 //     the moves between them (ApprovalMoveAllowed), the passkey assertion, the
 //     machine's status reports and passkey enrolment, with the person tier,
 //     the shape rule of each body (the Validate methods and
@@ -162,6 +163,42 @@ import "time"
 // 1.3 adds the shared size limits (limits.go), CapabilityRooms and the optional
 // FleetMemoryHit.Truncated flag, and corrects comments; no 1.2 request or type
 // changed its JSON.
+//
+// 1.10 adds two required fields to the approval upload, ApprovalUpload.RPID
+// and ApprovalUpload.CredentialIDs, and the limit ApprovalMaxCredentialIDs.
+// The reason: to approve, the page calls navigator.credentials.get with the
+// request's challenge, the machine's pinned RP ID and the machine's credential
+// ids (docs/adr/0008-remote-approval-queue.md, "The flow that will be built",
+// step 6), and 1.9 gave the page neither. The machine holds both in its trust
+// file and now sends them with each request. They are hints for the browser's
+// prompt: the server stores them as sent, returns them on the upload's reply
+// and on every read (Approval, ApprovalListResponse), and never checks them
+// against anything, an enrolment included. They are in no challenge and in no
+// digest: the Challenge and the CommandDigest of a request are the same bytes
+// as under 1.9. The capability is still CapabilityApprovals; no route, state,
+// move or other field changed. No released server or client ever spoke 1.9's
+// approvals family: no ops-kit release carries contract 1.9, and no ops-cockpit
+// release serves it.
+//
+// To conform to 1.10, a 1.9 implementation of approvals changes in these ways:
+//   - A server requires both fields on every upload, the admin tier's
+//     included, and refuses a missing or malformed one with 400 at the shape
+//     step (RouteApprovals, step 4; ApprovalUpload.Validate), storing nothing.
+//     It stores them as sent, returns them wherever it returns the request,
+//     and counts them in the equality of a retry (step 5a), so the same id
+//     with another RPID or other CredentialIDs is 409.
+//   - A client that uploads sends both, filled from its trust file, and sends
+//     the body it first built on every retry of the same request.
+//
+// As for every MINOR, a client gates on the capability and not on the number
+// (Meta). A 1.10 machine that uploads to a 1.9 server that advertises
+// CapabilityApprovals has its upload accepted, because a server ignores
+// unknown keys in a request body; that server neither stores nor returns the
+// two fields, so its page has no hints. Nothing is trusted more for it: the
+// machine decides alone either way. The 1.9 conformance suite has no cases for
+// the two fields, and a 1.9 server that advertises approvals fails the 1.10
+// suite's approvals family; a server is tested with the suite of the kit
+// version it pins.
 //
 // 1.9 adds phone approval behind CapabilityApprovals (approvals.go,
 // docs/adr/0008-remote-approval-queue.md): the routes RouteApprovals (upload,
@@ -295,7 +332,7 @@ import "time"
 //     hold (RouteMemory, RouteFleetNodes).
 //   - the wake stream's line ends: LF from a server, LF or CRLF accepted by a
 //     consumer, a lone CR is not a line end (stream.go).
-const ContractVersion = "1.9"
+const ContractVersion = "1.10"
 
 // Mode values reported in Meta.Mode.
 const (
@@ -352,7 +389,8 @@ const (
 	// RouteApprovalEnrolments with every method they list, and
 	// StreamEventApprovals (approvals.go). A server that advertises it serves
 	// all of them; one that does not answers 404 on them and is still a
-	// conforming 1.9 server.
+	// conforming 1.9 server. From contract 1.10 an upload also carries
+	// ApprovalUpload.RPID and CredentialIDs.
 	CapabilityApprovals = "approvals"
 )
 

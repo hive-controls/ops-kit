@@ -209,11 +209,13 @@ const (
 	//     tier that passed this step.
 	//  4. Shape and limits: a MachineID that breaks the machine identity rule
 	//     (doc.go) is 400, and so is any field ApprovalUpload.Validate refuses
-	//     (a CommandText that ApprovalCommandTextOK refuses included), and an
+	//     (a CommandText that ApprovalCommandTextOK refuses included, and, from
+	//     contract 1.10, a missing or malformed RPID or CredentialIDs), and an
 	//     ExpiresAt more than ApprovalMaxTTLSeconds after the server's clock.
 	//  5. State, in this order:
 	//     a. A RequestID the server holds: an upload equal to the stored one in
-	//        every field of ApprovalUpload (unknown keys are ignored) is 200
+	//        every field of ApprovalUpload (RPID and CredentialIDs included,
+	//        the list entry by entry in order; unknown keys are ignored) is 200
 	//        with the stored Approval as it reads now (a retry); any other is
 	//        409. Neither changes or counts anything.
 	//     b. A Challenge equal to that of any request the server holds under

@@ -21,9 +21,9 @@ func goldenApprovalValues() (ApprovalUpload, ApprovalAssertion, ApprovalStatus, 
 	upload := ApprovalUpload{
 		ApprovalCode: "0a1b2c3d", Challenge: b64(0, ApprovalChallengeBytes),
 		CommandDigest: strings.Repeat("ab", 32), CommandText: "git push --force origin feature",
-		CreatedAt: "2026-01-02T03:04:05Z", ExpiresAt: "2026-01-02T03:09:05Z",
+		CreatedAt: "2026-01-02T03:04:05Z", CredentialIDs: []string{b64(3, 16), b64(10, 32)}, ExpiresAt: "2026-01-02T03:09:05Z",
 		Folder: "src/app", Harness: "claude", MachineID: "m1", RepoName: "example-repo",
-		RequestID: strings.Repeat("0f", 16), Rules: []ApprovalRule{{RuleID: "git-force-push", Words: "force push"}},
+		RequestID: strings.Repeat("0f", 16), RPID: "cockpit.example.test", Rules: []ApprovalRule{{RuleID: "git-force-push", Words: "force push"}},
 		SessionHint: "1a2b3c4d",
 	}
 	assertion := ApprovalAssertion{AuthenticatorData: b64(1, 37), ClientDataJSON: b64(2, 120), CredentialID: b64(3, 16), Signature: b64(4, 64), UserHandle: b64(5, 16)}
@@ -104,7 +104,21 @@ func TestApprovalBodiesValidate(t *testing.T) {
 		"root folder":    func() ApprovalUpload { u := upload; u.Folder = ""; return u }(),
 		"max ttl":        func() ApprovalUpload { u := upload; u.ExpiresAt = "2026-01-02T03:19:05Z"; return u }(),
 		"no user handle": func() ApprovalAssertion { a := assertion; a.UserHandle = ""; return a }(),
-		"no transports":  func() EnrolmentCompletion { c := completion; c.Transports = nil; return c }(),
+		"most credential ids": func() ApprovalUpload {
+			u := upload
+			u.CredentialIDs = nil
+			for i := range ApprovalMaxCredentialIDs {
+				u.CredentialIDs = append(u.CredentialIDs, b64(byte(i), 16))
+			}
+			return u
+		}(),
+		"longest credential id": func() ApprovalUpload {
+			u := upload
+			u.CredentialIDs = []string{b64(0, ApprovalMaxCredentialIDBytes), b64(0, 1)}
+			return u
+		}(),
+		"longest rp id": func() ApprovalUpload { u := upload; u.RPID = strings.Repeat("a", ApprovalMaxRPIDBytes); return u }(),
+		"no transports": func() EnrolmentCompletion { c := completion; c.Transports = nil; return c }(),
 	} {
 		if err := v.Validate(); err != nil {
 			t.Errorf("%s: %v", name, err)
@@ -117,6 +131,7 @@ func TestApprovalBodiesValidate(t *testing.T) {
 	up := func(f func(*ApprovalUpload)) ApprovalUpload {
 		u := upload
 		u.Rules = append([]ApprovalRule(nil), upload.Rules...)
+		u.CredentialIDs = append([]string(nil), upload.CredentialIDs...)
 		f(&u)
 		return u
 	}
@@ -148,6 +163,22 @@ func TestApprovalBodiesValidate(t *testing.T) {
 		{"challenge", up(func(u *ApprovalUpload) {
 			u.Challenge = base64.URLEncoding.EncodeToString(make([]byte, ApprovalChallengeBytes))
 		})},
+		{"rp_id", up(func(u *ApprovalUpload) { u.RPID = "" })},
+		{"rp_id", up(func(u *ApprovalUpload) { u.RPID = "Cockpit.example.test" })},
+		{"rp_id", up(func(u *ApprovalUpload) { u.RPID = strings.Repeat("a", ApprovalMaxRPIDBytes+1) })},
+		{"credential_ids", up(func(u *ApprovalUpload) { u.CredentialIDs = nil })},
+		{"credential_ids", up(func(u *ApprovalUpload) { u.CredentialIDs = []string{} })},
+		{"credential_ids", up(func(u *ApprovalUpload) {
+			u.CredentialIDs = nil
+			for i := range ApprovalMaxCredentialIDs + 1 {
+				u.CredentialIDs = append(u.CredentialIDs, b64(byte(i), 16))
+			}
+		})},
+		{"credential_ids", up(func(u *ApprovalUpload) { u.CredentialIDs[0] = base64.URLEncoding.EncodeToString(make([]byte, 16)) })},
+		{"credential_ids", up(func(u *ApprovalUpload) { u.CredentialIDs[0] = "not base64!" })},
+		{"credential_ids", up(func(u *ApprovalUpload) { u.CredentialIDs[0] = "" })},
+		{"credential_ids", up(func(u *ApprovalUpload) { u.CredentialIDs[0] = b64(0, ApprovalMaxCredentialIDBytes+1) })},
+		{"credential_ids", up(func(u *ApprovalUpload) { u.CredentialIDs[1] = u.CredentialIDs[0] })},
 		{"created_at", up(func(u *ApprovalUpload) { u.CreatedAt = "2026-01-02T03:04:05+01:00" })},
 		{"expires_at", up(func(u *ApprovalUpload) { u.ExpiresAt = "2026-01-02T03:19:06Z" })},
 		{"expires_at", up(func(u *ApprovalUpload) { u.ExpiresAt = u.CreatedAt })},

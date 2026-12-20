@@ -215,6 +215,9 @@ const (
 	// ApprovalMaxCredentialIDBytes is the size of credential_id (the WebAuthn
 	// maximum).
 	ApprovalMaxCredentialIDBytes = 1023
+	// ApprovalMaxCredentialIDs is the number of ApprovalUpload.CredentialIDs
+	// (contract 1.10).
+	ApprovalMaxCredentialIDs = 16
 	// ApprovalMaxUserHandleBytes is the size of user_handle (the WebAuthn
 	// maximum).
 	ApprovalMaxUserHandleBytes = 64
