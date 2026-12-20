@@ -264,12 +264,10 @@ func TestPhoneApprovalSessionBinding(t *testing.T) {
 // A forced-armed machine whose profile lets the daemon start sessions, or that has a Cockpit (relay turns), offers
 // nothing: a session the daemon launched is never offered, and this slice cannot tell those sessions apart (O4).
 func TestPhoneApprovalRefusedWhenTheDaemonRunsSessions(t *testing.T) {
-	var c denyCase
-	for _, dc := range denyCases {
-		if dc.name == "antigravity-powershell-force-push" { // the one measured shell, so the control can be offered
-			c = dc
-		}
-	}
+	c := denyCases[0]
+	// Force only the state, and the shell as measured (this test is about the daemon; the shell has its own test):
+	// the machine facts come from the profile. The case's own OS is kept, so the profile is found on every host.
+	armed := func(in *approvals.Input) { in.State, in.ShellMeasured = approvals.StateArmed, true }
 	for name, profile := range map[string]string{
 		"start_sessions": "version: 1\ndaemon:\n  start_sessions: true\ncockpit:\n  machine_id: m-1\n",
 		"cockpit":        "version: 1\ncockpit:\n  machine_id: m-1\n  api_url: https://cockpit.example.invalid\n",
@@ -281,8 +279,7 @@ func TestPhoneApprovalRefusedWhenTheDaemonRunsSessions(t *testing.T) {
 				t.Fatal(err)
 			}
 			writeTrustFile(t, e.data, "git-force-push")
-			// Force only the state: the machine facts come from the profile.
-			_, stdout := runDenyCase(t, e, c, func(in *approvals.Input) { in.State = approvals.StateArmed }, e.payload(t, c))
+			_, stdout := runDenyCase(t, e, c, armed, e.payload(t, c))
 			reason, _ := reasonOf(t, c.harness, stdout)
 			if !strings.Contains(reason, "phone approval: not offered (") {
 				t.Fatalf("offered: %q", reason)
@@ -298,7 +295,7 @@ func TestPhoneApprovalRefusedWhenTheDaemonRunsSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeTrustFile(t, e.data, "git-force-push")
-	_, stdout := runDenyCase(t, e, c, func(in *approvals.Input) { in.State = approvals.StateArmed }, e.payload(t, c))
+	_, stdout := runDenyCase(t, e, c, armed, e.payload(t, c))
 	if reason, _ := reasonOf(t, c.harness, stdout); !strings.Contains(reason, "phone approval: request ") {
 		t.Fatalf("the control was not offered: %q", reason)
 	}
