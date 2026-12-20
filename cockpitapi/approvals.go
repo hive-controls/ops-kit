@@ -9,7 +9,8 @@ import (
 	"unicode/utf8"
 )
 
-// Phone approval (contract 1.9, capability CapabilityApprovals; the design is
+// Phone approval (contract 1.9, with the upload's RPID and CredentialIDs from
+// 1.10; capability CapabilityApprovals; the design is
 // docs/adr/0008-remote-approval-queue.md).
 //
 // When the policy floor denies a command that a person may approve from a
@@ -296,6 +297,28 @@ type ApprovalRule struct {
 //     ApprovalMaxTTLSeconds after the server's clock is 400 (RouteApprovals), and
 //     an upload whose ExpiresAt is already at or before the server's clock is
 //     stored, and reads as expired.
+//   - RPID (contract 1.10): the relying party id the machine pinned, by the
+//     rule of EnrolmentIntent.RPID: 1 to ApprovalMaxRPIDBytes bytes of
+//     lowercase a-z, 0-9, "." and "-".
+//   - CredentialIDs (contract 1.10): 1 to ApprovalMaxCredentialIDs entries,
+//     each base64url (RFC 4648 section 5, no padding, zero padding bits) of 1
+//     to ApprovalMaxCredentialIDBytes bytes, no two equal. Because the
+//     encoding has no padding and zero padding bits, each byte string has one
+//     spelling, so two entries are equal when their strings are.
+//
+// RPID and CredentialIDs are hints for the browser's passkey prompt and nothing
+// more. The page passes them to navigator.credentials.get (rpId and
+// allowCredentials) with the request's Challenge, so the browser offers only
+// a passkey this machine holds. The machine fills them from its trust file: the
+// pinned RP ID, and the credential ids of its credentials that it can read and
+// that are not revoked. It builds the body once and sends that same body on
+// every retry of the request, so a retry stays equal (RouteApprovals, step 5a).
+// The server stores them as sent and returns them on every read, and checks
+// nothing else about them: it does not compare them with any enrolment, and an
+// approval whose assertion names a credential that is not in the list is still
+// stored. No one trusts them back: the machine alone decides, with its own
+// trust file (checks V1 to V10). They are no part of the Challenge and of no
+// digest the machine computes.
 //
 // Plain text means PlainASCII: printable ASCII (0x20 to 0x7E) only, so no
 // control, format, bidirectional or look-alike character reaches the screen.
@@ -306,12 +329,14 @@ type ApprovalUpload struct {
 	CommandDigest string         `json:"command_digest"`
 	CommandText   string         `json:"command_text"`
 	CreatedAt     string         `json:"created_at"`
+	CredentialIDs []string       `json:"credential_ids"`
 	ExpiresAt     string         `json:"expires_at"`
 	Folder        string         `json:"folder"`
 	Harness       string         `json:"harness"`
 	MachineID     string         `json:"machine_id"`
 	RepoName      string         `json:"repo_name"`
 	RequestID     string         `json:"request_id"`
+	RPID          string         `json:"rp_id"`
 	Rules         []ApprovalRule `json:"rules"`
 	SessionHint   string         `json:"session_hint"`
 }
@@ -531,8 +556,31 @@ func (u ApprovalUpload) Validate() error {
 		return fieldErr("approval_code", "8 lowercase hexadecimal characters")
 	case !base64URLExactly(u.Challenge, ApprovalChallengeBytes):
 		return fieldErr("challenge", fmt.Sprintf("base64url of exactly %d bytes", ApprovalChallengeBytes))
+	case !rpIDOK(u.RPID):
+		return rpIDErr()
+	}
+	if err := credentialIDsOK(u.CredentialIDs); err != nil {
+		return err
 	}
 	return lifetime(u.CreatedAt, u.ExpiresAt, ApprovalMaxTTLSeconds)
+}
+
+// credentialIDsOK is the rule of ApprovalUpload.CredentialIDs.
+func credentialIDsOK(ids []string) error {
+	if len(ids) == 0 || len(ids) > ApprovalMaxCredentialIDs {
+		return fieldErr("credential_ids", fmt.Sprintf("1 to %d entries", ApprovalMaxCredentialIDs))
+	}
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if n, ok := base64URLLen(id); !ok || n < 1 || n > ApprovalMaxCredentialIDBytes {
+			return fieldErr("credential_ids", fmt.Sprintf("base64url of 1 to %d bytes each", ApprovalMaxCredentialIDBytes))
+		}
+		if seen[id] {
+			return fieldErr("credential_ids", "no two entries equal")
+		}
+		seen[id] = true
+	}
+	return nil
 }
 
 // Validate applies the shape and limit rules of ApprovalAssertion.
@@ -594,7 +642,7 @@ func (e EnrolmentIntent) Validate() error {
 	case !PlainASCII(e.Label, ApprovalMaxLabelBytes):
 		return fieldErr("label", fmt.Sprintf("plain text of 1 to %d bytes", ApprovalMaxLabelBytes))
 	case !rpIDOK(e.RPID):
-		return fieldErr("rp_id", fmt.Sprintf("a DNS name of 1 to %d bytes", ApprovalMaxRPIDBytes))
+		return rpIDErr()
 	case !base64URLExactly(e.RegChallenge, ApprovalChallengeBytes):
 		return fieldErr("reg_challenge", fmt.Sprintf("base64url of exactly %d bytes", ApprovalChallengeBytes))
 	case !base64URLExactly(e.PopChallenge, ApprovalChallengeBytes):
@@ -682,6 +730,10 @@ func folderOK(s string) bool {
 		}
 	}
 	return true
+}
+
+func rpIDErr() error {
+	return fieldErr("rp_id", fmt.Sprintf("a DNS name of 1 to %d bytes", ApprovalMaxRPIDBytes))
 }
 
 func rpIDOK(s string) bool {

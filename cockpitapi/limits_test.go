@@ -59,6 +59,7 @@ func TestSharedLimits(t *testing.T) {
 		{"ApprovalMaxAuthenticatorDataBytes", ApprovalMaxAuthenticatorDataBytes, 1024},
 		{"ApprovalMaxSignatureBytes", ApprovalMaxSignatureBytes, 1024},
 		{"ApprovalMaxCredentialIDBytes", ApprovalMaxCredentialIDBytes, 1023},
+		{"ApprovalMaxCredentialIDs", ApprovalMaxCredentialIDs, 16},
 		{"ApprovalMaxUserHandleBytes", ApprovalMaxUserHandleBytes, 64},
 		{"ApprovalMaxPublicKeyBytes", ApprovalMaxPublicKeyBytes, 1024},
 		{"ApprovalMaxLabelBytes", ApprovalMaxLabelBytes, 40},
