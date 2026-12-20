@@ -87,7 +87,10 @@ type RelayDonePayload struct {
 //     forced it (TurnTriggerOwner, contract 1.6): that turn is handed out even
 //     when nothing is unread, with Trigger set. A claim hands out
 //     no turn for a seat that already has one running. An empty claim answers
-//     {"turns":[]}.
+//     {"turns":[]}. A discussion turn (contract 1.8, rooms_discussion.go) is
+//     handed out as a mention turn is, with the server's discussion wake text
+//     as its Prompt, and never after its discussion ended: the claim cancels
+//     it instead.
 //   - RelayStartedAt is an opaque epoch: a value the daemon chose when it
 //     started. The server compares it by equality only. A claim whose value
 //     differs from the machine's previous one means the daemon restarted, and the

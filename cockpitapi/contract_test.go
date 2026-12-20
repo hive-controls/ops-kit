@@ -42,6 +42,8 @@ func TestMarshalGolden(t *testing.T) {
 	sinceSeq := 7
 	used, off := 0, false
 	budget := 6
+	thirty := 30
+	active := RoomDiscussion{Until: "2026-01-02T04:04:05Z", AwayAt: "2026-01-02T03:19:05Z", TurnsUsed: 12}
 	cases := []struct {
 		name  string
 		value any
@@ -203,6 +205,18 @@ func TestMarshalGolden(t *testing.T) {
 		{"ReadRoomResponseAsks", ReadRoomResponse{Asks: []RoomPinLine{{ID: 4, Author: "a", Seq: 4, Text: "t", At: "2026-01-02T03:04:05Z"}}}, func() any { return new(ReadRoomResponse) }},
 		{"ReadRoomResponseLead", ReadRoomResponse{Lead: "lead"}, func() any { return new(ReadRoomResponse) }},
 		{"RoomOwnerResponseInvites", RoomOwnerResponse{Room: "r", Invites: []RoomInvite{{ID: "inv-1", Status: InviteOpen, Code: "c0de", InviteSpec: InviteSpec{MachineID: "m", Seat: "s"}}}}, func() any { return new(RoomOwnerResponse) }},
+
+		// Contract 1.8 additions. Every entry above must stay byte-identical.
+		{"RoomDiscussionActive", active, func() any { return new(RoomDiscussion) }},
+		{"RoomDiscussionEnded", RoomDiscussion{Until: "2026-01-02T04:04:05Z", AwayAt: "2026-01-02T03:19:05Z", TurnsUsed: RoomMaxDiscussionTurns, EndedReason: DiscussionEndedTurns}, func() any { return new(RoomDiscussion) }},
+		{"RoomDiscussionStarted", RoomDiscussion{Until: "2026-01-02T04:04:05Z"}, func() any { return new(RoomDiscussion) }},
+		{"RoomSummaryDiscussion", RoomSummary{ID: "i", Name: "n", Discussion: &active}, func() any { return new(RoomSummary) }},
+		{"RoomDetailResponseDiscussion", RoomDetailResponse{Room: RoomSummary{ID: "i", Name: "n", Discussion: &active}, Members: []SeatInfo{{Handle: "h", Alias: "reviewer"}}}, func() any { return new(RoomDetailResponse) }},
+		{"ReadRoomResponseDiscussion", ReadRoomResponse{Discussion: &active}, func() any { return new(ReadRoomResponse) }},
+		{"RoomOwnerRequestDiscuss", RoomOwnerRequest{Minutes: &thirty, Room: "r"}, func() any { return new(RoomOwnerRequest) }},
+		{"RoomOwnerRequestDiscussOff", RoomOwnerRequest{Minutes: &used, Room: "r"}, func() any { return new(RoomOwnerRequest) }},
+		{"RoomOwnerRequestSetAlias", RoomOwnerRequest{Alias: "reviewer", Seat: "s"}, func() any { return new(RoomOwnerRequest) }},
+		{"RoomOwnerRequestClearAlias", RoomOwnerRequest{Seat: "s"}, func() any { return new(RoomOwnerRequest) }},
 	}
 	goldens := loadTypeGoldens(t)
 	if len(goldens) != len(cases) {
@@ -347,7 +361,7 @@ func TestErrorBodyAndMeta(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = `{"contract_version":"1.7","server_version":"1.2.3","mode":"standalone","capabilities":["bus","rooms"]}`
+	const want = `{"contract_version":"1.8","server_version":"1.2.3","mode":"standalone","capabilities":["bus","rooms"]}`
 	if string(got) != want {
 		t.Fatalf("meta JSON\n got: %s\nwant: %s", got, want)
 	}
@@ -398,8 +412,8 @@ func TestRoutes(t *testing.T) {
 			t.Errorf("route = %q, want %q", got, want)
 		}
 	}
-	if ContractVersion != "1.7" {
-		t.Errorf("ContractVersion = %q, want 1.7", ContractVersion)
+	if ContractVersion != "1.8" {
+		t.Errorf("ContractVersion = %q, want 1.8", ContractVersion)
 	}
 }
 
@@ -564,6 +578,10 @@ func TestV2Constants(t *testing.T) {
 		{"invite", RoomOwnerInvite}, {"show_invite", RoomOwnerShowInvite}, {"revoke_invite", RoomOwnerRevokeInvite}, {"set_lead", RoomOwnerSetLead},
 		{"pending", InvitePending}, {"open", InviteOpen}, {"accepted", InviteAccepted}, {"expired", InviteExpired}, {"revoked", InviteRevoked},
 		{"waiting", StartWaiting}, {"starting", StartStarting}, {"started", StartStarted}, {"failed", StartFailed},
+		{"rooms.discussion", CapabilityRoomsDiscussion}, {"rooms.alias", CapabilityRoomsAlias}, {"rooms.all", CapabilityRoomsAll},
+		{"discuss", RoomOwnerDiscuss}, {"set_alias", RoomOwnerSetAlias}, {"all", AllMention}, {"here", HereMention},
+		{"time", DiscussionEndedTime}, {"away", DiscussionEndedAway}, {"turns", DiscussionEndedTurns},
+		{"off", DiscussionEndedOff}, {"paused", DiscussionEndedPaused}, {"closed", DiscussionEndedClosed},
 	} {
 		if c.got != c.want {
 			t.Errorf("constant = %q, want %q", c.got, c.want)
@@ -594,13 +612,14 @@ func TestRoomOwnerRequestKeysAreSorted(t *testing.T) {
 	}
 }
 
-// TestRoomOwnerActionsAreDistinct: seventeen actions (four of contract 1.7),
-// each its own path segment.
+// TestRoomOwnerActionsAreDistinct: nineteen actions (four of contract 1.7, two
+// of 1.8), each its own path segment.
 func TestRoomOwnerActionsAreDistinct(t *testing.T) {
 	actions := []string{RoomOwnerCreate, RoomOwnerAddMember, RoomOwnerRemoveMember, RoomOwnerSend, RoomOwnerForceTurn,
 		RoomOwnerPause, RoomOwnerClose, RoomOwnerMute, RoomOwnerDeleteSeat, RoomOwnerSetBudget, RoomOwnerDismiss,
 		RoomOwnerConfirmRequest, RoomOwnerDenyRequest,
-		RoomOwnerInvite, RoomOwnerShowInvite, RoomOwnerRevokeInvite, RoomOwnerSetLead}
+		RoomOwnerInvite, RoomOwnerShowInvite, RoomOwnerRevokeInvite, RoomOwnerSetLead,
+		RoomOwnerDiscuss, RoomOwnerSetAlias}
 	seen := map[string]bool{}
 	for _, a := range actions {
 		if a == "" || strings.ContainsAny(a, "/? ") || seen[a] {
@@ -608,8 +627,8 @@ func TestRoomOwnerActionsAreDistinct(t *testing.T) {
 		}
 		seen[a] = true
 	}
-	if len(actions) != 17 {
-		t.Errorf("%d owner actions, want 17", len(actions))
+	if len(actions) != 19 {
+		t.Errorf("%d owner actions, want 19", len(actions))
 	}
 }
 
@@ -623,5 +642,25 @@ func TestReservedHandles(t *testing.T) {
 		if ReservedHandle(h) {
 			t.Errorf("%q must not be reserved", h)
 		}
+	}
+}
+
+// TestAliasPassesFor pins the alias rule of contract 1.8: a reserved handle, or
+// another seat's handle, alone or followed by "-" and more; the longest such
+// handle wins; anything else passes for nothing.
+func TestAliasPassesFor(t *testing.T) {
+	others := []string{"claude", "claude-ops", "rev", ""}
+	for alias, want := range map[string]string{
+		"owner": OwnerMention, "owner-helper": OwnerMention, "all-hands": AllMention, "here-x": HereMention, "you-2": "you",
+		"claude": "claude", "claude-2": "claude", "claude-ops": "claude-ops", "claude-ops-reviewer": "claude-ops",
+		"rev-1":    "rev",
+		"reviewer": "", "owners": "", "allx": "", "claudette": "", "my-claude": "", "": "", "-": "",
+	} {
+		if got := AliasPassesFor(alias, others); got != want {
+			t.Errorf("AliasPassesFor(%q) = %q, want %q", alias, got, want)
+		}
+	}
+	if got := AliasPassesFor("claude-2", nil); got != "" {
+		t.Errorf("with no other seat, claude-2 passes for %q", got)
 	}
 }

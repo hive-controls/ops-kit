@@ -21,11 +21,18 @@ package cockpitapi
 // A closed room refuses every owner action on it with 409 except
 // RoomOwnerClose (already in effect) and RoomOwnerDismiss (contract 1.6), and
 // RoomOwnerShowInvite and RoomOwnerRevokeInvite (contract 1.7).
+// RoomOwnerSetAlias names no room and is not refused for a closed one.
 //
 // Contract 1.7 (capability CapabilityRoomsInvites) adds RoomOwnerInvite,
 // RoomOwnerShowInvite, RoomOwnerRevokeInvite and RoomOwnerSetLead, and states
 // who may approve a daemon start (rooms_invites.go): an invite action or a
 // confirm_request that contains AutoStart is 403 from the admin tier.
+//
+// Contract 1.8 adds RoomOwnerDiscuss (capability CapabilityRoomsDiscussion) and
+// RoomOwnerSetAlias (capability CapabilityRoomsAlias), and the owner's
+// AllMention on RoomOwnerSend (capability CapabilityRoomsAll). A server answers
+// an action of a capability it does not advertise as one it does not define
+// (404), so a client sends it only to a server that advertises it.
 const (
 	// RoomOwnerCreate: Name (required, at most RoomMaxNameBytes), Purpose (at
 	// most RoomMaxPurposeBytes), Members (seat handles, at most RoomMaxMembers),
@@ -54,6 +61,15 @@ const (
 	// turn budget and starts a turn for each seat it mentions with "@handle"
 	// (at most RoomMaxMentions; the rest are ignored and said so in a system
 	// line). A closed room is 409.
+	//
+	// Contract 1.8: with CapabilityRoomsAll, "@all" or "@here" in Text starts a
+	// turn for every member as AllMention says (rooms_state.go). With
+	// CapabilityRoomsDiscussion, while the room's discussion is active the
+	// message also gives the other members discussion turns, and it counts as a
+	// word from the owner (rooms_discussion.go). A mention of a seat's alias
+	// (SeatInfo.Alias) reaches nobody, as before: only a handle is a mention
+	// name; with CapabilityRoomsAlias the system line that says no seat has that
+	// name also names the seat whose alias it is.
 	RoomOwnerSend = "send"
 	// RoomOwnerForceTurn: Room, Seat. Queues a turn for the seat without
 	// spending budget; the reply's TurnID is the turn. A seat with no session,
@@ -134,19 +150,41 @@ const (
 	// becomes its lead; no Seat clears the lead, and the owner leads. A seat
 	// that does not exist is 404, one that is not a member 409.
 	RoomOwnerSetLead = "set_lead"
+
+	// RoomOwnerDiscuss (contract 1.8, CapabilityRoomsDiscussion): Room, Minutes.
+	// Starts, extends or (Minutes 0) ends the room's discussion, as
+	// rooms_discussion.go says; Minutes above 0 is 403 from the admin tier: only
+	// a signed-in person starts or extends one.
+	RoomOwnerDiscuss = "discuss"
+	// RoomOwnerSetAlias (contract 1.8, CapabilityRoomsAlias): Seat, Alias. Sets
+	// the seat's alias, the name others see next to its handle (SeatInfo.Alias);
+	// an empty or absent Alias clears it. The handle never changes. Seat is
+	// required (400) and must exist (404). The alias follows the rules of
+	// TakeSeatRequest.Alias: the handle rule, ReservedHandle and AliasPassesFor
+	// (400 for a reserved name, 409 for another seat's handle), and 409 when it
+	// is the handle or the alias of another seat or the handle of an invite that
+	// has not ended. The seat's current alias is in effect (2xx, no line). A
+	// change writes one system line in each room the seat is a member of that is
+	// not closed, and publishes a StreamEventRooms wake for each of them; the
+	// reply's Room is empty.
+	RoomOwnerSetAlias = "set_alias"
 )
 
 // RoomOwnerRequest is the body of POST RouteRoomsOwner + "/<action>". One body
 // serves every action; the fields an action uses are listed on its RoomOwner*
 // constant, and a field an action does not use is ignored. Fields are declared
 // in sorted JSON-key order, as for every request.
+//
+// Alias and Minutes are contract 1.8 (RoomOwnerSetAlias, RoomOwnerDiscuss).
 type RoomOwnerRequest struct {
+	Alias   string       `json:"alias,omitempty"`
 	Budget  *int         `json:"budget,omitempty"`
 	ID      string       `json:"id,omitempty"`
 	Invite  string       `json:"invite,omitempty"`
 	Invites []InviteSpec `json:"invites,omitempty"`
 	Listed  bool         `json:"listed,omitempty"`
 	Members []string     `json:"members,omitempty"`
+	Minutes *int         `json:"minutes,omitempty"`
 	Name    string       `json:"name,omitempty"`
 	On      *bool        `json:"on,omitempty"`
 	Purpose string       `json:"purpose,omitempty"`

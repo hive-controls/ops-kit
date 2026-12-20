@@ -40,6 +40,18 @@ type WatcherInfo struct {
 // (ReservedHandle) is 400, and a default handle the server makes is never one,
 // nor one an invite holds. A MachineID that is not the one the machine
 // token is bound to is 403, as on every machine-tier write.
+//
+// A take by the session that already holds a seat (contract 1.8 states what
+// earlier servers already did) keeps the seat's handle: a Handle it names is
+// ignored, so a seat is never renamed this way. It updates the seat's Alias
+// when the request carries a non-empty one that differs, with the same checks
+// as a new alias (409 when another seat holds it as handle or alias); an empty
+// Alias keeps the current one, so a seat cannot clear its own alias (the owner
+// can, RoomOwnerSetAlias). On a server with CapabilityRoomsAlias every alias a
+// take sets also follows AliasPassesFor (rooms_state.go), and a change writes
+// the same system line as RoomOwnerSetAlias in each room the seat is a member
+// of that is not closed. Only the handle is a mention name: "@" + an alias
+// reaches nobody.
 type TakeSeatRequest struct {
 	Repo        string `json:"repo"`
 	MachineID   string `json:"machine_id"`
@@ -105,16 +117,21 @@ type TakeSeatResponse struct {
 //
 // Lead (contract 1.7) is the handle of the room's lead, empty when the owner
 // leads (see the lead rules on the Ask* states, rooms_state.go).
+//
+// Discussion (contract 1.8, CapabilityRoomsDiscussion) is the room's latest
+// discussion (rooms_discussion.go), an ended one included; absent when the room
+// never had one. RoomDetailResponse carries it in its Room.
 type RoomSummary struct {
-	ID            string     `json:"id"`
-	Name          string     `json:"name"`
-	Purpose       string     `json:"purpose,omitempty"`
-	State         string     `json:"state,omitempty"`
-	Status        string     `json:"status,omitempty"`
-	WaitingReason string     `json:"waiting_reason,omitempty"`
-	MemberCount   int        `json:"member_count,omitempty"`
-	Members       []SeatInfo `json:"members,omitempty"`
-	Lead          string     `json:"lead,omitempty"`
+	ID            string          `json:"id"`
+	Name          string          `json:"name"`
+	Purpose       string          `json:"purpose,omitempty"`
+	State         string          `json:"state,omitempty"`
+	Status        string          `json:"status,omitempty"`
+	WaitingReason string          `json:"waiting_reason,omitempty"`
+	MemberCount   int             `json:"member_count,omitempty"`
+	Members       []SeatInfo      `json:"members,omitempty"`
+	Lead          string          `json:"lead,omitempty"`
+	Discussion    *RoomDiscussion `json:"discussion,omitempty"`
 }
 
 // RoomListResponse is the reply to GET RouteRooms and RouteRoomsListed.
@@ -238,6 +255,10 @@ type RoomDetailResponse struct {
 // (contract 1.7, optional) is the handle of the room's lead in every read of
 // every member, a peek and a read with nothing new included; absent when no
 // seat leads.
+//
+// Discussion (contract 1.8, optional, CapabilityRoomsDiscussion) is the room's
+// discussion while it is active, in every read of every member, a peek and a
+// read with nothing new included; absent when none is active.
 type ReadRoomResponse struct {
 	Text     string              `json:"text,omitempty"`
 	Messages []RoomMessageRecord `json:"messages,omitempty"`
@@ -246,9 +267,10 @@ type ReadRoomResponse struct {
 	Brief    *RoomBrief          `json:"brief,omitempty"`
 	Skipped  int                 `json:"skipped,omitempty"`
 	// TurnTrigger: see the type comment.
-	TurnTrigger string        `json:"turn_trigger,omitempty"`
-	Asks        []RoomPinLine `json:"asks,omitempty"`
-	Lead        string        `json:"lead,omitempty"`
+	TurnTrigger string          `json:"turn_trigger,omitempty"`
+	Asks        []RoomPinLine   `json:"asks,omitempty"`
+	Lead        string          `json:"lead,omitempty"`
+	Discussion  *RoomDiscussion `json:"discussion,omitempty"`
 }
 
 // PostRoomRequest posts a room message; ID makes the post idempotent. ID, Text
@@ -271,6 +293,13 @@ type ReadRoomResponse struct {
 // one that has an open forward already, naming that forward. A server without
 // CapabilityRoomsInvites ignores the field, so a client sends it only to one
 // that advertises it.
+//
+// Contract 1.8: while the room's discussion is active, the post gives the other
+// members discussion turns and its mentions spend no budget
+// (rooms_discussion.go). With CapabilityRoomsAll a seat's "@all" or "@here"
+// starts no turn and adds a note (AllMention, rooms_state.go). With
+// CapabilityRoomsAlias, the note that says no seat has a mentioned name also
+// names the seat whose alias it is.
 type PostRoomRequest struct {
 	RoomTarget
 	ID      string `json:"id"`
