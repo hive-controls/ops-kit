@@ -32,6 +32,13 @@ import (
 //     the admin token included, because every bearer token on an agent's
 //     machine can be read by its agents.
 //
+// The server's public origin is configured on the server (the scheme, the host
+// and the port at which a browser reaches it), not taken from the request, and
+// an Origin header matches it only when it is that same ASCII origin exactly
+// (RFC 6454): the scheme, the host and the port, with no path. A session that
+// has ended is 401 like no session; the page then signs in again and the
+// person taps again. A page never replays a decision on its own.
+//
 // The person routes (approve, deny, enrolment complete) are person-only. A
 // server checks their tier in this order and answers the first that fails:
 //  1. An Authorization header with a token the server does not know is 401.
@@ -55,10 +62,9 @@ import (
 // the read tier or any tier above it (machine, admin), or a session cookie (no
 // Origin needed on a GET). No credential or an unknown one is 401.
 //
-// A server checks every route in the order its route constant gives: the tier,
-// then whether the id exists, then the machine binding, then the shape and the
-// limits of the body, then the state. Two servers that answer one request in a
-// different order would be two contracts.
+// A server checks every route in the order its route constant gives, and the
+// first check that fails is the answer. Two servers that answer one request in
+// a different order would be two contracts.
 //
 // # The states of a request
 //
@@ -69,7 +75,7 @@ import (
 //	pending   approved  person   RouteApprovals/{id}/approve with an assertion
 //	pending   denied    person   RouteApprovals/{id}/deny
 //	pending   denied    machine  status "denied" (opskit approvals deny at the terminal)
-//	pending   expired   time     the server's clock reaches ExpiresAt
+//	pending   expired   time     the server's clock is at or after ExpiresAt (or ReceivedAt + ApprovalMaxTTLSeconds)
 //	pending   expired   machine  status "expired" (the machine's clock reached it first)
 //	approved  applied   machine  status "applied": the machine checked the answer and wrote its token
 //	approved  rejected  machine  status "rejected" with the check that failed (V1 to V10)
@@ -79,24 +85,73 @@ import (
 // Nothing else moves. In particular:
 //   - The first decision wins: once a request has left pending, approve and
 //     deny are 409. Approve after deny is 409, and so is deny after approve.
+//     A server checks the state and makes the move as one step, so two
+//     decisions that arrive together cannot both succeed.
 //   - A request never returns to pending.
 //   - denied, consumed, expired and rejected are final.
-//   - Time moves only a pending request. A server needs no timer: a read
-//     reports a pending request whose ExpiresAt has passed (by the server's
-//     clock) as expired, and so does every check that depends on the state.
-//     An approved or applied request stays so until its machine reports.
+//   - Time moves only a pending request. A pending request reads expired once
+//     the server's clock is at or after its ExpiresAt, or at or after its
+//     ReceivedAt plus ApprovalMaxTTLSeconds, whichever comes first; its
+//     DecidedAt is then the earlier of those two times. So a pending slot is
+//     held for at most ApprovalMaxTTLSeconds of the server's clock, whatever
+//     the machine's clock said. A server needs no timer: every read and every
+//     check that depends on the state applies this rule.
+//   - An approved or applied request stays so until its machine reports, and
+//     a machine that never reports (one that was retired, say) leaves it so for
+//     good. A screen shows such a request with the machine's last-seen time.
 //   - The server's clock and the machine's can differ. The machine judges its
 //     own expiry (check V1) whatever the server reported, so a skew makes the
 //     server either refuse an approval a little early or carry one the
 //     machine then rejects; it never approves anything.
 //
+// # What the machine and the screen do with the record
+//
+//   - A machine finds a request by its RequestID alone, in its own records. It
+//     accepts an assertion only when the challenge in the assertion's
+//     ClientDataJSON is that request's own Challenge, and it ignores a request
+//     it has no record of. A server refuses a Challenge that another request
+//     already holds (RouteApprovals), so one challenge is never on two cards.
+//   - A denied request whose MachineStatus ends in "denied" was refused at the
+//     machine (opskit approvals deny), not by a person; its Reason is absent.
+//     A screen says which of the two it was.
+//   - A 409 on a status means the server's record differs from the machine's.
+//     The machine's own record stands: it does not retry that status, writes
+//     the disagreement to its audit log, and opskit doctor reports it.
+//   - Approve is not repeatable: a page whose reply was lost and that sends
+//     approve again gets 409. On 409 the page reads the request and compares
+//     the stored assertion with its own.
+//   - A person reaches an open enrolment by its id: the terminal that made it
+//     prints a link to it. There is no list of enrolments and no wake event for
+//     one.
+//
+// # Bodies and times
+//
+// As everywhere in this contract (doc.go), unknown JSON keys in a request body
+// are ignored. A server does not store them and does not return them, and the
+// equality of a retry (an upload or an intent whose id the server holds)
+// compares the fields of the type, not the bytes. An absent or null array is
+// stored and returned as an empty one: EnrolmentCompletion.Transports comes
+// back as []. "Exactly as sent" in this file means every field of the type,
+// byte for byte.
+//
+// The times a body carries are RFC 3339 in UTC ending in "Z" (whole seconds or
+// fractional, as the machine writes them), and a server returns them as sent.
+// The times a server sets (ReceivedAt, DecidedAt, CompletedAt, a status's own
+// At aside) are RFC 3339 in UTC, with or without fractional seconds; a client
+// parses either.
+//
+// A server keeps every request and every enrolment for at least 7 days after
+// its ReceivedAt. After that it may delete one, and a read of it is then 404.
+// No machine depends on the server's copy: each keeps its own record.
+//
 // # Limits
 //
 // The server enforces ApprovalMaxPendingPerMachine and ApprovalMaxPerHour on
-// uploads (see RouteApprovals for which counts and in what order). These are
-// the server's mirror of the machine's own limits. The machine keeps at most
-// one request pending at a time; that number is the machine's policy and not
-// part of this contract, and a server never relies on it.
+// uploads, and EnrolmentMaxOpenPerMachine and EnrolmentMaxPerHour on enrolment
+// intents (see the route constants for which counts and in what order). These
+// are the server's mirror of the machine's own limits. The machine keeps at
+// most one request pending at a time; that number is the machine's policy and
+// not part of this contract, and a server never relies on it.
 //
 // # What the conformance suite cannot check
 //
@@ -157,8 +212,8 @@ func ApprovalMoveAllowed(from, to, by string) bool {
 
 // The values of QueryState on GET RouteApprovals.
 const (
-	// ApprovalListPending lists the requests in state pending (one whose
-	// ExpiresAt has passed by the server's clock is expired, not pending).
+	// ApprovalListPending lists the requests in state pending (one that reads
+	// expired by the server's clock, the time rule above, is not pending).
 	ApprovalListPending = "pending"
 	// ApprovalListDecided lists the requests in every other state.
 	ApprovalListDecided = "decided"
@@ -181,8 +236,10 @@ const (
 	EnrolmentOpen = "open"
 	// EnrolmentCompleted: a person sent the registration and its proof.
 	EnrolmentCompleted = "completed"
-	// EnrolmentExpired: the server's clock reached ExpiresAt while it was open.
-	// As for a request, no timer is needed: a read reports it.
+	// EnrolmentExpired: while it was open, the server's clock came to be at or
+	// after its ExpiresAt, or at or after its ReceivedAt plus
+	// EnrolmentMaxTTLSeconds. As for a request, no timer is needed: a read
+	// reports it.
 	EnrolmentExpired = "expired"
 )
 
@@ -226,9 +283,11 @@ type ApprovalRule struct {
 //     of exactly ApprovalChallengeBytes bytes, the value the passkey signs.
 //   - CreatedAt and ExpiresAt: RFC 3339 times in UTC (ending in "Z"), by the
 //     machine's clock. ExpiresAt is after CreatedAt and at most
-//     ApprovalMaxTTLSeconds after it. A server compares the two fields, not its
-//     own clock: an upload whose ExpiresAt has already passed is stored, and it
-//     reads as expired.
+//     ApprovalMaxTTLSeconds after it (Validate checks this). The server also
+//     holds ExpiresAt against its own clock on arrival: an ExpiresAt more than
+//     ApprovalMaxTTLSeconds after the server's clock is 400 (RouteApprovals), and
+//     an upload whose ExpiresAt is already at or before the server's clock is
+//     stored, and reads as expired.
 //
 // Plain text means PlainASCII: printable ASCII (0x20 to 0x7E) only, so no
 // control, format, bidirectional or look-alike character reaches the screen.
@@ -356,7 +415,8 @@ type EnrolmentIntent struct {
 //   - PublicKeyAlg: ApprovalAlgES256, ApprovalAlgEdDSA or ApprovalAlgRS256.
 //   - Transports: 0 to ApprovalMaxTransports entries, each plain text of 1 to
 //     ApprovalMaxTransportBytes bytes (for example "internal", "hybrid"); the
-//     server keeps no list of them.
+//     server keeps no list of them. Absent or null is stored and returned as
+//     an empty list.
 //   - Proof: required, an ApprovalAssertion.
 //
 // Everything is stored and returned exactly as sent. The server checks no

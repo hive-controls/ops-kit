@@ -86,7 +86,7 @@ func TestApprovalCommandTextOK(t *testing.T) {
 			t.Errorf("refused %q", ok)
 		}
 	}
-	for _, bad := range []string{"", strings.Repeat("a", ApprovalMaxCommandBytes+1), "a\tb", "a\nb", "a\rb", "\x00", "\x7f", "caf\u00e9", "a\u202eb", "\u0440ush", "a\u200bb"} {
+	for _, bad := range []string{"", strings.Repeat("a", ApprovalMaxCommandBytes+1), "a\tb", "a\nb", "a\rb", "\x00", "\x1f", "\x7f", "caf\u00e9", "a\u202eb", "\u0440ush", "a\u200bb"} {
 		if ApprovalCommandTextOK(bad) {
 			t.Errorf("accepted %q", bad)
 		}

@@ -179,11 +179,23 @@ const (
 	// 429 with Retry-After.
 	ApprovalMaxPerHour = 10
 	// ApprovalMaxTTLSeconds is the longest ApprovalUpload.ExpiresAt may be after
-	// its CreatedAt.
+	// its CreatedAt, and after the server's clock when the upload arrives (an
+	// ExpiresAt later than that is 400). It also bounds how long a request reads
+	// pending by the server's clock: no longer than ReceivedAt plus this.
 	ApprovalMaxTTLSeconds = 900
 	// EnrolmentMaxTTLSeconds is the longest EnrolmentIntent.ExpiresAt may be
-	// after its CreatedAt.
+	// after its CreatedAt, and after the server's clock when the intent arrives
+	// (an ExpiresAt later than that is 400); an enrolment reads open no longer
+	// than ReceivedAt plus this.
 	EnrolmentMaxTTLSeconds = 600
+	// EnrolmentMaxOpenPerMachine is the number of enrolments of one machine a
+	// server keeps open at once: the intent of one more is 409. A terminal asks
+	// for one passkey at a time.
+	EnrolmentMaxOpenPerMachine = 1
+	// EnrolmentMaxPerHour is the number of enrolments of one machine a server
+	// accepts in any 3600 seconds by their ReceivedAt: one more is 429 with
+	// Retry-After, as for an upload.
+	EnrolmentMaxPerHour = 5
 	// ApprovalMaxClientDataBytes is the size of client_data_json, in an
 	// assertion and in an enrolment completion.
 	ApprovalMaxClientDataBytes = 2 << 10

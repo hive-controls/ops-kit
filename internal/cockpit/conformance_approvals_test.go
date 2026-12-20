@@ -16,10 +16,13 @@ package cockpit_test
 // Most cases upload as the admin tier, which may upload as any machine (and do
 // nothing else on these routes), for a machine id of their own, so that the
 // per-machine limits of one case never meet those of another or of an earlier
-// run. Three uploads of a run are made with the machine token, as the
-// conformance machine (the binding, never-pending and status cases, which need
-// the machine's own token to report a status); a server takes
-// ApprovalMaxPerHour of those an hour, so one server takes three runs an hour.
+// run. Five uploads of a run are made with the machine token, as the
+// conformance machine, because only the machine's own token reports a status:
+// one each in the binding and status cases and three in the machine-moves case.
+// Two enrolments of a run are the conformance machine's (the enrolment and
+// expiry cases). A server takes ApprovalMaxPerHour uploads and
+// EnrolmentMaxPerHour enrolments of one machine an hour, so one server takes
+// two runs an hour; a third fails with one plain line that says so.
 //
 // What the family does not cover, and why:
 //   - the exact Retry-After of the hourly limit (it depends on when the server
@@ -28,8 +31,17 @@ package cockpit_test
 //     wrong digest and challenge length and a lifetime over the maximum; the
 //     other rules (cockpitapi Validate) are unit-tested in the cockpitapi
 //     package, not against a server;
-//   - an upload whose expiry has already passed when it arrives (it is stored
+//   - an upload whose expiry has already come when it arrives (it is stored
 //     as expired; a case cannot make the network that slow on purpose);
+//   - that a pending request reads expired at ReceivedAt plus
+//     ApprovalMaxTTLSeconds (that takes 15 minutes); the case for times far in
+//     the future checks the rule that makes it hold on arrival instead (an
+//     ExpiresAt more than ApprovalMaxTTLSeconds after the server's clock is 400);
+//   - the hourly limit of enrolments (EnrolmentMaxPerHour): a case would have
+//     to use up the conformance machine's hour, since only a machine token
+//     makes an enrolment;
+//   - that a status for another machine's request is 403 on a request the
+//     conformance machine cannot see being made (the admin uploads one for it);
 //   - that a server without the capability answers 404 on these routes (a run
 //     against a server that advertises it cannot see that; the self-tests
 //     check that the suite calls none of them on such a server);
@@ -72,6 +84,8 @@ func (s *suite) approvalsCases() []roomCase {
 		{"a-wrong-length-or-lifetime-is-refused", approvalsCaps, (*suite).caseApprovalLengths},
 		{"the-pending-and-hourly-limits", approvalsCaps, (*suite).caseApprovalLimits},
 		{"a-status-is-reported-by-its-own-machine", approvalsCaps, (*suite).caseApprovalStatus},
+		{"the-machine-reports-every-move-it-may", approvalsCaps, (*suite).caseApprovalMachineMoves},
+		{"one-challenge-is-never-on-two-requests", approvalsCaps, (*suite).caseApprovalChallengeOnce},
 		{"the-stream-carries-an-approvals-wake-with-only-the-id", approvalsStreamCaps, (*suite).caseApprovalWake},
 		{"an-enrolment-is-completed-once-by-a-person", approvalsCaps, (*suite).caseEnrolment},
 		{"the-list-filters-and-its-limit", approvalsCaps, (*suite).caseApprovalList},
@@ -182,6 +196,66 @@ func (s *suite) postUpload(t testT, token string, u cockpitapi.ApprovalUpload) r
 	return s.doRaw(t, token, http.MethodPost, cockpitapi.RouteApprovals, mustJSON(t, u), nil)
 }
 
+// machineUpload uploads u with the machine token, as the conformance machine,
+// and requires 201. At the hourly limit it fails with one plain line.
+func (s *suite) machineUpload(t testT, u cockpitapi.ApprovalUpload) {
+	t.Helper()
+	r := s.postUpload(t, s.machine, u)
+	if r.Status == http.StatusTooManyRequests {
+		t.Fatalf("the conformance machine reached ApprovalMaxPerHour (%d uploads an hour); wait %s s (Retry-After) or use a fresh server", cockpitapi.ApprovalMaxPerHour, r.Header.Get("Retry-After"))
+	}
+	wantStatus(t, r, http.StatusCreated, "an upload by the conformance machine")
+}
+
+// postIntent sends one enrolment intent with token.
+func (s *suite) postIntent(t testT, token string, in cockpitapi.EnrolmentIntent) rawResp {
+	t.Helper()
+	r := s.doRaw(t, token, http.MethodPost, cockpitapi.RouteApprovalEnrolments, mustJSON(t, in), nil)
+	if token == s.machine && r.Status == http.StatusTooManyRequests {
+		t.Fatalf("the conformance machine reached EnrolmentMaxPerHour (%d enrolments an hour); wait %s s (Retry-After) or use a fresh server", cockpitapi.EnrolmentMaxPerHour, r.Header.Get("Retry-After"))
+	}
+	return r
+}
+
+// openApprovalsStream connects to the wake stream with the machine token and
+// lets its first frames pass.
+func (s *suite) openApprovalsStream(t testT) *streamConn {
+	t.Helper()
+	c := s.machineClient()
+	streamURL, err := cockpit.StreamURL(c.Config())
+	if err != nil || streamURL == "" {
+		t.Fatalf("StreamURL: %q, %v", streamURL, err)
+	}
+	if err := requireLoopback(streamURL); err != nil {
+		t.Fatal(err)
+	}
+	conn, body, err := openStream(c.StreamHTTPClient(), streamURL, s.machine, "", nil)
+	if err != nil {
+		t.Fatalf("connect to the wake stream: %v", err)
+	}
+	if conn.status != http.StatusOK {
+		t.Fatalf("the wake stream answered %d: %s", conn.status, clip(body))
+	}
+	t.Cleanup(func() { conn.cancel(); _ = conn.body.Close(); <-conn.done })
+	conn.settle()
+	return conn
+}
+
+// approvalsEvent waits up to within for an approvals event whose data names id,
+// and reports whether one came.
+func approvalsEvent(conn *streamConn, id string, within time.Duration) (sseEvent, bool) {
+	deadline := time.Now().Add(within)
+	for {
+		ev, ok := conn.next(deadline)
+		if !ok {
+			return sseEvent{}, false
+		}
+		if ev.Event == cockpitapi.StreamEventApprovals && eventDataID(ev) == id {
+			return ev, true
+		}
+	}
+}
+
 // uploadNew uploads as the admin tier for u's machine and requires 201.
 func (s *suite) uploadNew(t testT, u cockpitapi.ApprovalUpload) cockpitapi.Approval {
 	t.Helper()
@@ -270,7 +344,7 @@ func (s *suite) newIntent(t testT, machineID string) cockpitapi.EnrolmentIntent 
 	t.Helper()
 	now := time.Now().UTC().Truncate(time.Second)
 	return cockpitapi.EnrolmentIntent{CreatedAt: now.Format(time.RFC3339), EnrolmentID: randHex(t, 16),
-		ExpiresAt: now.Add(5 * time.Minute).Format(time.RFC3339), Label: "conformance", MachineID: machineID,
+		ExpiresAt: now.Add(time.Minute).Format(time.RFC3339), Label: "conformance", MachineID: machineID,
 		PopChallenge: randB64(t, cockpitapi.ApprovalChallengeBytes), RegChallenge: randB64(t, cockpitapi.ApprovalChallengeBytes),
 		RPID: "conformance.example.test"}
 }
@@ -305,11 +379,12 @@ func (s *suite) caseApprovalRoutes(t testT) {
 	b := s.uploadNew(t, s.newUpload(t, m))
 	wantStatus(t, s.denyRaw(t, "", b.RequestID, person), http.StatusOK, "deny")
 
-	in := s.newIntent(t, s.machineID)
-	wantStatus(t, s.doRaw(t, s.machine, http.MethodPost, cockpitapi.RouteApprovalEnrolments, mustJSON(t, in), nil), http.StatusCreated, "an enrolment intent")
-	wantStatus(t, s.doRaw(t, s.read, http.MethodGet, enrolmentPath(in.EnrolmentID, ""), nil, nil), http.StatusOK, "GET an enrolment")
+	// The enrolment routes answer (a served route refuses the read token with
+	// 403, not 404); making and completing one is in the enrolment case, which
+	// keeps the conformance machine's enrolments to one a case.
+	wantStatus(t, s.postIntent(t, s.read, s.newIntent(t, s.machineID)), http.StatusForbidden, "an enrolment intent with the read token")
 	wantStatus(t, s.doRaw(t, s.read, http.MethodGet, enrolmentPath(randHex(t, 16), ""), nil, nil), http.StatusNotFound, "GET an enrolment the server does not hold")
-	wantStatus(t, s.doRaw(t, "", http.MethodPost, enrolmentPath(in.EnrolmentID, cockpitapi.EnrolmentsCompleteSuffix), mustJSON(t, s.newCompletion(t)), person), http.StatusOK, "enrolment complete")
+	wantStatus(t, s.doRaw(t, "", http.MethodPost, enrolmentPath(randHex(t, 16), cockpitapi.EnrolmentsCompleteSuffix), mustJSON(t, s.newCompletion(t)), person), http.StatusNotFound, "complete an enrolment the server does not hold")
 }
 
 // (2) An upload is the machine's own and is idempotent on its id.
@@ -329,6 +404,9 @@ func (s *suite) caseApprovalUploadBinding(t testT) {
 	}
 
 	first := s.postUpload(t, s.machine, u)
+	if first.Status == http.StatusTooManyRequests {
+		t.Fatalf("the conformance machine reached ApprovalMaxPerHour (%d uploads an hour); wait %s s (Retry-After) or use a fresh server", cockpitapi.ApprovalMaxPerHour, first.Header.Get("Retry-After"))
+	}
 	wantStatus(t, first, http.StatusCreated, "the machine token uploading for its own machine")
 	var stored cockpitapi.Approval
 	if ok2xx(first) {
@@ -354,8 +432,15 @@ func (s *suite) caseApprovalUploadBinding(t testT) {
 	}
 
 	wantStatus(t, s.postUpload(t, s.admin, foreign), http.StatusCreated, "the admin tier uploading for any machine")
-	// Free the conformance machine's pending slot for the cases and runs after this one.
-	wantStatus(t, s.denyRaw(t, "", u.RequestID, person), http.StatusOK, "deny")
+	// The machine refuses its own request at the terminal (opskit approvals
+	// deny): pending to denied by the machine. That also frees its pending slot
+	// for the cases and runs after this one.
+	wantStatus(t, s.statusRaw(t, s.machine, u.RequestID, machineStatus(cockpitapi.ApprovalStateDenied, "")), http.StatusNoContent, "the machine denies its own pending request")
+	a, _ := s.getApproval(t, u.RequestID)
+	if n := len(a.MachineStatus); a.State != cockpitapi.ApprovalStateDenied || n == 0 || a.MachineStatus[n-1].State != cockpitapi.ApprovalStateDenied || a.Reason != "" || a.DecidedAt == "" {
+		t.Errorf("a request the machine denied reads state %q, machine_status %+v, reason %q, decided_at %q; want denied, ending in denied, no reason, a decided_at", a.State, a.MachineStatus, a.Reason, a.DecidedAt)
+	}
+	_ = person
 }
 
 // (3) Approve and deny are the person tier's only: never a bearer token.
@@ -432,30 +517,18 @@ func (s *suite) caseApprovalFirstDecision(t testT) {
 // A decided request never returns to pending, whatever is sent after.
 func (s *suite) caseApprovalNeverPending(t testT) {
 	person := s.needPerson(t)
-	// The request is the conformance machine's own, so its token may report a
-	// status (the admin token reports none).
-	m := s.machineID
+	// The statuses a machine sends after a final state are in the machine-moves
+	// case, which has the conformance machine's own requests.
+	m := s.uniq("apm")
 	u := s.newUpload(t, m)
-	wantStatus(t, s.postUpload(t, s.machine, u), http.StatusCreated, "an upload by the conformance machine")
+	s.uploadNew(t, u)
 	wantStatus(t, s.denyRaw(t, "", u.RequestID, person), http.StatusOK, "deny")
-	wantStatus(t, s.postUpload(t, s.machine, u), http.StatusOK, "the same upload again after the decision")
-	for _, st := range []string{cockpitapi.ApprovalStateApplied, cockpitapi.ApprovalStateConsumed, cockpitapi.ApprovalStateExpired, cockpitapi.ApprovalStateDenied} {
-		r := s.statusRaw(t, s.machine, u.RequestID, machineStatus(st, ""))
-		if st == cockpitapi.ApprovalStateDenied {
-			wantStatus(t, r, http.StatusNoContent, "a status equal to the state (a retry)")
-		} else {
-			wantStatus(t, r, http.StatusConflict, "a status "+st+" on a denied request")
-		}
-	}
-	wantStatus(t, s.statusRaw(t, s.machine, u.RequestID, machineStatus(cockpitapi.ApprovalStatePending, "")), http.StatusBadRequest, "a status that names pending")
+	wantStatus(t, s.postUpload(t, s.admin, u), http.StatusOK, "the same upload again after the decision")
 	if st := s.stateOf(t, u.RequestID); st != cockpitapi.ApprovalStateDenied {
-		t.Errorf("a denied request reads %q", st)
+		t.Errorf("a denied request reads %q after the same upload again", st)
 	}
-	if r, got := s.listApprovals(t, url.Values{cockpitapi.QueryMachineID: {m}, cockpitapi.QueryState: {cockpitapi.ApprovalListPending}}); r.Status != http.StatusOK || slices.Contains(requestIDs(got), u.RequestID) {
-		t.Errorf("the pending list after the request was denied: status %d, %v", r.Status, requestIDs(got))
-	}
-	if a, _ := s.getApproval(t, u.RequestID); len(a.MachineStatus) != 0 {
-		t.Errorf("refused statuses were recorded: %+v", a.MachineStatus)
+	if r, got := s.listApprovals(t, url.Values{cockpitapi.QueryMachineID: {m}, cockpitapi.QueryState: {cockpitapi.ApprovalListPending}}); r.Status != http.StatusOK || len(got) != 0 {
+		t.Errorf("the pending list of a machine whose one request was denied: status %d, %v", r.Status, requestIDs(got))
 	}
 }
 
@@ -486,6 +559,24 @@ func (s *suite) caseApprovalBytes(t testT) {
 	if len(list) != 1 || !reflect.DeepEqual(list[0].ApprovalUpload, u) || list[0].Assertion == nil || *list[0].Assertion != as {
 		t.Errorf("the list carries %+v, want the request as sent with its assertion", list)
 	}
+
+	// An unknown key is ignored and not stored, and a retry is equal by the
+	// fields of the type, whatever unknown keys it carries.
+	extra := s.newUpload(t, m)
+	withKey := func(key string) []byte {
+		var obj map[string]any
+		mustUnmarshal(t, mustJSON(t, extra), &obj)
+		obj[key] = "conformance"
+		return mustJSON(t, obj)
+	}
+	r := s.doRaw(t, s.admin, http.MethodPost, cockpitapi.RouteApprovals, withKey("x_conformance_one"), nil)
+	wantStatus(t, r, http.StatusCreated, "an upload with an unknown key")
+	r2 := s.doRaw(t, s.admin, http.MethodPost, cockpitapi.RouteApprovals, withKey("x_conformance_two"), nil)
+	wantStatus(t, r2, http.StatusOK, "the same upload with another unknown key (a retry)")
+	g := s.doRaw(t, s.read, http.MethodGet, approvalPath(extra.RequestID, ""), nil, nil)
+	if strings.Contains(string(r.Body)+string(r2.Body)+string(g.Body), "x_conformance") {
+		t.Errorf("an unknown key was stored or returned: %s", clip(g.Body))
+	}
 }
 
 // (6) A command text that is not plain text is 400, and is not stored.
@@ -498,6 +589,7 @@ func (s *suite) caseApprovalPlainText(t testT) {
 		"a tab":                    "git push\t--force",
 		"a line break":             "git push --force\nrm -rf x",
 		"a control character":      "git push \x01--force",
+		"unit separator 0x1F":      "git push \x1f--force",
 		"DEL":                      "git push \x7f--force",
 		"an empty text":            "",
 		"one byte over the limit":  strings.Repeat("a", cockpitapi.ApprovalMaxCommandBytes+1),
@@ -534,6 +626,10 @@ func (s *suite) caseApprovalLengths(t testT) {
 			u.ExpiresAt = c.Add(time.Duration(cockpitapi.ApprovalMaxTTLSeconds+1) * time.Second).Format(time.RFC3339)
 		}},
 		{"an expiry before its creation", func(u *cockpitapi.ApprovalUpload) { u.ExpiresAt, u.CreatedAt = u.CreatedAt, u.ExpiresAt }},
+		{"times far in the future (ExpiresAt more than the longest lifetime after the server's clock)", func(u *cockpitapi.ApprovalUpload) {
+			c := time.Now().UTC().Truncate(time.Second).Add(50 * 365 * 24 * time.Hour)
+			u.CreatedAt, u.ExpiresAt = c.Format(time.RFC3339), c.Add(5*time.Minute).Format(time.RFC3339)
+		}},
 	} {
 		u := s.newUpload(t, m)
 		c.f(&u)
@@ -604,16 +700,37 @@ func (s *suite) caseApprovalLimits(t testT) {
 // table allows.
 func (s *suite) caseApprovalStatus(t testT) {
 	person := s.needPerson(t)
+	// With the typed stream, a status that moves the request publishes an
+	// approvals event and a retry publishes none.
+	var conn *streamConn
+	if s.has(cockpitapi.CapabilityStreamTyped) {
+		conn = s.openApprovalsStream(t)
+	}
 	u := s.newUpload(t, s.machineID)
-	wantStatus(t, s.postUpload(t, s.machine, u), http.StatusCreated, "an upload by the conformance machine")
+	s.machineUpload(t, u)
 	wantStatus(t, s.approveRaw(t, "", u.RequestID, person), http.StatusOK, "approve")
 	applied := machineStatus(cockpitapi.ApprovalStateApplied, "")
 	wantStatus(t, s.statusRaw(t, s.read, u.RequestID, applied), http.StatusForbidden, "a status with the read token")
 	wantStatus(t, s.doRaw(t, "", http.MethodPost, approvalPath(u.RequestID, cockpitapi.ApprovalsStatusSuffix), mustJSON(t, applied), person), http.StatusForbidden, "a status with a session")
 	wantStatus(t, s.statusRaw(t, s.machine, u.RequestID, machineStatus(cockpitapi.ApprovalStateRejected, "")), http.StatusBadRequest, "rejected without the check")
 	wantStatus(t, s.statusRaw(t, s.machine, u.RequestID, machineStatus(cockpitapi.ApprovalStateConsumed, "")), http.StatusConflict, "consumed before applied")
+	if conn != nil {
+		approvalsEvent(conn, u.RequestID, 5*time.Second) // the upload's and the approval's, held by the wake case
+		conn.settle()
+	}
 	wantStatus(t, s.statusRaw(t, s.machine, u.RequestID, applied), http.StatusNoContent, "applied from its own machine")
+	if conn != nil {
+		if _, ok := approvalsEvent(conn, u.RequestID, 5*time.Second); !ok {
+			t.Errorf("a status that moved the request published no %s event within 5s", cockpitapi.StreamEventApprovals)
+		}
+		conn.settle()
+	}
 	wantStatus(t, s.statusRaw(t, s.machine, u.RequestID, applied), http.StatusNoContent, "applied again (a retry)")
+	if conn != nil {
+		if _, ok := approvalsEvent(conn, u.RequestID, 1500*time.Millisecond); ok {
+			t.Errorf("a status equal to the state (a retry) published an %s event", cockpitapi.StreamEventApprovals)
+		}
+	}
 	wantStatus(t, s.statusRaw(t, s.machine, u.RequestID, machineStatus(cockpitapi.ApprovalStateConsumed, "")), http.StatusNoContent, "consumed")
 	wantStatus(t, s.statusRaw(t, s.machine, u.RequestID, applied), http.StatusConflict, "applied after consumed")
 	a, _ := s.getApproval(t, u.RequestID)
@@ -642,25 +759,84 @@ func (s *suite) caseApprovalStatus(t testT) {
 	}
 }
 
+// The machine reports every move the table gives it: pending to expired,
+// approved to rejected with the check, applied to expired (pending to denied is
+// in the binding case). After a final state, every other status is 409 and the
+// same one changes nothing; the first check of a rejection stands.
+func (s *suite) caseApprovalMachineMoves(t testT) {
+	person := s.needPerson(t)
+	states := func(a cockpitapi.Approval) []string {
+		var out []string
+		for _, st := range a.MachineStatus {
+			out = append(out, st.State)
+		}
+		return out
+	}
+
+	// pending -> expired: the machine's clock reached the expiry first.
+	r2 := s.newUpload(t, s.machineID)
+	s.machineUpload(t, r2)
+	wantStatus(t, s.statusRaw(t, s.machine, r2.RequestID, machineStatus(cockpitapi.ApprovalStateExpired, "")), http.StatusNoContent, "pending to expired, from the machine")
+	if a, _ := s.getApproval(t, r2.RequestID); a.State != cockpitapi.ApprovalStateExpired || !slices.Equal(states(a), []string{cockpitapi.ApprovalStateExpired}) || a.DecidedAt == "" {
+		t.Errorf("after the machine's expired: state %q, machine_status %v, decided_at %q", a.State, states(a), a.DecidedAt)
+	}
+	for _, st := range []string{cockpitapi.ApprovalStateApplied, cockpitapi.ApprovalStateConsumed, cockpitapi.ApprovalStateDenied} {
+		wantStatus(t, s.statusRaw(t, s.machine, r2.RequestID, machineStatus(st, "")), http.StatusConflict, "a status "+st+" after expired")
+	}
+	wantStatus(t, s.statusRaw(t, s.machine, r2.RequestID, machineStatus(cockpitapi.ApprovalStateRejected, "V1")), http.StatusConflict, "a status rejected after expired")
+	wantStatus(t, s.statusRaw(t, s.machine, r2.RequestID, machineStatus(cockpitapi.ApprovalStateExpired, "")), http.StatusNoContent, "expired again (a retry)")
+	wantStatus(t, s.statusRaw(t, s.machine, r2.RequestID, machineStatus(cockpitapi.ApprovalStatePending, "")), http.StatusBadRequest, "a status that names pending")
+	wantStatus(t, s.postUpload(t, s.machine, r2), http.StatusOK, "the same upload again after the request ended")
+	if a, _ := s.getApproval(t, r2.RequestID); a.State != cockpitapi.ApprovalStateExpired || len(a.MachineStatus) != 1 {
+		t.Errorf("refused statuses or a retry changed an expired request: state %q, machine_status %v", a.State, states(a))
+	}
+
+	// approved -> rejected, with the check that failed; a second rejection
+	// with another check changes nothing.
+	r3 := s.newUpload(t, s.machineID)
+	s.machineUpload(t, r3)
+	wantStatus(t, s.approveRaw(t, "", r3.RequestID, person), http.StatusOK, "approve")
+	wantStatus(t, s.statusRaw(t, s.machine, r3.RequestID, machineStatus(cockpitapi.ApprovalStateRejected, "V5")), http.StatusNoContent, "approved to rejected(V5), from the machine")
+	wantStatus(t, s.statusRaw(t, s.machine, r3.RequestID, machineStatus(cockpitapi.ApprovalStateRejected, "V3")), http.StatusNoContent, "rejected again with another check (a retry)")
+	if a, _ := s.getApproval(t, r3.RequestID); a.State != cockpitapi.ApprovalStateRejected || len(a.MachineStatus) != 1 || a.MachineStatus[0].Check != "V5" {
+		t.Errorf("after rejected(V5) and rejected(V3): state %q, machine_status %+v; want rejected, one status, check V5 (the first check stands)", a.State, a.MachineStatus)
+	}
+
+	// approved -> applied -> expired: the token lapsed unused.
+	r4 := s.newUpload(t, s.machineID)
+	s.machineUpload(t, r4)
+	wantStatus(t, s.approveRaw(t, "", r4.RequestID, person), http.StatusOK, "approve")
+	wantStatus(t, s.statusRaw(t, s.machine, r4.RequestID, machineStatus(cockpitapi.ApprovalStateApplied, "")), http.StatusNoContent, "approved to applied")
+	wantStatus(t, s.statusRaw(t, s.machine, r4.RequestID, machineStatus(cockpitapi.ApprovalStateExpired, "")), http.StatusNoContent, "applied to expired, from the machine")
+	if a, _ := s.getApproval(t, r4.RequestID); a.State != cockpitapi.ApprovalStateExpired || !slices.Equal(states(a), []string{cockpitapi.ApprovalStateApplied, cockpitapi.ApprovalStateExpired}) {
+		t.Errorf("after applied and expired: state %q, machine_status %v", a.State, states(a))
+	}
+}
+
+// A challenge is on one request only: an upload that carries the Challenge of
+// a request the server holds, under another id, is 409, for the same machine
+// or another, and is not stored.
+func (s *suite) caseApprovalChallengeOnce(t testT) {
+	m := s.uniq("apm")
+	held := s.newUpload(t, m)
+	s.uploadNew(t, held)
+	for what, machine := range map[string]string{"the same machine": m, "another machine": s.uniq("apm-other")} {
+		copied := s.newUpload(t, machine)
+		copied.Challenge = held.Challenge
+		copied.CommandText = "git status"
+		r := s.postUpload(t, s.admin, copied)
+		wantStatus(t, r, http.StatusConflict, "an upload, for "+what+", with the challenge of a held request")
+		s.errorBody(t, r)
+		if _, ok := s.getApproval(t, copied.RequestID); ok {
+			t.Errorf("an upload for %s with a held challenge was stored", what)
+		}
+	}
+}
+
 // (9) The stream carries an approvals wake whose data holds only the id.
 func (s *suite) caseApprovalWake(t testT) {
-	c := s.machineClient()
-	streamURL, err := cockpit.StreamURL(c.Config())
-	if err != nil || streamURL == "" {
-		t.Fatalf("StreamURL: %q, %v", streamURL, err)
-	}
-	if err := requireLoopback(streamURL); err != nil {
-		t.Fatal(err)
-	}
-	conn, body, err := openStream(c.StreamHTTPClient(), streamURL, s.machine, "", nil)
-	if err != nil {
-		t.Fatalf("connect to the wake stream: %v", err)
-	}
-	if conn.status != http.StatusOK {
-		t.Fatalf("the wake stream answered %d: %s", conn.status, clip(body))
-	}
-	t.Cleanup(func() { conn.cancel(); _ = conn.body.Close(); <-conn.done })
-	conn.settle()
+	person := s.needPerson(t)
+	conn := s.openApprovalsStream(t)
 	u := s.newUpload(t, s.uniq("apm"))
 	u.CommandText = "git push --force origin wake-secret-" + s.run
 	s.uploadNew(t, u)
@@ -687,7 +863,13 @@ func (s *suite) caseApprovalWake(t testT) {
 		if ev.HasID && ev.ID == u.RequestID {
 			t.Errorf("the SSE id is the request id; it is the stream's cursor")
 		}
-		return
+		break
+	}
+	// A decision publishes the event too.
+	conn.settle()
+	wantStatus(t, s.approveRaw(t, "", u.RequestID, person), http.StatusOK, "approve")
+	if _, ok := approvalsEvent(conn, u.RequestID, 5*time.Second); !ok {
+		t.Errorf("an approve published no %s event within 5s", cockpitapi.StreamEventApprovals)
 	}
 }
 
@@ -696,21 +878,42 @@ func (s *suite) caseEnrolment(t testT) {
 	person := s.needPerson(t)
 	cookieOnly, _ := s.signedIn(t)
 	in := s.newIntent(t, s.machineID)
-	post := func(token string, v cockpitapi.EnrolmentIntent) rawResp {
-		return s.doRaw(t, token, http.MethodPost, cockpitapi.RouteApprovalEnrolments, mustJSON(t, v), nil)
+	post := func(token string, v cockpitapi.EnrolmentIntent) rawResp { return s.postIntent(t, token, v) }
+	notHeld := func(id, what string) {
+		if r := s.doRaw(t, s.read, http.MethodGet, enrolmentPath(id, ""), nil, nil); r.Status != http.StatusNotFound {
+			t.Errorf("%s was stored (GET: %d)", what, r.Status)
+		}
 	}
 	wantStatus(t, post(s.read, in), http.StatusForbidden, "an enrolment intent with the read token")
 	wantStatus(t, post(s.admin, s.newIntent(t, s.uniq("apm-admin"))), http.StatusForbidden, "an enrolment intent with the admin token")
 	wantStatus(t, post(s.machine, s.newIntent(t, s.uniq("apm-other"))), http.StatusForbidden, "an enrolment intent for another machine")
-	wantStatus(t, post(s.machine, in), http.StatusCreated, "an enrolment intent for its own machine")
+	far := s.newIntent(t, s.machineID)
+	c0 := time.Now().UTC().Truncate(time.Second).Add(50 * 365 * 24 * time.Hour)
+	far.CreatedAt, far.ExpiresAt = c0.Format(time.RFC3339), c0.Add(time.Minute).Format(time.RFC3339)
+	wantStatus(t, post(s.machine, far), http.StatusBadRequest, "an enrolment intent with times far in the future")
+	notHeld(far.EnrolmentID, "an intent with times far in the future")
+	first := post(s.machine, in)
+	if first.Status == http.StatusConflict {
+		t.Fatalf("the conformance machine already has an open enrolment (EnrolmentMaxOpenPerMachine is %d); one this suite made expires within a minute: wait, or use a fresh server", cockpitapi.EnrolmentMaxOpenPerMachine)
+	}
+	wantStatus(t, first, http.StatusCreated, "an enrolment intent for its own machine")
 	wantStatus(t, post(s.machine, in), http.StatusOK, "the same intent again (a retry)")
 	changed := in
 	changed.Label = "changed"
 	wantStatus(t, post(s.machine, changed), http.StatusConflict, "a held enrolment id with another body")
+	second := s.newIntent(t, s.machineID)
+	wantStatus(t, post(s.machine, second), http.StatusConflict, "a second open enrolment of the machine")
+	notHeld(second.EnrolmentID, "a second open enrolment")
 
+	// The completion carries no transports: it is stored and returned as [].
 	done := s.newCompletion(t)
+	done.Transports = nil
+	var body map[string]any
+	mustUnmarshal(t, mustJSON(t, done), &body)
+	delete(body, "transports")
+	done.Transports = []string{}
 	complete := func(token string, hdr map[string]string) rawResp {
-		return s.doRaw(t, token, http.MethodPost, enrolmentPath(in.EnrolmentID, cockpitapi.EnrolmentsCompleteSuffix), mustJSON(t, done), hdr)
+		return s.doRaw(t, token, http.MethodPost, enrolmentPath(in.EnrolmentID, cockpitapi.EnrolmentsCompleteSuffix), mustJSON(t, body), hdr)
 	}
 	for _, try := range []struct {
 		what   string
@@ -734,7 +937,22 @@ func (s *suite) caseEnrolment(t testT) {
 		mustUnmarshal(t, r.Body, &e)
 	}
 	if e.State != cockpitapi.EnrolmentCompleted || e.EnrolmentIntent != in || e.Completion == nil || !reflect.DeepEqual(*e.Completion, done) || e.CompletedAt == "" {
-		t.Errorf("a completed enrolment reads %+v, want the intent and the completion as sent", e)
+		t.Errorf("a completed enrolment reads %+v, want the intent and the completion as sent, transports []", e)
+	}
+	if !strings.Contains(string(r.Body), `"transports":[]`) {
+		t.Errorf("a completion sent without transports reads %s, want \"transports\":[]", clip(r.Body))
+	}
+
+	// Neither challenge of an enrolment is used again, by any other enrolment.
+	for what, f := range map[string]func(x *cockpitapi.EnrolmentIntent){
+		"the registration challenge of another enrolment": func(x *cockpitapi.EnrolmentIntent) { x.RegChallenge = in.RegChallenge },
+		"its proof challenge as a registration challenge": func(x *cockpitapi.EnrolmentIntent) { x.RegChallenge = in.PopChallenge },
+		"its registration challenge as a proof challenge": func(x *cockpitapi.EnrolmentIntent) { x.PopChallenge = in.RegChallenge },
+	} {
+		again := s.newIntent(t, s.machineID)
+		f(&again)
+		wantStatus(t, post(s.machine, again), http.StatusConflict, "an enrolment intent with "+what)
+		notHeld(again.EnrolmentID, "an intent with "+what)
 	}
 }
 

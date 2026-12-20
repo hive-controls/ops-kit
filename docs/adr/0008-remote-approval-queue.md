@@ -467,7 +467,7 @@ Which harnesses can take part:
 
 | Threat | What it gets | Why not more | What is left |
 |---|---|---|---|
-| Stolen machine token | Uploads requests as that machine; reports status | No local record, so `rejected(V1)`; approve and deny are person-only; no passkey | Fills the server's pending slots for that machine (denial of service). Revoke the token. |
+| Stolen machine token | Uploads requests as that machine; reports status | No local record, so `rejected(V1)`; approve and deny are person-only; no passkey | Fills the server's pending slots for that machine (denial of service). Can end its machine's pending requests, and can write the server's record of the outcome first. Revoke the token. |
 | Stolen read token | Reads the queue: command text, repository name, relative folder | Phone requests pass `redact.DLP` unchanged, so no credential-shaped text; no absolute paths | Command texts are visible to every reader, as everything on the server already is |
 | Stolen admin token | Reads; uploads as any machine | Cannot approve, deny or complete an enrolment (A11); no passkey | Same as a machine token |
 | Stolen login secret or session | Person routes | Approve still needs a user-verified passkey signature from a key pinned on that machine | It can refuse requests. With an enrolment open at the terminal it could register its own key, but the person at the terminal compares the fingerprint and types the code. |
@@ -498,7 +498,7 @@ The wire contract (`cockpitapi`, today 1.8) gains version 1.9: the capability `a
 | `GET /v1/approvals/{id}` | read or person | 404 for an unknown id. |
 | `POST /v1/approvals/{id}/approve` | **person** | Stores the raw assertion as sent. 409 if already decided. |
 | `POST /v1/approvals/{id}/deny` | **person** | 409 if already decided. |
-| `POST /v1/approvals/{id}/status` | machine, own requests only | `applied`, `consumed`, `expired`, `rejected(Vn)`. Another machine: 403. |
+| `POST /v1/approvals/{id}/status` | machine, own requests only | `applied`, `consumed`, `expired`, `rejected(Vn)`. `denied` from the machine, for `opskit approvals deny`, stays (Decision 4). Another machine: 403. |
 | `POST /v1/approval-enrolments` | machine, bound to its id | An enrolment intent. |
 | `GET /v1/approval-enrolments/{id}` | read or person | Includes the completion once done. |
 | `POST /v1/approval-enrolments/{id}/complete` | **person** | 409 if already completed or expired. |

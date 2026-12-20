@@ -53,6 +53,8 @@ func TestSharedLimits(t *testing.T) {
 		{"ApprovalMaxPerHour", ApprovalMaxPerHour, 10},
 		{"ApprovalMaxTTLSeconds", ApprovalMaxTTLSeconds, 900},
 		{"EnrolmentMaxTTLSeconds", EnrolmentMaxTTLSeconds, 600},
+		{"EnrolmentMaxOpenPerMachine", EnrolmentMaxOpenPerMachine, 1},
+		{"EnrolmentMaxPerHour", EnrolmentMaxPerHour, 5},
 		{"ApprovalMaxClientDataBytes", ApprovalMaxClientDataBytes, 2048},
 		{"ApprovalMaxAuthenticatorDataBytes", ApprovalMaxAuthenticatorDataBytes, 1024},
 		{"ApprovalMaxSignatureBytes", ApprovalMaxSignatureBytes, 1024},

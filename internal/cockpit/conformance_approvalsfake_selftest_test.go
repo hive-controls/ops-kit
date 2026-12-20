@@ -40,13 +40,14 @@ type approvalsFake struct {
 	reqs      map[string]*fkApproval
 	seq       int
 	received  map[string][]time.Time // stored new uploads, per machine
+	enrolRecv map[string][]time.Time // stored new enrolments, per machine
 	enrolment map[string]*cockpitapi.Enrolment
 	subs      map[chan string]bool
 }
 
 func newApprovalsFake(broken ...string) *approvalsFake {
 	f := &approvalsFake{brk: map[string]bool{}, reqs: map[string]*fkApproval{}, received: map[string][]time.Time{},
-		enrolment: map[string]*cockpitapi.Enrolment{}, subs: map[chan string]bool{}}
+		enrolRecv: map[string][]time.Time{}, enrolment: map[string]*cockpitapi.Enrolment{}, subs: map[chan string]bool{}}
 	for _, b := range broken {
 		f.brk[b] = true
 	}
@@ -175,15 +176,30 @@ func (f *approvalsFake) person(w http.ResponseWriter, r *http.Request, route str
 	return true
 }
 
-// settle reports a pending request whose expiry has passed as expired, and
-// stores it so.
+// expiryOf is the time a pending request or an open enrolment reads expired:
+// its ExpiresAt, or its ReceivedAt plus the longest lifetime, whichever is
+// earlier (cockpitapi approvals.go, the time rule).
+func expiryOf(expiresAt, receivedAt string, ttlSeconds int) (time.Time, string) {
+	exp, err := time.Parse(time.RFC3339, expiresAt)
+	if err != nil {
+		return time.Time{}, ""
+	}
+	if rcv, err := time.Parse(time.RFC3339Nano, receivedAt); err == nil {
+		if bound := rcv.Add(time.Duration(ttlSeconds) * time.Second); bound.Before(exp) {
+			return bound, bound.UTC().Format(time.RFC3339Nano)
+		}
+	}
+	return exp, expiresAt
+}
+
+// settle reports a pending request that has expired by the fake's clock (at
+// or after its expiry) as expired, and stores it so.
 func (f *approvalsFake) settle(x *fkApproval) {
 	if x.a.State != cockpitapi.ApprovalStatePending || f.brk["no-time-expiry"] {
 		return
 	}
-	exp, err := time.Parse(time.RFC3339, x.a.ExpiresAt)
-	if err == nil && !time.Now().Before(exp) {
-		x.a.State, x.a.DecidedAt = cockpitapi.ApprovalStateExpired, x.a.ExpiresAt
+	if exp, at := expiryOf(x.a.ExpiresAt, x.a.ReceivedAt, cockpitapi.ApprovalMaxTTLSeconds); at != "" && !time.Now().Before(exp) {
+		x.a.State, x.a.DecidedAt = cockpitapi.ApprovalStateExpired, at
 	}
 }
 
@@ -191,9 +207,25 @@ func (f *approvalsFake) settleEnrolment(e *cockpitapi.Enrolment) {
 	if e.State != cockpitapi.EnrolmentOpen || f.brk["no-time-expiry"] {
 		return
 	}
-	if exp, err := time.Parse(time.RFC3339, e.ExpiresAt); err == nil && !time.Now().Before(exp) {
+	if exp, at := expiryOf(e.ExpiresAt, e.ReceivedAt, cockpitapi.EnrolmentMaxTTLSeconds); at != "" && !time.Now().Before(exp) {
 		e.State = cockpitapi.EnrolmentExpired
 	}
+}
+
+// tooFar reports an ExpiresAt more than ttlSeconds after the fake's clock.
+func tooFar(expiresAt string, ttlSeconds int) bool {
+	exp, err := time.Parse(time.RFC3339, expiresAt)
+	return err == nil && exp.After(time.Now().Add(time.Duration(ttlSeconds)*time.Second))
+}
+
+// decode reads a request body as v; with the switch unknown-key-refused it
+// refuses a key v does not have, which the contract ignores.
+func (f *approvalsFake) decode(r *http.Request, v any) error {
+	dec := json.NewDecoder(r.Body)
+	if f.brk["unknown-key-refused"] {
+		dec.DisallowUnknownFields()
+	}
+	return dec.Decode(v)
 }
 
 func (f *approvalsFake) publish(x *fkApproval) {
@@ -335,7 +367,7 @@ func (f *approvalsFake) upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var u cockpitapi.ApprovalUpload
-	if err := json.NewDecoder(r.Body).Decode(&u); err != nil {
+	if err := f.decode(r, &u); err != nil {
 		f.fail(w, http.StatusBadRequest, "not an upload")
 		return
 	}
@@ -349,6 +381,10 @@ func (f *approvalsFake) upload(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := f.relaxed(u).Validate(); err != nil {
 		f.fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if tooFar(u.ExpiresAt, cockpitapi.ApprovalMaxTTLSeconds) && !f.brk["future-times-ok"] {
+		f.fail(w, http.StatusBadRequest, "expires_at is too far after the server's clock")
 		return
 	}
 	if c, e := time.Parse(time.RFC3339, u.CreatedAt); f.brk["command-max-refused"] && len(u.CommandText) == cockpitapi.ApprovalMaxCommandBytes ||
@@ -378,6 +414,12 @@ func (f *approvalsFake) upload(w http.ResponseWriter, r *http.Request) {
 			f.fail(w, http.StatusConflict, "that id holds another request")
 		}
 		return
+	}
+	for _, x := range f.reqs {
+		if x.a.Challenge == u.Challenge && !f.brk["challenge-reused-ok"] {
+			f.fail(w, http.StatusConflict, "another request holds that challenge")
+			return
+		}
 	}
 	limit := cockpitapi.ApprovalMaxPendingPerMachine
 	if f.brk["pending-limit-4"] {
@@ -521,7 +563,9 @@ func (f *approvalsFake) decide(w http.ResponseWriter, r *http.Request, id, route
 		x.a.State, x.a.Reason = cockpitapi.ApprovalStateDenied, deny.Reason
 	}
 	f.reply(w, http.StatusOK, x.a)
-	f.publish(x)
+	if !f.brk["no-decision-event"] {
+		f.publish(x)
+	}
 }
 
 func (f *approvalsFake) status(w http.ResponseWriter, r *http.Request, id string) {
@@ -550,19 +594,32 @@ func (f *approvalsFake) status(w http.ResponseWriter, r *http.Request, id string
 	f.settle(x)
 	if st.State == x.a.State && !f.brk["status-repeat-appends"] {
 		w.WriteHeader(http.StatusNoContent)
+		if f.brk["retry-publishes"] {
+			f.publish(x)
+		}
 		return
 	}
-	if !cockpitapi.ApprovalMoveAllowed(x.a.State, st.State, cockpitapi.ApprovalByMachine) && !f.brk["status-any-move"] {
+	move := x.a.State + ">" + st.State
+	refused := move == "pending>denied" && f.brk["machine-denied-refused"] ||
+		move == "pending>expired" && f.brk["machine-expired-refused"] ||
+		move == "approved>rejected" && f.brk["machine-rejected-refused"] ||
+		move == "applied>expired" && f.brk["machine-applied-expired-refused"]
+	if refused || !cockpitapi.ApprovalMoveAllowed(x.a.State, st.State, cockpitapi.ApprovalByMachine) && !f.brk["status-any-move"] {
 		f.fail(w, http.StatusConflict, "that move is not allowed")
 		return
 	}
 	if x.a.State == cockpitapi.ApprovalStatePending {
 		x.a.DecidedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	}
+	if f.brk["rejected-check-dropped"] {
+		st.Check = ""
+	}
 	x.a.State = st.State
 	x.a.MachineStatus = append(x.a.MachineStatus, st)
 	w.WriteHeader(http.StatusNoContent)
-	f.publish(x)
+	if !f.brk["no-status-event"] && !f.brk["no-decision-event"] {
+		f.publish(x)
+	}
 }
 
 func (f *approvalsFake) enrolments(w http.ResponseWriter, r *http.Request, rest string) {
@@ -574,7 +631,7 @@ func (f *approvalsFake) enrolments(w http.ResponseWriter, r *http.Request, rest 
 			return
 		}
 		var in cockpitapi.EnrolmentIntent
-		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		if err := f.decode(r, &in); err != nil {
 			f.fail(w, http.StatusBadRequest, "not an intent")
 			return
 		}
@@ -590,6 +647,10 @@ func (f *approvalsFake) enrolments(w http.ResponseWriter, r *http.Request, rest 
 			f.fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		if tooFar(in.ExpiresAt, cockpitapi.EnrolmentMaxTTLSeconds) && !f.brk["enrolment-future-ok"] {
+			f.fail(w, http.StatusBadRequest, "expires_at is too far after the server's clock")
+			return
+		}
 		if e := f.enrolment[in.EnrolmentID]; e != nil {
 			f.settleEnrolment(e)
 			if e.EnrolmentIntent == in {
@@ -599,7 +660,37 @@ func (f *approvalsFake) enrolments(w http.ResponseWriter, r *http.Request, rest 
 			}
 			return
 		}
-		e := &cockpitapi.Enrolment{EnrolmentIntent: in, State: cockpitapi.EnrolmentOpen, ReceivedAt: time.Now().UTC().Format(time.RFC3339)}
+		open := 0
+		for _, e := range f.enrolment {
+			mine := []string{e.RegChallenge, e.PopChallenge}
+			if (slices.Contains(mine, in.RegChallenge) || slices.Contains(mine, in.PopChallenge)) && !f.brk["enrolment-challenge-reused-ok"] {
+				f.fail(w, http.StatusConflict, "another enrolment holds that challenge")
+				return
+			}
+			f.settleEnrolment(e)
+			if e.MachineID == in.MachineID && e.State == cockpitapi.EnrolmentOpen {
+				open++
+			}
+		}
+		if open >= cockpitapi.EnrolmentMaxOpenPerMachine && !f.brk["enrolment-open-unlimited"] {
+			f.fail(w, http.StatusConflict, "this machine has an open enrolment")
+			return
+		}
+		now := time.Now()
+		var hour []time.Time
+		for _, at := range f.enrolRecv[in.MachineID] {
+			if now.Sub(at) < time.Hour {
+				hour = append(hour, at)
+			}
+		}
+		if len(hour) >= cockpitapi.EnrolmentMaxPerHour {
+			wait := int(math.Ceil(time.Until(hour[0].Add(time.Hour)).Seconds()))
+			w.Header().Set("Retry-After", strconv.Itoa(max(wait, 1)))
+			f.fail(w, http.StatusTooManyRequests, "this machine's hourly enrolment limit is reached")
+			return
+		}
+		f.enrolRecv[in.MachineID] = append(f.enrolRecv[in.MachineID], now)
+		e := &cockpitapi.Enrolment{EnrolmentIntent: in, State: cockpitapi.EnrolmentOpen, ReceivedAt: now.UTC().Format(time.RFC3339Nano)}
 		f.settleEnrolment(e)
 		f.enrolment[in.EnrolmentID] = e
 		f.reply(w, http.StatusCreated, e)
@@ -623,9 +714,12 @@ func (f *approvalsFake) enrolments(w http.ResponseWriter, r *http.Request, rest 
 			return
 		}
 		var c cockpitapi.EnrolmentCompletion
-		if err := json.NewDecoder(r.Body).Decode(&c); err != nil {
+		if err := f.decode(r, &c); err != nil {
 			f.fail(w, http.StatusBadRequest, "not a completion")
 			return
+		}
+		if c.Transports == nil && !f.brk["transports-null"] {
+			c.Transports = []string{}
 		}
 		if err := c.Validate(); err != nil {
 			f.fail(w, http.StatusBadRequest, err.Error())
@@ -688,12 +782,12 @@ func TestConformanceApprovalsCasesPassAgainstACorrectServer(t *testing.T) {
 // approvalsBrokenRules maps every rule the approvals fake can break to the case
 // that must then fail.
 var approvalsBrokenRules = []struct{ rule, caseName string }{
-	{"enrolment-get-missing", "every-route-is-served"},
 	{"status-route-missing", "every-route-is-served"},
 	{"upload-unbound", "an-upload-is-bound-to-its-machine-and-idempotent"},
 	{"upload-read-ok", "an-upload-is-bound-to-its-machine-and-idempotent"},
 	{"upload-repeat-409", "an-upload-is-bound-to-its-machine-and-idempotent"},
 	{"upload-change-ok", "an-upload-is-bound-to-its-machine-and-idempotent"},
+	{"machine-denied-refused", "an-upload-is-bound-to-its-machine-and-idempotent"},
 	{"approve-admin-ok", "only-a-person-approves-or-denies"},
 	{"deny-machine-ok", "only-a-person-approves-or-denies"},
 	{"approve-no-origin-ok", "only-a-person-approves-or-denies"},
@@ -702,9 +796,9 @@ var approvalsBrokenRules = []struct{ rule, caseName string }{
 	{"deny-after-approve-ok", "the-first-decision-wins"},
 	{"reupload-reopens", "a-decided-request-never-returns-to-pending"},
 	{"list-pending-shows-decided", "a-decided-request-never-returns-to-pending"},
-	{"status-any-move", "a-decided-request-never-returns-to-pending"},
 	{"assertion-reencoded", "the-assertion-and-the-command-come-back-byte-for-byte"},
 	{"command-trimmed", "the-assertion-and-the-command-come-back-byte-for-byte"},
+	{"unknown-key-refused", "the-assertion-and-the-command-come-back-byte-for-byte"},
 	{"command-unicode-ok", "a-command-that-is-not-plain-text-is-refused"},
 	{"command-control-ok", "a-command-that-is-not-plain-text-is-refused"},
 	{"command-no-max", "a-command-that-is-not-plain-text-is-refused"},
@@ -713,6 +807,7 @@ var approvalsBrokenRules = []struct{ rule, caseName string }{
 	{"challenge-any-length", "a-wrong-length-or-lifetime-is-refused"},
 	{"ttl-unchecked", "a-wrong-length-or-lifetime-is-refused"},
 	{"ttl-max-refused", "a-wrong-length-or-lifetime-is-refused"},
+	{"future-times-ok", "a-wrong-length-or-lifetime-is-refused"},
 	{"pending-unlimited", "the-pending-and-hourly-limits"},
 	{"pending-limit-4", "the-pending-and-hourly-limits"},
 	{"hourly-unlimited", "the-pending-and-hourly-limits"},
@@ -722,14 +817,28 @@ var approvalsBrokenRules = []struct{ rule, caseName string }{
 	{"status-repeat-appends", "a-status-is-reported-by-its-own-machine"},
 	{"status-read-ok", "a-status-is-reported-by-its-own-machine"},
 	{"status-admin-ok", "a-status-is-reported-by-its-own-machine"},
+	{"retry-publishes", "a-status-is-reported-by-its-own-machine"},
+	{"no-status-event", "a-status-is-reported-by-its-own-machine"},
+	{"status-any-move", "the-machine-reports-every-move-it-may"},
+	{"machine-expired-refused", "the-machine-reports-every-move-it-may"},
+	{"machine-rejected-refused", "the-machine-reports-every-move-it-may"},
+	{"machine-applied-expired-refused", "the-machine-reports-every-move-it-may"},
+	{"rejected-check-dropped", "the-machine-reports-every-move-it-may"},
+	{"challenge-reused-ok", "one-challenge-is-never-on-two-requests"},
 	{"no-approvals-event", "the-stream-carries-an-approvals-wake-with-only-the-id"},
 	{"event-no-id", "the-stream-carries-an-approvals-wake-with-only-the-id"},
 	{"event-carries-content", "the-stream-carries-an-approvals-wake-with-only-the-id"},
+	{"no-decision-event", "the-stream-carries-an-approvals-wake-with-only-the-id"},
 	{"enrolment-unbound", "an-enrolment-is-completed-once-by-a-person"},
 	{"enrolment-admin-ok", "an-enrolment-is-completed-once-by-a-person"},
 	{"complete-admin-ok", "an-enrolment-is-completed-once-by-a-person"},
 	{"complete-twice-ok", "an-enrolment-is-completed-once-by-a-person"},
 	{"completion-reencoded", "an-enrolment-is-completed-once-by-a-person"},
+	{"enrolment-get-missing", "an-enrolment-is-completed-once-by-a-person"},
+	{"enrolment-open-unlimited", "an-enrolment-is-completed-once-by-a-person"},
+	{"enrolment-challenge-reused-ok", "an-enrolment-is-completed-once-by-a-person"},
+	{"enrolment-future-ok", "an-enrolment-is-completed-once-by-a-person"},
+	{"transports-null", "an-enrolment-is-completed-once-by-a-person"},
 	{"list-oldest-first", "the-list-filters-and-its-limit"},
 	{"list-ignores-state", "the-list-filters-and-its-limit"},
 	{"list-ignores-machine", "the-list-filters-and-its-limit"},
@@ -815,7 +924,7 @@ func TestConformanceApprovalsFailWithoutALoginSecret(t *testing.T) {
 			person++
 		}
 	}
-	if want := len(s.approvalsCases()) - 3; person != want { // plain text, lengths, the wake: no person route
+	if want := len(s.approvalsCases()) - 3; person != want { // plain text, lengths, one challenge: no person route
 		t.Errorf("%d cases failed without a login secret, want the %d that use a person route", person, want)
 	}
 }

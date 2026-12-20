@@ -201,20 +201,24 @@ const (
 	//     machine is 403. The admin tier is bound to no machine.
 	//  4. Shape and limits: a MachineID that breaks the machine identity rule
 	//     (doc.go) is 400, and so is any field ApprovalUpload.Validate refuses
-	//     (a CommandText that ApprovalCommandTextOK refuses included).
+	//     (a CommandText that ApprovalCommandTextOK refuses included), and an
+	//     ExpiresAt more than ApprovalMaxTTLSeconds after the server's clock.
 	//  5. State, in this order:
 	//     a. A RequestID the server holds: an upload equal to the stored one in
-	//        every field is 200 with the stored Approval as it reads now (a
-	//        retry); any other is 409. Neither changes or counts anything.
-	//     b. MachineID already has ApprovalMaxPendingPerMachine requests that
+	//        every field of ApprovalUpload (unknown keys are ignored) is 200
+	//        with the stored Approval as it reads now (a retry); any other is
+	//        409. Neither changes or counts anything.
+	//     b. A Challenge equal to that of any request the server holds under
+	//        another RequestID: 409. One challenge is never on two requests.
+	//     c. MachineID already has ApprovalMaxPendingPerMachine requests that
 	//        read pending now: 409.
-	//     c. The server received ApprovalMaxPerHour requests of MachineID in the
+	//     d. The server received ApprovalMaxPerHour requests of MachineID in the
 	//        last 3600 seconds (by ReceivedAt; only stored new requests count,
 	//        never a retry or a refusal): 429, with a Retry-After header of the
 	//        whole seconds, at least 1, until the oldest of them is an hour old.
-	//  Then it stores the request, pending (or expired, when its ExpiresAt has
-	//  already passed by the server's clock), with ReceivedAt now and an empty
-	//  MachineStatus, answers 201 with the Approval, and publishes
+	//  Then it stores the request, pending (or expired, when its ExpiresAt is
+	//  already at or before the server's clock), with ReceivedAt now and an
+	//  empty MachineStatus, answers 201 with the Approval, and publishes
 	//  StreamEventApprovals with the request id.
 	//
 	// GET, read route (read tier or above, or a session cookie). Query: optional
@@ -236,6 +240,8 @@ const (
 	// does not read pending now (decided, or expired). Then it stores the
 	// assertion exactly as sent, moves the request to approved with DecidedAt
 	// now, answers 200 with the Approval and publishes StreamEventApprovals.
+	// The state check and the move are one step. Approve is not repeatable:
+	// a page that gets 409 reads the request (approvals.go).
 	//
 	// With "/<id>" + ApprovalsDenySuffix, POST, person route. Body
 	// ApprovalDenyRequest ("{}" for none). The same checks in the same order
@@ -247,13 +253,16 @@ const (
 	// ApprovalStatus. Checks: the tier (the machine tier only: no credential or
 	// an unknown one 401; the read tier, the admin tier or a session cookie
 	// alone 403); 404 for an id the server does not hold; 403 when the
-	// request's MachineID is not the token's own machine; 400 for a body that is not such a JSON object or that
-	// ApprovalStatus.Validate refuses; then the state: a State equal to the
-	// request's state now is 204 and changes nothing (a retry), and a move that
+	// request's MachineID is not the token's own machine; 400 for a body that
+	// is not such a JSON object or that ApprovalStatus.Validate refuses; then
+	// the state: a State equal to the request's state now is 204, changes
+	// nothing and publishes nothing (a retry: the first status stands, so a
+	// second "rejected" with another Check is dropped), and a move that
 	// ApprovalMoveAllowed refuses for ApprovalByMachine is 409. Then it appends
 	// the status to MachineStatus, moves the request (DecidedAt is set when it
 	// leaves pending), answers 204 with no body, and publishes
-	// StreamEventApprovals.
+	// StreamEventApprovals. A 409 means that the server's record differs from
+	// the machine's; approvals.go says what the machine then does.
 	//
 	// Any other path under RouteApprovals is 404.
 	RouteApprovals = "/v1/approvals"
@@ -269,17 +278,27 @@ const (
 	// given. No wake event is published for an enrolment: the machine that asked
 	// reads it back.
 	//
-	// POST, machine route. Body EnrolmentIntent. Checks: the tier (the machine
-	// tier only, as for a status: the admin tier is 403); 400 for a body that is
-	// not such a JSON object; 403 for a MachineID that is not the token's own
-	// machine; 400 for a MachineID that breaks the machine identity rule or a
-	// field EnrolmentIntent.Validate refuses; then, for an
-	// EnrolmentID the server holds, 200 with the stored Enrolment when the intent
-	// is equal to the stored one in every field and 409 otherwise. Then it stores
-	// the enrolment, open (or expired when its ExpiresAt has already passed by
-	// the server's clock), with ReceivedAt now, and answers 201 with the
-	// Enrolment. Enrolment ids and request ids are separate: the same value may
-	// name one of each.
+	// POST, machine route. Body EnrolmentIntent. Checks, in the order of an
+	// upload: the tier (the machine tier only, as for a status: the admin tier
+	// is 403); 400 for a body that is not such a JSON object; 403 for a
+	// MachineID that is not the token's own machine; 400 for a MachineID that
+	// breaks the machine identity rule, a field EnrolmentIntent.Validate
+	// refuses, or an ExpiresAt more than EnrolmentMaxTTLSeconds after the
+	// server's clock; then the state, in this order:
+	//  a. An EnrolmentID the server holds: 200 with the stored Enrolment when
+	//     the intent is equal to the stored one in every field of
+	//     EnrolmentIntent, and 409 otherwise. Neither counts anything.
+	//  b. A RegChallenge or PopChallenge equal to either challenge of an
+	//     enrolment the server holds under another EnrolmentID: 409.
+	//  c. MachineID already has EnrolmentMaxOpenPerMachine enrolments that read
+	//     open now: 409.
+	//  d. The server received EnrolmentMaxPerHour enrolments of MachineID in the
+	//     last 3600 seconds (by ReceivedAt; only stored new ones count): 429,
+	//     with Retry-After as for an upload.
+	// Then it stores the enrolment, open (or expired when its ExpiresAt is
+	// already at or before the server's clock), with ReceivedAt now, and
+	// answers 201 with the Enrolment. Enrolment ids and request ids are
+	// separate: the same value may name one of each.
 	//
 	// With "/<id>" appended, GET, read route: the tier, then 404 for an id the
 	// server does not hold. Reply 200 Enrolment, with the completion once a
