@@ -69,8 +69,9 @@ const (
 	// human session (not with the admin token), it counts as a word from the
 	// owner (rooms_discussion.go). A mention of a seat's alias
 	// (SeatInfo.Alias) reaches nobody, as before: only a handle is a mention
-	// name; with CapabilityRoomsAlias the system line that says no seat has that
-	// name also names the seat whose alias it is.
+	// name. With CapabilityRoomsAlias such a mention writes one system line that
+	// names the seat whose alias it is; a mention of any other name that is no
+	// seat writes nothing for an owner send, as on a 1.7 server.
 	RoomOwnerSend = "send"
 	// RoomOwnerForceTurn: Room, Seat. Queues a turn for the seat without
 	// spending budget; the reply's TurnID is the turn. A seat with no session,
@@ -154,7 +155,8 @@ const (
 
 	// RoomOwnerDiscuss (contract 1.8, CapabilityRoomsDiscussion): Room, Minutes.
 	// Starts, extends or (Minutes 0) ends the room's discussion, with the checks
-	// in the order rooms_discussion.go gives (tier, 404, 400, closed 409, admin
+	// in the order rooms_discussion.go gives (tier, the room 400 and 404,
+	// Minutes 400, closed 409, admin
 	// tier 403 for Minutes above 0, paused 409); only a signed-in person starts
 	// or extends one.
 	RoomOwnerDiscuss = "discuss"
@@ -174,7 +176,8 @@ const (
 	//     invite that has not ended), and 409 when it is another seat's alias.
 	//
 	// A change (a new alias or a cleared one) writes one system line in each
-	// room the seat is a member of that is not closed, and publishes a
+	// room the seat is a member of now (it has not left and was not removed)
+	// that is not closed, and publishes a
 	// StreamEventRooms wake for each of them; the reply's Room is empty.
 	RoomOwnerSetAlias = "set_alias"
 )

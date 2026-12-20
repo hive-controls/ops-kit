@@ -306,6 +306,7 @@ var brokenRules = []struct{ rule, caseName string }{
 	{"folded-mention-cancelled", "seat-mentions-in-a-discussion-count-and-a-folded-turn-stays"},
 	{"end-cancels-mention-turns", "seat-mentions-in-a-discussion-count-and-a-folded-turn-stays"},
 	{"discussion-lead-turn-not-counted", "a-leads-turn-from-an-ask-counts-in-a-discussion"},
+	{"discussion-ask-to-owner", "a-leads-turn-from-an-ask-counts-in-a-discussion"},
 	{"set-alias-accepts-machine", "the-owner-sets-and-clears-a-seats-shown-name"},
 	{"alias-other-alias-ok", "the-owner-sets-and-clears-a-seats-shown-name"},
 	{"alias-clear-no-line", "the-owner-sets-and-clears-a-seats-shown-name"},

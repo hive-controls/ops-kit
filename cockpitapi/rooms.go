@@ -54,12 +54,15 @@ type WatcherInfo struct {
 // ignored, so a seat is never renamed this way. It updates the seat's Alias
 // when the request carries a non-empty one that differs, with the same checks
 // as a new alias (the handle rule above); an empty Alias keeps the current
-// one, so a seat cannot clear its own alias (the owner can, RoomOwnerSetAlias). On a server with CapabilityRoomsAlias every alias a
-// take sets, on a new take and on a re-take, also follows AliasPassesFor
+// one, so a seat cannot clear its own alias (the owner can, RoomOwnerSetAlias).
+// A take of a silent seat's handle by another session (see above) sets the
+// alias the request carries, and an empty Alias clears it. On a server with
+// CapabilityRoomsAlias every alias a take sets, on a new take, on a take of a
+// silent seat's handle and on a re-take, also follows AliasPassesFor
 // (rooms_state.go: 400 or 409), and a change writes the same system line as
-// RoomOwnerSetAlias in each room the seat is a member of that is not closed.
-// An Alias that is the seat's current one is not judged again. Only the handle
-// is a mention name: "@" + an alias reaches nobody.
+// RoomOwnerSetAlias, in the same rooms. An Alias that is the seat's current one
+// is not judged again. Only the handle is a mention name: "@" + an alias
+// reaches nobody.
 type TakeSeatRequest struct {
 	Repo        string `json:"repo"`
 	MachineID   string `json:"machine_id"`

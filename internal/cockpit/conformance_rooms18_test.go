@@ -350,13 +350,31 @@ func (s *suite) caseDiscussionLead(t testT) {
 	s.owner(t, cockpitapi.RoomOwnerSetLead, cockpitapi.RoomOwnerRequest{Room: room, Seat: lead})
 	thirty := 30
 	wantStatus(t, s.discuss(t, room, &thirty, human), 0, "a signed-in person starting a discussion")
-	s.mustPost(t, room, a, "@"+cockpitapi.OwnerMention+" may I go ahead", 0)
+	// No turn is live in the room before the ask, so nothing but the lead's own
+	// turn of the same write can keep the ask with the lead (lead rule 3).
+	for _, tu := range s.detail(t, room).Turns {
+		if tu.Status == cockpitapi.TurnQueued || tu.Status == cockpitapi.TurnRunning {
+			t.Fatalf("a new room with a discussion has a live turn before any message: %+v", tu)
+		}
+	}
+	seq := s.mustPost(t, room, a, "@"+cockpitapi.OwnerMention+" may I go ahead", 0).Seq
 	d := s.detail(t, room)
 	if !queuedFor(d, lead) || !queuedFor(d, b) {
 		t.Fatalf("a seat's @owner in a lead room in a discussion queued lead=%v b=%v, want both", queuedFor(d, lead), queuedFor(d, b))
 	}
 	if got := discussionOf(t, d).TurnsUsed; got != 2 {
 		t.Errorf("the lead's turn for an ask and one discussion turn read turns_used %d, want 2: the lead's turn counts", got)
+	}
+	// The ask is with the lead, who has its turn for it: not a prompt of the owner.
+	for _, p := range d.Prompts {
+		if p.Kind == cockpitapi.PromptAsk && p.Seq == seq {
+			t.Errorf("a seat's ask in a discussion is a prompt of the owner at once, while the lead has a turn for it: %+v", p)
+		}
+	}
+	for _, m := range s.transcript(t, room).Messages {
+		if m.Seq == seq && m.AskTo != lead {
+			t.Errorf("a seat's ask in a discussion reads ask_to %q, want the lead %q", m.AskTo, lead)
+		}
 	}
 }
 

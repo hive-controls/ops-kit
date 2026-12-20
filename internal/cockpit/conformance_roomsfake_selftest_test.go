@@ -585,6 +585,9 @@ func (f *roomsFake) post(w http.ResponseWriter, seat *fkSeat, in cockpitapi.Post
 		}
 	}
 	resp := cockpitapi.PostRoomResponse{Seq: f.append(room, msg)}
+	if msg.askTo != "" && f.on(room.id) && f.brk["discussion-ask-to-owner"] {
+		room.msgs[resp.Seq-1].askTo = "" // the ask goes to the owner at once, while the lead still gets its turn
+	}
 	if msg.askTo != "" {
 		resp.Notes = []string{"your @owner question went to the room lead @" + msg.askTo}
 	}

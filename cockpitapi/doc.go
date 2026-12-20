@@ -178,6 +178,17 @@ import "time"
 //     1.7 server woke none, and a 1.7 opskit still describes such a send with
 //     its 1.7 wording.
 //
+// Besides these two, the wording of some notes and lines changes, and no status
+// or JSON does:
+//   - With CapabilityRoomsAll, a seat's post with "@all" or "@here" gets the
+//     note that only the owner can use it, where a 1.7 server said no seat has
+//     that name.
+//   - With CapabilityRoomsAlias, a mention of a seat's alias names that seat:
+//     in the note a seat's post gets, and in a system line that an owner send
+//     now writes (a 1.7 server wrote none for an owner send).
+//   - With CapabilityRoomsAlias, an alias change made by a take writes a line in
+//     each open room of the seat.
+//
 // 1.7 adds, all additive, behind CapabilityRoomsInvites (rooms_invites.go,
 // docs/adr/0010-room-invites-and-lead.md): invites (InviteSpec, RoomInvite,
 // RequestRoomPayload.Invites and RoomRequestSummary.Invites, request kind
