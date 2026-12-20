@@ -52,11 +52,14 @@ import (
 // identity"). The upload also takes the admin tier, but only for a MachineID
 // that holds no machine token at that moment; for a MachineID that holds one,
 // the admin tier is 403 and nothing is stored. This is a binding check
-// (RouteApprovals, step 3), so an admin token cannot fill a real machine's
-// pending slots or hourly count. The server records who uploaded in
-// Approval.Uploader, from the credential alone. A screen marks an admin upload
-// plainly as not from an enrolled machine, and no machine ever acts on a
-// request it did not upload itself, so an admin upload approves nothing. On
+// (RouteApprovals, step 3, which also says what "holds" means; ids are
+// compared as doc.go's "Machine identity" says). The server records who
+// uploaded in Approval.Uploader, from the credential alone, and the pending
+// and hourly limits count each uploader apart (limits.go), so an admin upload
+// never uses up a machine's own pending slots or hourly count, not even one
+// made before the id got its token. A screen marks an admin upload plainly as
+// not from an enrolled machine, and no machine ever acts on a request it did
+// not upload itself, so an admin upload approves nothing. On
 // status and enrolment create the admin tier is 403: on approvals the admin
 // token reads, uploads for a machine id with no token, and does nothing more
 // (ADR-0008, A11), because a status (denied, say) would let a bearer token
@@ -316,9 +319,11 @@ type ApprovalUpload struct {
 // Approval is a stored request: the upload as it was sent, and what happened to
 // it. The server answers it to the upload, to the GETs, to approve and to deny.
 //   - State: one of the ApprovalState* values, as a read of now reports it
-//     (a pending request past its ExpiresAt by the server's clock is expired).
+//     (a pending request reads expired by the time rule of the package
+//     comment).
 //   - DecidedAt: the server's time at which the request left pending (for an
-//     expiry by time, its ExpiresAt); empty while it is pending.
+//     expiry by time, the earlier of ExpiresAt and ReceivedAt plus
+//     ApprovalMaxTTLSeconds); empty while it is pending.
 //   - Reason: the refusal's text when a person denied it with one
 //     (ApprovalDenyRequest); otherwise absent.
 //   - Assertion: what the person's passkey answered, exactly as sent, once a
@@ -405,7 +410,8 @@ type ApprovalStatus struct {
 // EnrolmentIntent is the body of POST RouteApprovalEnrolments: the machine asks
 // to register a person's passkey. Every field is required and stored as sent:
 //   - EnrolmentID: 32 lowercase hexadecimal characters.
-//   - MachineID: the machine identity rule of doc.go, bound as for an upload.
+//   - MachineID: the machine identity rule of doc.go, and the machine tier's
+//     own machine_id (the admin tier is 403 on enrolment create).
 //   - Label: the machine's name for the screen, plain text (PlainASCII) of 1
 //     to ApprovalMaxLabelBytes bytes.
 //   - RPID: the relying party id the passkey will be bound to, a DNS name: 1 to

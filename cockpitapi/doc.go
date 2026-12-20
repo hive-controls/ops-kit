@@ -88,6 +88,10 @@
 //     every tier that may write, the admin tier included, with a permanent 4xx
 //     (400 or 403) in the ErrorBody shape, and stores nothing of it. A machine
 //     token bound to a machine_id is refused (403) for a write naming another.
+//     Machine ids are compared byte for byte, case-sensitive, and are never
+//     folded or normalised, wherever a server compares them (the binding, the
+//     admin check of RouteApprovals, the limits, a list filter): "M1" and "m1"
+//     are two machines.
 //   - Failure and retry. DELETE RouteSession can answer 403 (the cross-origin
 //     rule of its route), any write can answer 503 with a Retry-After header
 //     when the server's store is busy, and a memory search can answer 503 with

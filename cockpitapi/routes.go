@@ -200,8 +200,13 @@ const (
 	//  3. Binding: on the machine tier, a MachineID that is not the token's own
 	//     machine is 403. On the admin tier, a MachineID that holds a machine
 	//     token at that moment is 403, and nothing is stored or counted; the
-	//     admin tier uploads only for a machine id with no token. The server
-	//     sets Approval.Uploader from the tier that passed this step.
+	//     admin tier uploads only for a machine id with no token. A machine id
+	//     holds a machine token when the server has issued one for it and the
+	//     owner has not removed that machine from the server: a revoked, expired
+	//     or never-used token still counts until then, and a server that cannot
+	//     tell treats the id as holding one (403). Ids are compared as doc.go's
+	//     "Machine identity" says. The server sets Approval.Uploader from the
+	//     tier that passed this step.
 	//  4. Shape and limits: a MachineID that breaks the machine identity rule
 	//     (doc.go) is 400, and so is any field ApprovalUpload.Validate refuses
 	//     (a CommandText that ApprovalCommandTextOK refuses included), and an
@@ -214,10 +219,11 @@ const (
 	//     b. A Challenge equal to that of any request the server holds under
 	//        another RequestID: 409. One challenge is never on two requests.
 	//     c. MachineID already has ApprovalMaxPendingPerMachine requests that
-	//        read pending now: 409.
-	//     d. The server received ApprovalMaxPerHour requests of MachineID in the
-	//        last 3600 seconds (by ReceivedAt; only stored new requests count,
-	//        never a retry or a refusal): 429, with a Retry-After header of the
+	//        read pending now and have the Uploader this upload would get: 409.
+	//     d. The server received ApprovalMaxPerHour requests of MachineID with
+	//        the Uploader this upload would get in the last 3600 seconds (by
+	//        ReceivedAt; only stored new requests count, never a retry or a
+	//        refusal): 429, with a Retry-After header of the
 	//        whole seconds, at least 1, until the oldest of them is an hour old.
 	//  Then it stores the request, pending (or expired, when its ExpiresAt is
 	//  already at or before the server's clock), with ReceivedAt now and an

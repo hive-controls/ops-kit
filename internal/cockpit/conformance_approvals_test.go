@@ -25,6 +25,12 @@ package cockpit_test
 // EnrolmentMaxPerHour enrolments of one machine an hour, so one server takes
 // two runs an hour; a third fails with one plain line that says so.
 //
+// The pending and hourly limits are shown to hold for admin uploads only (every
+// case that fills them uploads as the admin tier for an id of its own), and
+// that they count each uploader apart is held by no case: the suite's one
+// machine holds a token from the start, so the admin tier never uploads for
+// it. A fake-only self-test holds the per-uploader count.
+//
 // What the family does not cover, and why:
 //   - the exact Retry-After of the hourly limit (it depends on when the server
 //     received the earlier uploads; the case checks it is 1 to 3600 seconds);
@@ -461,6 +467,10 @@ func (s *suite) caseApprovalUploadBinding(t testT) {
 	if a, ok := s.getApproval(t, foreign.RequestID); ok && a.Uploader != cockpitapi.ApprovalUploaderAdmin {
 		t.Errorf("an admin upload whose body says uploader %q reads uploader %q, want %q", cockpitapi.ApprovalUploaderMachine, a.Uploader, cockpitapi.ApprovalUploaderAdmin)
 	}
+	// The list carries the uploader too: a screen built on it marks admin cards.
+	if _, list := s.listApprovals(t, url.Values{cockpitapi.QueryMachineID: {other}}); len(list) != 1 || list[0].RequestID != foreign.RequestID || list[0].Uploader != cockpitapi.ApprovalUploaderAdmin {
+		t.Errorf("the list of the admin upload's machine id carries %+v, want that one request with uploader %q", list, cockpitapi.ApprovalUploaderAdmin)
+	}
 	// The machine refuses its own request at the terminal (opskit approvals
 	// deny): pending to denied by the machine. That also frees its pending slot
 	// for the cases and runs after this one.
@@ -801,11 +811,32 @@ func (s *suite) caseApprovalMachineMoves(t testT) {
 		}
 		return out
 	}
+	// With the typed stream, every status below that moves a request publishes
+	// an approvals event (the upload's and the approve's are let pass first).
+	var conn *streamConn
+	if s.has(cockpitapi.CapabilityStreamTyped) {
+		conn = s.openApprovalsStream(t)
+	}
+	before := func(id string) {
+		if conn != nil {
+			approvalsEvent(conn, id, 5*time.Second)
+			conn.settle()
+		}
+	}
+	moved := func(id, what string) {
+		if conn != nil {
+			if _, ok := approvalsEvent(conn, id, 5*time.Second); !ok {
+				t.Errorf("the status %s published no %s event within 5s", what, cockpitapi.StreamEventApprovals)
+			}
+		}
+	}
 
 	// pending -> expired: the machine's clock reached the expiry first.
 	r2 := s.newUpload(t, s.machineID)
 	s.machineUpload(t, r2)
+	before(r2.RequestID)
 	wantStatus(t, s.statusRaw(t, s.machine, r2.RequestID, machineStatus(cockpitapi.ApprovalStateExpired, "")), http.StatusNoContent, "pending to expired, from the machine")
+	moved(r2.RequestID, "pending to expired")
 	if a, _ := s.getApproval(t, r2.RequestID); a.State != cockpitapi.ApprovalStateExpired || !slices.Equal(states(a), []string{cockpitapi.ApprovalStateExpired}) || a.DecidedAt == "" {
 		t.Errorf("after the machine's expired: state %q, machine_status %v, decided_at %q", a.State, states(a), a.DecidedAt)
 	}
@@ -825,7 +856,9 @@ func (s *suite) caseApprovalMachineMoves(t testT) {
 	r3 := s.newUpload(t, s.machineID)
 	s.machineUpload(t, r3)
 	wantStatus(t, s.approveRaw(t, "", r3.RequestID, person), http.StatusOK, "approve")
+	before(r3.RequestID)
 	wantStatus(t, s.statusRaw(t, s.machine, r3.RequestID, machineStatus(cockpitapi.ApprovalStateRejected, "V5")), http.StatusNoContent, "approved to rejected(V5), from the machine")
+	moved(r3.RequestID, "approved to rejected")
 	wantStatus(t, s.statusRaw(t, s.machine, r3.RequestID, machineStatus(cockpitapi.ApprovalStateRejected, "V3")), http.StatusNoContent, "rejected again with another check (a retry)")
 	if a, _ := s.getApproval(t, r3.RequestID); a.State != cockpitapi.ApprovalStateRejected || len(a.MachineStatus) != 1 || a.MachineStatus[0].Check != "V5" {
 		t.Errorf("after rejected(V5) and rejected(V3): state %q, machine_status %+v; want rejected, one status, check V5 (the first check stands)", a.State, a.MachineStatus)
@@ -835,8 +868,14 @@ func (s *suite) caseApprovalMachineMoves(t testT) {
 	r4 := s.newUpload(t, s.machineID)
 	s.machineUpload(t, r4)
 	wantStatus(t, s.approveRaw(t, "", r4.RequestID, person), http.StatusOK, "approve")
+	before(r4.RequestID)
 	wantStatus(t, s.statusRaw(t, s.machine, r4.RequestID, machineStatus(cockpitapi.ApprovalStateApplied, "")), http.StatusNoContent, "approved to applied")
+	moved(r4.RequestID, "approved to applied")
+	if conn != nil {
+		conn.settle()
+	}
 	wantStatus(t, s.statusRaw(t, s.machine, r4.RequestID, machineStatus(cockpitapi.ApprovalStateExpired, "")), http.StatusNoContent, "applied to expired, from the machine")
+	moved(r4.RequestID, "applied to expired")
 	if a, _ := s.getApproval(t, r4.RequestID); a.State != cockpitapi.ApprovalStateExpired || !slices.Equal(states(a), []string{cockpitapi.ApprovalStateApplied, cockpitapi.ApprovalStateExpired}) {
 		t.Errorf("after applied and expired: state %q, machine_status %v", a.State, states(a))
 	}
@@ -899,6 +938,15 @@ func (s *suite) caseApprovalWake(t testT) {
 	wantStatus(t, s.approveRaw(t, "", u.RequestID, person), http.StatusOK, "approve")
 	if _, ok := approvalsEvent(conn, u.RequestID, 5*time.Second); !ok {
 		t.Errorf("an approve published no %s event within 5s", cockpitapi.StreamEventApprovals)
+	}
+	// So does a deny (an admin upload for an id of its own: no machine upload).
+	d := s.newUpload(t, s.uniq("apm"))
+	s.uploadNew(t, d)
+	approvalsEvent(conn, d.RequestID, 5*time.Second) // the upload's, held above
+	conn.settle()
+	wantStatus(t, s.denyRaw(t, "", d.RequestID, person), http.StatusOK, "deny")
+	if _, ok := approvalsEvent(conn, d.RequestID, 5*time.Second); !ok {
+		t.Errorf("a deny published no %s event within 5s", cockpitapi.StreamEventApprovals)
 	}
 }
 

@@ -171,12 +171,19 @@ const (
 	// is printable ASCII only (ApprovalCommandTextOK).
 	ApprovalMaxCommandBytes = 1024
 	// ApprovalMaxPendingPerMachine is the number of requests of one machine a
-	// server keeps pending at once: the upload of one more is 409. The machine's
-	// own limit is lower (one), and that is not part of the contract.
+	// server keeps pending at once: the upload of one more is 409. It counts
+	// only requests with the Uploader the new upload would get, so admin
+	// uploads for an id never count against that id's machine uploads, and the
+	// reverse. No conformance case holds the per-uploader count: the suite's
+	// one machine holds a token from the start, so the admin tier never uploads
+	// for it. The machine's own limit is lower (one), and that is not part of
+	// the contract.
 	ApprovalMaxPendingPerMachine = 3
 	// ApprovalMaxPerHour is the number of requests of one machine a server
 	// accepts in any 3600 seconds by its ReceivedAt: the upload of one more is
-	// 429 with Retry-After.
+	// 429 with Retry-After. It counts per Uploader, as
+	// ApprovalMaxPendingPerMachine does, and for the same reason no
+	// conformance case holds that.
 	ApprovalMaxPerHour = 10
 	// ApprovalMaxTTLSeconds is the longest ApprovalUpload.ExpiresAt may be after
 	// its CreatedAt, and after the server's clock when the upload arrives (an

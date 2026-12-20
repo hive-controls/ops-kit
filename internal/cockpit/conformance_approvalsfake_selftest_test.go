@@ -29,6 +29,20 @@ import (
 	"github.com/hive-controls/ops-kit/internal/cockpit"
 )
 
+// fkMachine2 is a second machine token, bound to fkMachine2ID, that the fake
+// knows only once a self-test sets issued2: an id that gets its token after
+// admin uploads were made for it.
+const (
+	fkMachine2   = "fake-machine-token-2"
+	fkMachine2ID = "fake-machine-2"
+)
+
+// fkStamp is one stored new upload, for the hourly limit.
+type fkStamp struct {
+	at       time.Time
+	uploader string
+}
+
 type fkApproval struct {
 	a   cockpitapi.Approval
 	seq int // arrival order
@@ -41,14 +55,15 @@ type approvalsFake struct {
 	off       bool // a server without the capability: 404 on every approval route
 	reqs      map[string]*fkApproval
 	seq       int
-	received  map[string][]time.Time // stored new uploads, per machine
+	received  map[string][]fkStamp   // stored new uploads, per machine
+	issued2   bool                   // fkMachine2ID holds a machine token
 	enrolRecv map[string][]time.Time // stored new enrolments, per machine
 	enrolment map[string]*cockpitapi.Enrolment
 	subs      map[chan string]bool
 }
 
 func newApprovalsFake(broken ...string) *approvalsFake {
-	f := &approvalsFake{brk: map[string]bool{}, reqs: map[string]*fkApproval{}, received: map[string][]time.Time{},
+	f := &approvalsFake{brk: map[string]bool{}, reqs: map[string]*fkApproval{}, received: map[string][]fkStamp{},
 		enrolRecv: map[string][]time.Time{}, enrolment: map[string]*cockpitapi.Enrolment{}, subs: map[chan string]bool{}}
 	for _, b := range broken {
 		f.brk[b] = true
@@ -114,6 +129,9 @@ func hasSession(r *http.Request) bool { return strings.Contains(r.Header.Get("Co
 // only on the upload (ADR-0008 A11); on status and enrolment it is 403 unless
 // the route's "-admin-ok" switch is on.
 func (f *approvalsFake) machineAuth(w http.ResponseWriter, r *http.Request, route string) (string, bool) {
+	if f.issued2 && r.Header.Get("Authorization") == "Bearer "+fkMachine2 {
+		return fkMachine2ID, true
+	}
 	who, present := bearer(r)
 	switch {
 	case !present && f.brk["approvals-accept-anonymous"]:
@@ -383,9 +401,9 @@ func (f *approvalsFake) upload(w http.ResponseWriter, r *http.Request) {
 		f.fail(w, http.StatusForbidden, "that is another machine's")
 		return
 	}
-	// The fake's one token-holding machine is fkMachineID: the admin tier may
-	// not upload for it.
-	if machine == "" && u.MachineID == fkMachineID && !f.brk["admin-upload-token-machine-ok"] {
+	// The machine ids that hold a machine token: fkMachineID, and fkMachine2ID
+	// once issued. The admin tier may not upload for them.
+	if machine == "" && (u.MachineID == fkMachineID || f.issued2 && u.MachineID == fkMachine2ID) && !f.brk["admin-upload-token-machine-ok"] {
 		f.fail(w, http.StatusForbidden, "that machine id holds a machine token")
 		return
 	}
@@ -433,7 +451,7 @@ func (f *approvalsFake) upload(w http.ResponseWriter, r *http.Request) {
 				x.a.State = cockpitapi.ApprovalStatePending
 			}
 			if f.brk["retry-counted"] {
-				f.received[u.MachineID] = append(f.received[u.MachineID], now)
+				f.received[u.MachineID] = append(f.received[u.MachineID], fkStamp{now, uploader})
 			}
 			f.reply(w, http.StatusOK, x.a)
 		default:
@@ -454,7 +472,7 @@ func (f *approvalsFake) upload(w http.ResponseWriter, r *http.Request) {
 	pending := 0
 	for _, x := range f.reqs {
 		f.settle(x)
-		if x.a.MachineID == u.MachineID && x.a.State == cockpitapi.ApprovalStatePending {
+		if x.a.MachineID == u.MachineID && x.a.State == cockpitapi.ApprovalStatePending && (x.a.Uploader == uploader || f.brk["pending-counts-every-uploader"]) {
 			pending++
 		}
 	}
@@ -463,9 +481,9 @@ func (f *approvalsFake) upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var hour []time.Time
-	for _, at := range f.received[u.MachineID] {
-		if now.Sub(at) < time.Hour {
-			hour = append(hour, at)
+	for _, st := range f.received[u.MachineID] {
+		if now.Sub(st.at) < time.Hour && (st.uploader == uploader || f.brk["hourly-counts-every-uploader"]) {
+			hour = append(hour, st.at)
 		}
 	}
 	if len(hour) >= cockpitapi.ApprovalMaxPerHour && !f.brk["hourly-unlimited"] {
@@ -476,7 +494,7 @@ func (f *approvalsFake) upload(w http.ResponseWriter, r *http.Request) {
 		f.fail(w, http.StatusTooManyRequests, "this machine's hourly limit is reached")
 		return
 	}
-	f.received[u.MachineID] = append(f.received[u.MachineID], now)
+	f.received[u.MachineID] = append(f.received[u.MachineID], fkStamp{now, uploader})
 	f.seq++
 	x := &fkApproval{a: cockpitapi.Approval{ApprovalUpload: u, State: cockpitapi.ApprovalStatePending, MachineStatus: []cockpitapi.ApprovalStatus{},
 		ReceivedAt: now.UTC().Format(time.RFC3339Nano), Uploader: uploader}, seq: f.seq}
@@ -541,7 +559,11 @@ func (f *approvalsFake) list(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if len(out.Approvals) < limit {
-			out.Approvals = append(out.Approvals, x.a)
+			a := x.a
+			if f.brk["list-drops-uploader"] {
+				a.Uploader = ""
+			}
+			out.Approvals = append(out.Approvals, a)
 		}
 	}
 	f.reply(w, http.StatusOK, out)
@@ -589,7 +611,7 @@ func (f *approvalsFake) decide(w http.ResponseWriter, r *http.Request, id, route
 		x.a.State, x.a.Reason = cockpitapi.ApprovalStateDenied, deny.Reason
 	}
 	f.reply(w, http.StatusOK, x.a)
-	if !f.brk["no-decision-event"] {
+	if !f.brk["no-decision-event"] && !(route == "deny" && f.brk["no-deny-event"]) {
 		f.publish(x)
 	}
 }
@@ -643,7 +665,7 @@ func (f *approvalsFake) status(w http.ResponseWriter, r *http.Request, id string
 	x.a.State = st.State
 	x.a.MachineStatus = append(x.a.MachineStatus, st)
 	w.WriteHeader(http.StatusNoContent)
-	if !f.brk["no-status-event"] && !f.brk["no-decision-event"] {
+	if !f.brk["no-status-event"] && !f.brk["no-decision-event"] && (st.State == cockpitapi.ApprovalStateApplied || !f.brk["status-event-only-applied"]) {
 		f.publish(x)
 	}
 }
@@ -813,6 +835,9 @@ var approvalsBrokenRules = []struct{ rule, caseName string }{
 	{"admin-upload-token-machine-ok", "an-upload-is-bound-to-its-machine-and-idempotent"},
 	{"uploader-from-body", "an-upload-is-bound-to-its-machine-and-idempotent"},
 	{"uploader-always-machine", "an-upload-is-bound-to-its-machine-and-idempotent"},
+	{"list-drops-uploader", "an-upload-is-bound-to-its-machine-and-idempotent"},
+	{"no-deny-event", "the-stream-carries-an-approvals-wake-with-only-the-id"},
+	{"status-event-only-applied", "the-machine-reports-every-move-it-may"},
 	{"upload-read-ok", "an-upload-is-bound-to-its-machine-and-idempotent"},
 	{"upload-repeat-409", "an-upload-is-bound-to-its-machine-and-idempotent"},
 	{"upload-change-ok", "an-upload-is-bound-to-its-machine-and-idempotent"},
@@ -1014,5 +1039,56 @@ func TestConformanceNormalizesApprovalRoutes(t *testing.T) {
 		if got := normalizeRoute(in); got != want {
 			t.Errorf("normalizeRoute(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// The pending and hourly limits count each uploader apart (cockpitapi
+// limits.go), so admin uploads made for an id before it got its token never
+// use up that machine's own slots or hour. No conformance case can hold that:
+// the suite's one machine holds a token from the start, so the admin tier
+// never uploads for it. This self-test holds the fake instead, with a second
+// machine whose token is issued after the admin uploads, and shows that each
+// switch that counts every uploader refuses the machine's own upload.
+func TestApprovalsFakeLimitsCountEachUploaderApart(t *testing.T) {
+	for _, tc := range []struct {
+		name, brk string
+		hourly    bool
+		wantOK    bool
+	}{
+		{"pending", "", false, true},
+		{"hourly", "", true, true},
+		{"pending-counts-every-uploader", "pending-counts-every-uploader", false, false},
+		{"hourly-counts-every-uploader", "hourly-counts-every-uploader", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var broken []string
+			if tc.brk != "" {
+				broken = []string{tc.brk}
+			}
+			s, af, _ := approvalsFakeSuite(t, broken, allApprovalsCaps...)
+			person := s.needPerson(t)
+			if tc.hourly {
+				// Each one is denied, so the pending limit never meets.
+				for range cockpitapi.ApprovalMaxPerHour {
+					u := s.newUpload(t, fkMachine2ID)
+					s.uploadNew(t, u)
+					wantStatus(t, s.denyRaw(t, "", u.RequestID, person), http.StatusOK, "deny")
+				}
+				wantStatus(t, s.postUpload(t, s.admin, s.newUpload(t, fkMachine2ID)), http.StatusTooManyRequests, "an admin upload over the hourly limit")
+			} else {
+				for range cockpitapi.ApprovalMaxPendingPerMachine {
+					s.uploadNew(t, s.newUpload(t, fkMachine2ID))
+				}
+				wantStatus(t, s.postUpload(t, s.admin, s.newUpload(t, fkMachine2ID)), http.StatusConflict, "an admin upload over the pending limit")
+			}
+			af.mu.Lock()
+			af.issued2 = true
+			af.mu.Unlock()
+			wantStatus(t, s.postUpload(t, s.admin, s.newUpload(t, fkMachine2ID)), http.StatusForbidden, "an admin upload once the id holds a token")
+			r := s.postUpload(t, fkMachine2, s.newUpload(t, fkMachine2ID))
+			if ok := r.Status == http.StatusCreated; ok != tc.wantOK {
+				t.Errorf("the machine's own first upload after the admin uploads: status %d (switch %q)", r.Status, tc.brk)
+			}
+		})
 	}
 }
