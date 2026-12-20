@@ -64,6 +64,12 @@ type ServiceSpec struct {
 	HomeDir     string
 	PollSeconds int
 	EnvFile     string // optional, e.g. %h/.config/ops-kit/daemon.env or absolute path
+
+	// WindowsUserID is the SID of the account whose logon starts the Windows task
+	// and that the task runs as. Install fills it with the current user's SID. A
+	// logon trigger that names no user fires at the logon of any user, and only
+	// an administrator may register that.
+	WindowsUserID string
 }
 
 // Options configures Manager Install, Uninstall, Restart, and Status operations.
@@ -255,6 +261,11 @@ type ManifestInfo struct {
 	// directly, as opskit did before it used the headless console host: that task
 	// opens a console window, and closing the window stops the daemon.
 	OpensConsoleWindow bool
+	// TaskForAnyUser is true for a Windows task file whose logon trigger names no
+	// user, as opskit 0.1.0 wrote them. Only an administrator could register
+	// it, so for anyone else the file may describe a task that was never
+	// registered.
+	TaskForAnyUser bool
 }
 
 // InspectManifest reads the installed service manifest directly from disk (with
@@ -298,6 +309,7 @@ func InspectManifest(opts Options) (ManifestInfo, error) {
 		action := parseTaskExec(doc.Actions.Exec)
 		info.BinaryPath = action.Binary
 		info.OpensConsoleWindow = !action.Headless
+		info.TaskForAnyUser = strings.TrimSpace(doc.Triggers.LogonTrigger.UserID) == ""
 		// Only the --data-dir argument decides which data directory the daemon
 		// serves; a task without it serves the default one of the user it runs as,
 		// which cannot be told from here, so it names none.
@@ -1046,7 +1058,8 @@ type taskTriggers struct {
 }
 
 type taskLogonTrigger struct {
-	Enabled bool `xml:"Enabled"`
+	Enabled bool   `xml:"Enabled"`
+	UserID  string `xml:"UserId,omitempty"`
 }
 
 type taskPrincipals struct {
@@ -1055,6 +1068,7 @@ type taskPrincipals struct {
 
 type taskPrincipal struct {
 	ID        string `xml:"id,attr"`
+	UserID    string `xml:"UserId,omitempty"`
 	LogonType string `xml:"LogonType"`
 	RunLevel  string `xml:"RunLevel"`
 }
@@ -1113,11 +1127,12 @@ func RenderTaskSchedulerXML(spec ServiceSpec) (string, error) {
 		Version: "1.4",
 		Xmlns:   taskXMLNS,
 		Triggers: taskTriggers{
-			LogonTrigger: taskLogonTrigger{Enabled: true},
+			LogonTrigger: taskLogonTrigger{Enabled: true, UserID: norm.WindowsUserID},
 		},
 		Principals: taskPrincipals{
 			Principal: taskPrincipal{
 				ID:        "Author",
+				UserID:    norm.WindowsUserID,
 				LogonType: "InteractiveToken",
 				RunLevel:  "LeastPrivilege",
 			},
@@ -1782,6 +1797,11 @@ func (m *taskSchedulerManager) Install(ctx context.Context, opts Options) (Actio
 	if err != nil {
 		return ActionReport{}, err
 	}
+	if strings.TrimSpace(spec.WindowsUserID) == "" {
+		if spec.WindowsUserID, err = currentUserSID(); err != nil {
+			return ActionReport{}, fmt.Errorf("service: read the current user's SID for the login task: %w", err)
+		}
+	}
 	content, err := RenderTaskSchedulerXML(spec)
 	if err != nil {
 		return ActionReport{}, err
@@ -1800,17 +1820,30 @@ func (m *taskSchedulerManager) Install(ctx context.Context, opts Options) (Actio
 		return report, nil
 	}
 
-	changed, err := writeManifestBytesIfChanged(manifestPath, encodeTaskSchedulerXMLBytes(content), 0o600, opts)
-	if err != nil {
+	// The file in the data directory is a copy of the registered task, and
+	// status, doctor and the staleness check read it. It is replaced only after
+	// Task Scheduler accepted the new task; before that, the task is created
+	// from a file beside it, which is removed either way.
+	body := encodeTaskSchedulerXMLBytes(content)
+	pending := manifestPath + ".new"
+	if err := os.MkdirAll(filepath.Dir(manifestPath), 0o700); err != nil {
 		return report, err
 	}
-	report.Changed = changed
-
-	rec, err := runExec(ctx, opts.Exec, "schtasks.exe", "/Create", "/TN", WindowsTaskName, "/XML", manifestPath, "/F")
+	if err := os.WriteFile(pending, body, 0o600); err != nil {
+		return report, err
+	}
+	defer func() { _ = os.Remove(pending) }()
+	rec, err := runExec(ctx, opts.Exec, "schtasks.exe", "/Create", "/TN", WindowsTaskName, "/XML", pending, "/F")
 	report.Commands = append(report.Commands, rec)
 	if err != nil {
-		return report, err
+		return report, fmt.Errorf("%w; the registered task and %s are unchanged. If Task Scheduler refuses to replace a task created from an administrator terminal, delete it from an administrator terminal (`schtasks /Delete /TN %s /F`), then run `opskit daemon install` again", err, manifestPath, WindowsTaskName)
 	}
+
+	changed, err := writeManifestBytesIfChanged(manifestPath, body, 0o600, opts)
+	if err != nil {
+		return report, fmt.Errorf("the task is registered, but its copy %s could not be written: %w", manifestPath, err)
+	}
+	report.Changed = changed
 
 	rec, err = runExec(ctx, opts.Exec, "schtasks.exe", "/Run", "/TN", WindowsTaskName)
 	report.Commands = append(report.Commands, rec)
