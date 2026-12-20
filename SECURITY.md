@@ -236,15 +236,84 @@ Reading is denied only for these files in the data directory, also through a glo
 - Some rules can never be approved by phone, whatever the trust file says: every permanent rule, `analysis-budget`, `unparsed-shell`, `indirect-shell-exec` and `pipe-to-shell`. A trust file that lists one is not used at all.
 - When a later version can approve, it will offer only a command a person can read whole on a small screen and that the floor read whole:
   - plain text: printable ASCII, at most 1,024 bytes, no space at either end and never two in a row, each word at most 128 bytes; at most 3 simple commands joined by `&&`, `||` or `;`, with no variable, substitution or redirection;
-  - quotes hold only letters, digits, single spaces and `. _ - / : @ + = , ( ) #`, with a backslash only between two of those, so no shell can split a quoted word into words the person did not see; no word, quoted or not, holds `* ? [ ] { }` (PowerShell paths and git pathspecs expand them even in quotes), and no word starts with `~`, `:` or `+`;
-  - made only of a short list of commands whose whole effect a person can judge from one line: in bash `git`, `rm` and `rmdir`; in PowerShell `git` and `Remove-Item` with its built-in aliases (`del`, `erase`, `rd`, `ri`, `rm`, `rmdir`). Other commands that `destructive-fs` refuses, such as `dd`, `chmod`, `chown`, `mkfs`, `format`, `Format-Volume`, `Clear-Disk`, `find`, and `del` or `rd` in bash, are not offered; their terminal override is unchanged. `git` takes no option before its subcommand, which must be `add`, `commit`, `push`, `reset`, `clean`, `checkout`, `restore`, `switch`, `branch`, `stash` or `worktree`, without the options that run a program, open an editor or a prompt, sign, read paths from a file, name another repository or reach into submodules (such as `push --receive-pack`, `commit --edit`, `--fixup`, `-S`, `--pathspec-from-file`, `--repo`, `--recurse-submodules`). `git commit` needs `-m` or `--message` in the text, and `git push` a remote name (never a URL, a path or a transport). Any other command is refused, so nothing that runs other text, changes folder or changes later commands gets through;
+  - quotes hold only letters, digits, single spaces and `. _ - / : @ + = , ( ) #`, with a backslash only between two of those, so no shell can split a quoted word into words the person did not see;
+  - made only of the commands in [the commands a phone may be shown](#the-commands-a-phone-may-be-shown): in bash `git`, `rm` and `rmdir`; in PowerShell `git` and `Remove-Item` with its built-in aliases. Each word after a command's name must be an option that command's entry lists, spelled exactly, the value that option takes, or an operand of the shape the entry gives (a path, a ref name, a remote name, a refspec or a message; none of them holds a wildcard, a brace, a tilde, a variable or git pathspec magic). A word the list does not place is refused, so nothing is allowed because nobody thought to refuse it. Other commands that `destructive-fs` refuses, such as `dd`, `chmod`, `chown`, `mkfs`, `format`, `Format-Volume`, `Clear-Disk`, `find`, and `del` or `rd` in bash, are not offered; their terminal override is unchanged;
   - only when the terminal prints a complete override command for every finding: what the terminal cannot release, a phone may not;
   - only when the shell that will run the text is known for certain: a row of the hook's dialect table that was measured, not documented or assumed. Today that is one row, Antigravity's `run_command` on Windows (PowerShell 7, ADR-0009). Claude Code, Gemini CLI and Antigravity on macOS and Linux are not offered.
 
-  The gate is not final: a stricter grammar for each allowed command is planned before phone approval can be switched on, and until then phone approval cannot be armed in any released version.
-
   It also needs a harness session it can name, and it allows one request at a time, at most 10 an hour, none within 15 minutes after a refusal of the same command. A machine whose daemon starts agent sessions, or takes relay turns from a Cockpit, is never offered: this version cannot tell those sessions from a person's.
+- The gate judges the text, not what it means. A text it passes reads the same to a person as to the shell, but what it does depends on this machine, which the gate does not look at. So a later phone screen must also show what the gate cannot know:
+  - the URL a remote name really points at;
+  - the working folder and the repository;
+  - the repository's own git config: its aliases, its hooks, and any signing or ssh program it names;
+  - the commit a ref name resolves to;
+  - that a command name can be shadowed by a function, an alias or a script in the shell that runs it.
+
+  A path can also name a place outside the working folder: a path that is only a root, or has a `..` part, is refused, but an absolute path that is not a root (`/etc/myapp`, `C:\Program Files\MyApp`) is allowed, and so is a path through a link in the working folder.
 - The trust file and the `approvals` folder are guard files ([limit 9](#details-the-guards-files-limit-9)). An agent can still remove both by deleting a parent of the data directory, which limit 9 does not cover. They are read only when they are regular files within a size cap, and a request file in the inbox never carries a decision.
+
+### The commands a phone may be shown
+
+This list is the plain-text gate's table of commands (`plainGrammar` in `internal/policy/plaintext.go`); a test fails when the two differ. Each option is matched exactly as written here: no shorter prefix of a long option (git, coreutils and PowerShell accept one), no `--no-` form, and a value only in the way shown (after `=`, or as the next word). An option is used at most once unless it says otherwise. A word that starts with `-` is an option, never a value or an operand, also after `--` (only `git checkout` takes `--`, to mark that the words after it are paths, not a branch). Anything not listed is refused.
+
+<!-- plain-grammar: begin. Written from plainGrammar in internal/policy/plaintext.go; TestPlainGrammarMatchesSecurityMD fails when the two differ, and OPSKIT_UPDATE_PLAIN_GRAMMAR=1 rewrites it. -->
+
+- **`git push`** (bash and PowerShell): send commits to a remote. Operands: one remote name, then one or more refspecs. One-letter options may share a word.
+  - `-f`, `--force`: replace the remote branch with the local one, even when that drops commits on the remote
+  - `--force-with-lease`: the same, but only while each remote branch is where this repository last saw it
+  - `--force-if-includes`: with `--force-with-lease`, also only when the remote's commits were fetched here first
+  - `--no-verify`: skip the repository's pre-push hook
+  - `-u`, `--set-upstream`: remember the remote branch as the local branch's upstream (a local setting)
+- **`git commit`** (bash and PowerShell): record staged changes as a commit. No operands. One-letter options may share a word.
+  - `-m <message>`, `--message <message>`: the commit message; without it git opens an editor, so it is required (may be given more than once)
+  - `-n`, `--no-verify`: skip the pre-commit and commit-msg hooks
+  - `-a`, `--all`: stage every changed tracked file first
+  - `--amend`: replace the last commit instead of adding one
+- **`git add`** (bash and PowerShell): stage changes (the companion of a commit). Operands: any number of paths. One-letter options may share a word.
+  - `-A`, `--all`: stage every change, new and deleted files included
+  - `-u`, `--update`: stage changes to tracked files only
+- **`git reset`** (bash and PowerShell): move the current branch to the named commit (the current one when none is named). Operands: at most one ref name.
+  - `--hard`: also discard every uncommitted change, staged or not
+- **`git clean`** (bash and PowerShell): delete untracked files. Operands: any number of paths. One-letter options may share a word.
+  - `-f`, `--force`: really delete (git refuses without it)
+  - `-d`: delete untracked folders too
+  - `-x`: delete ignored files too, such as build output and local settings
+- **`git checkout`** (bash and PowerShell): switch to a branch or commit, or overwrite files from the index. Operands: any number of paths. `--` ends the options. One-letter options may share a word.
+  - `-f`, `--force`: discard local changes on the way
+- **`git restore`** (bash and PowerShell): overwrite the named files with a saved copy. Operands: one or more paths.
+  - `--staged`: restore the staged copy
+  - `--worktree`: restore the working copy (the default without `--staged`)
+  - `--source=<ref name>`: take the content from the named commit
+- **`git stash drop`** (bash and PowerShell): delete the newest stash. No operands.
+  - no options
+- **`git stash clear`** (bash and PowerShell): delete every stash. No operands.
+  - no options
+- **`git branch`** (bash and PowerShell): change local branches. Operands: one or more ref names. One-letter options may share a word.
+  - `-d`, `--delete`: delete the named branches, if they are merged
+  - `-D`: delete the named branches, merged or not
+  - `-f`, `--force`: with `-d`, the same as `-D`; alone, move the first named branch to the second, or to the current commit
+- **`rm`** (bash): delete the named files. Operands: one or more paths. One-letter options may share a word. Options come before the operands.
+  - `-r`, `-R`, `--recursive`: delete folders and everything in them
+  - `-f`, `--force`: never ask, and pass over names that do not exist
+  - `-d`, `--dir`: delete empty folders too
+  - `-v`, `--verbose`: print each name as it is deleted
+- **`rmdir`** (bash): delete empty folders. Operands: one or more paths. One-letter options may share a word. Options come before the operands.
+  - `-v`, `--verbose`: print each name as it is deleted
+- **`Remove-Item`** (PowerShell): delete one item, named alone or by `-Path` or `-LiteralPath` (a second word on its own would be read as a `-Filter` pattern). Also by the names `del`, `erase`, `rd`, `ri`, `rm`, `rmdir`. Operands: one path. Option names in any case.
+  - `-Recurse`: delete folders and everything in them
+  - `-Force`: delete hidden and read-only items too
+  - `-Path <path>`: the item to delete
+  - `-LiteralPath <path>`: the item to delete, never read as a pattern
+
+The operand shapes:
+
+- **path**: a file or folder name: letters, digits, `. _ - @ + ( )` and single spaces inside a name, parts joined by `/` or `\`, optionally after a drive letter, a colon and a separator (`C:\work`). The working folder alone, `.`, is allowed, and so is an absolute path that is not a root. Refused: a root alone however it is spelled (`/`, `\`, `C:/`, `C:\`, `C:`, `//`, a UNC root, a `\\?\` or `\\.\` path), a `.` or `..` part, a first character `-`, a wildcard, brace, tilde or variable, a `:` other than the drive's, two separators in a row, a name ending in `.` or a space, and a `\` at the end.
+- **ref name**: a branch, tag or commit name: a letter or digit first, then letters, digits and `. _ - /`; no `..`, no empty part, no part that starts or ends with `.`, not ending in `.lock`. No `~`, `^`, `@{` or `:`.
+- **remote name**: a configured remote's name: a letter or digit first, then letters, digits, `_` and `-`. No `.` or `/`, so it never looks like a file or a path; never a URL or a transport.
+- **refspec**: a ref name, or `src:dst` with a ref name on both sides. No leading `+` (force) or `:` (delete).
+- **message**: a letter or digit first, then letters, digits, single spaces and `. _ - / : @ + = , ( ) #`, with `\` only between two of those.
+
+<!-- plain-grammar: end -->
 
 ## What is in scope
 

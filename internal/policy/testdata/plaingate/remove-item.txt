@@ -1,0 +1,25 @@
+# Remove-Item parameters and their aliases, from PowerShell 7.6.11 (Get-Command Remove-Item).Parameters; one parameter a line, its aliases after it
+Confirm cf
+Credential
+Debug db
+ErrorAction ea
+ErrorVariable ev
+Exclude
+Filter
+Force
+Include
+InformationAction infa
+InformationVariable iv
+LiteralPath PSPath LP
+OutBuffer ob
+OutVariable ov
+Path
+PipelineVariable pv
+ProgressAction proga
+Recurse
+Stream
+Verbose vb
+WarningAction wa
+WarningVariable wv
+WhatIf wi
+# Aliases PowerShell defines for Remove-Item: del erase rd ri rm rmdir
