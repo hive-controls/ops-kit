@@ -277,6 +277,21 @@ func TestRoomOwnerPrintsTheServersErrorAndHint(t *testing.T) {
 	}
 }
 
+// The usage names, for each capability an action needs, the actions that need
+// it, from the rows of rooms.OwnerActions.
+func TestRoomOwnerUsageNamesEachActionsCapability(t *testing.T) {
+	usage := strings.Join(strings.Fields(roomOwnerUsage()), " ")
+	for _, want := range []string{
+		"invite, show-invite, revoke-invite and set-lead need rooms.invites",
+		"discuss needs rooms.discussion",
+		"set-alias needs rooms.alias",
+	} {
+		if !strings.Contains(usage, want) {
+			t.Errorf("the usage does not say %q:\n%s", want, roomOwnerUsage())
+		}
+	}
+}
+
 func TestRoomOwnerUsageErrorsReachNothing(t *testing.T) {
 	cases := [][]string{
 		{"close", "--room", "r1", "--seat", "alpha"},

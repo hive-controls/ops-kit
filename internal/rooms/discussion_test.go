@@ -47,9 +47,9 @@ func TestTranscriptShowsTheDiscussion(t *testing.T) {
 		want string
 	}{
 		{&cockpitapi.RoomDiscussion{Until: "2026-01-02T14:20:00Z", AwayAt: "2026-01-02T13:55:00Z", TurnsUsed: 12},
-			"Discussion: on until 14:20 UTC, 12 of 60 turns; it ends at 13:55 UTC unless you write in the room.\n"},
+			"Discussion: on until 14:20 UTC, 12 of 60 turns; it ends at 13:55 UTC unless you write in the room from the browser.\n"},
 		{&cockpitapi.RoomDiscussion{Until: "2026-01-02T14:20:00Z", EndedReason: cockpitapi.DiscussionEndedAway},
-			"Discussion: ended (no word from you for 15 minutes).\n"},
+			"Discussion: ended (no word from you in the browser for 15 minutes).\n"},
 		{&cockpitapi.RoomDiscussion{Until: "not\na time", EndedReason: "later\x1b[2J"}, "Discussion: ended (later"},
 		{&cockpitapi.RoomDiscussion{Until: "not\na time"}, "Discussion: on until not a time, 0 of 60 turns.\n"},
 	} {

@@ -75,6 +75,10 @@ var capabilityOffers = map[string]string{
 	cockpitapi.CapabilityRoomsAlias:      "the shown name of a seat",
 }
 
+// Capability is what the action needs besides rooms.owner, or "" when it needs
+// nothing more.
+func (a OwnerAction) Capability() string { return a.capability }
+
 // Takes reports whether the action takes the input.
 func (a OwnerAction) Takes(input string) bool {
 	for _, in := range append(append([]string(nil), a.Required...), a.Optional...) {

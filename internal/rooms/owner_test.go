@@ -55,6 +55,16 @@ func TestOwnerActionsAreEveryContractActionOnce(t *testing.T) {
 	}
 }
 
+// Every capability an owner action needs says what it offers, for the refusal on
+// a Cockpit that does not advertise it.
+func TestEveryOwnerCapabilityHasItsOffer(t *testing.T) {
+	for _, a := range OwnerActions {
+		if c := a.Capability(); c != "" && capabilityOffers[c] == "" {
+			t.Errorf("%s needs %s, which has no entry in capabilityOffers", a.Verb, c)
+		}
+	}
+}
+
 func TestOwnerCheckRefusesWhatCannotBeSent(t *testing.T) {
 	ptr := func(n int) *int { return &n }
 	act := func(verb string) OwnerAction {

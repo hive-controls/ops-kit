@@ -404,7 +404,7 @@ func roomTitle(d cockpitapi.RoomDetailResponse, self string) string {
 // discussionEnded says why a discussion ended, by RoomDiscussion.EndedReason.
 var discussionEnded = map[string]string{
 	cockpitapi.DiscussionEndedTime:   "its time ran out",
-	cockpitapi.DiscussionEndedAway:   fmt.Sprintf("no word from you for %d minutes", cockpitapi.RoomDiscussionAwayMinutes),
+	cockpitapi.DiscussionEndedAway:   fmt.Sprintf("no word from you in the browser for %d minutes", cockpitapi.RoomDiscussionAwayMinutes),
 	cockpitapi.DiscussionEndedTurns:  fmt.Sprintf("it reached %d turns", cockpitapi.RoomMaxDiscussionTurns),
 	cockpitapi.DiscussionEndedOff:    "you turned it off",
 	cockpitapi.DiscussionEndedPaused: "the room was paused",
@@ -437,7 +437,7 @@ func discussionState(d *cockpitapi.RoomDiscussion) string {
 	}
 	line := fmt.Sprintf("Discussion: on until %s, %d of %d turns", clock(d.Until), d.TurnsUsed, cockpitapi.RoomMaxDiscussionTurns)
 	if d.AwayAt != "" {
-		line += fmt.Sprintf("; it ends at %s unless you write in the room", clock(d.AwayAt))
+		line += fmt.Sprintf("; it ends at %s unless you write in the room from the browser", clock(d.AwayAt))
 	}
 	return line + ".\n"
 }
