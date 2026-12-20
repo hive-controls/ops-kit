@@ -39,6 +39,47 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+  # Build provenance for the files the release job published. It is a job of its own, so the job
+  # that can write to the repository gets no identity token, and this job gets no write access to
+  # the repository's contents. If it fails, the release is already public without attestations:
+  # re-run this job alone ("Re-run failed jobs"). It downloads the published files again, so
+  # nothing is rebuilt and no published file changes.
+  attest:
+    name: Attest Release Files
+    needs: release
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read # download the published release files
+      id-token: write # ask GitHub for the short-lived identity that signs the attestation
+      attestations: write # store the attestation with the repository
+    steps:
+      - name: Download the published release files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: gh release download "$TAG" --repo "$REPO" --dir dist --pattern '*.tar.gz' --pattern '*.zip' --pattern checksums.txt
+
+      # The attestation names exactly what users download, so the files must be the ones
+      # checksums.txt lists: every listed file matches, and nothing else was downloaded.
+      - name: Check the files against checksums.txt
+        working-directory: dist
+        run: |
+          set -eu
+          sha256sum --check --strict checksums.txt
+          awk '{print $2}' checksums.txt | sort > "$RUNNER_TEMP/listed.txt"
+          find . -maxdepth 1 -type f ! -name checksums.txt -printf '%f\n' | sort > "$RUNNER_TEMP/downloaded.txt"
+          diff "$RUNNER_TEMP/listed.txt" "$RUNNER_TEMP/downloaded.txt"
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/checksums.txt
+
   snapshot:
     name: GoReleaser Snapshot
     if: github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/v')
