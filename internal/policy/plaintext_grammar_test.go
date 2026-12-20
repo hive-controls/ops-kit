@@ -184,9 +184,11 @@ func TestPlainGrammarMatchesTheTools(t *testing.T) {
 func TestPlainShapes(t *testing.T) {
 	cases := map[plainShape][2][]string{
 		shapePath: {
-			{"build", "src/app.go", `C:\work\build`, "C:/", "/", "/var/lib/x", ".", "..", ".git", "build/", "a b/c d",
-				`C:\Program Files (x86)\Old Tool`, "node_modules/@types", "a+b", "-x"},
-			{"", "C:", `C:\`, `\`, `build\`, "./build", "../x", "a/./b", "a/../b", "//x", `\\server\share`, "a//b", "a.",
+			{"build", "src/app.go", `C:\work\build`, "C:/work", "/var/lib/x", `\x`, ".", ".git", "build/", "a b/c d",
+				`C:\Program Files (x86)\Old Tool`, "node_modules/@types", "a+b", "x-"},
+			{"/", `\`, "//", `\\`, "///", "C:/", `C:\`, "C:", "C://", `C:\\`, "/..", "..", `C:\..`, "a/..", "-x", "-",
+				"--", `\\server\share`, "//server/share", `\\?\C:\x`, `\\.\C:`, "//?/C:/x",
+				"", `build\`, "./build", "../x", "a/./b", "a/../b", "//x", `\\server\share`, "a//b", "a.",
 				"a /b", "a/ b", "~", "~/x", "a*", "a?", "[a]", "{a}", "$x", "%x%", "a:b", "::$DATA", "a,b", "a=b", "a#b",
 				"a;b", "a  b", "HKLM:\\x", "Env:\\x"}},
 		shapeRef: {
@@ -194,8 +196,9 @@ func TestPlainShapes(t *testing.T) {
 			{"", "-x", ".x", "x.", "a..b", "a//b", "a/", "/a", "x.lock", "HEAD~1", "HEAD^", "@", "stash@{0}", "a:b", "a b",
 				"+main", ":main", "a/.b"}},
 		shapeRemote: {
-			{"origin", "upstream", "my-fork", "fork.2"},
-			{"", ".", "-x", "ext::sh", "file:///x", "/tmp/x", "../x", "a/b", "a:b", "https://example.invalid/x"}},
+			{"origin", "upstream", "my-fork", "fork_2", "2nd"},
+			{"", ".", "-x", "_x", "fork.2", "evil.git", "x.bundle", "a b", "ext::sh", "file:///x", "/tmp/x", "../x",
+				"a/b", "a:b", "https://example.invalid/x"}},
 		shapeRefspec: {
 			{"main", "HEAD:main", "feature:refs/heads/feature"},
 			{":main", "+main", "+a:b", "a:", ":", "a:b:c", "a..b:c"}},
@@ -400,4 +403,29 @@ func TestPlainGrammarMatchesSecurityMD(t *testing.T) {
 		return
 	}
 	t.Errorf("SECURITY.md's grammar block differs from plainGrammar; run with OPSKIT_UPDATE_PLAIN_GRAMMAR=1. Want:\n%s", want)
+}
+
+// TestPlainGrammarGivesReasons holds every row and option of plainGrammar to a real reason: the text SECURITY.md
+// prints for it, so an entry cannot be added with an empty or stand-in reason.
+func TestPlainGrammarGivesReasons(t *testing.T) {
+	security := renderPlainGrammar()
+	check := func(what, does string) {
+		t.Helper()
+		lower := strings.ToLower(does)
+		switch {
+		case len(strings.Fields(does)) < 3:
+			t.Errorf("%s: the reason %q says too little", what, does)
+		case strings.Contains(lower, "todo") || strings.Contains(lower, "tbd") || strings.Contains(lower, "fixme") ||
+			strings.Contains(lower, "placeholder") || strings.Contains(lower, "xxx") || strings.Contains(lower, "..."):
+			t.Errorf("%s: the reason %q is a stand-in", what, does)
+		case !strings.Contains(security, does):
+			t.Errorf("%s: the reason %q is not what SECURITY.md prints", what, does)
+		}
+	}
+	for _, r := range plainGrammar {
+		check(r.command, r.does)
+		for _, o := range r.options {
+			check(r.command+" "+strings.Join(o.names, ","), o.does)
+		}
+	}
 }

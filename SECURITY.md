@@ -238,11 +238,19 @@ Reading is denied only for these files in the data directory, also through a glo
   - only when the shell that will run the text is known for certain: a row of the hook's dialect table that was measured, not documented or assumed. Today that is one row, Antigravity's `run_command` on Windows (PowerShell 7, ADR-0009). Claude Code, Gemini CLI and Antigravity on macOS and Linux are not offered.
 
   It also needs a harness session it can name, and it allows one request at a time, at most 10 an hour, none within 15 minutes after a refusal of the same command. A machine whose daemon starts agent sessions, or takes relay turns from a Cockpit, is never offered: this version cannot tell those sessions from a person's.
+- The gate judges the text, not what it means. A text it passes reads the same to a person as to the shell, but what it does depends on this machine, which the gate does not look at. So a later phone screen must also show what the gate cannot know:
+  - the URL a remote name really points at;
+  - the working folder and the repository;
+  - the repository's own git config: its aliases, its hooks, and any signing or ssh program it names;
+  - the commit a ref name resolves to;
+  - that a command name can be shadowed by a function, an alias or a script in the shell that runs it.
+
+  A path can also name a place outside the working folder: a path that is only a root, or has a `..` part, is refused, but an absolute path that is not a root (`/etc/myapp`, `C:\Program Files\MyApp`) is allowed, and so is a path through a link in the working folder.
 - The trust file and the `approvals` folder are guard files ([limit 9](#details-the-guards-files-limit-9)). An agent can still remove both by deleting the data directory from its parent after a `cd`, which limit 9 does not cover. They are read only when they are regular files within a size cap, and a request file in the inbox never carries a decision.
 
 ### The commands a phone may be shown
 
-This list is the plain-text gate's table of commands (`plainGrammar` in `internal/policy/plaintext.go`); a test fails when the two differ. Each option is matched exactly as written here: no shorter prefix of a long option (git, coreutils and PowerShell accept one), no `--no-` form, and a value only in the way shown (after `=`, or as the next word). An option is used at most once unless it says otherwise. A word that starts with `-` is an option, never a value or an operand, except after `--` where a command has `--`. Anything not listed is refused.
+This list is the plain-text gate's table of commands (`plainGrammar` in `internal/policy/plaintext.go`); a test fails when the two differ. Each option is matched exactly as written here: no shorter prefix of a long option (git, coreutils and PowerShell accept one), no `--no-` form, and a value only in the way shown (after `=`, or as the next word). An option is used at most once unless it says otherwise. A word that starts with `-` is an option, never a value or an operand, also after `--` (only `git checkout` takes `--`, to mark that the words after it are paths, not a branch). Anything not listed is refused.
 
 <!-- plain-grammar: begin. Written from plainGrammar in internal/policy/plaintext.go; TestPlainGrammarMatchesSecurityMD fails when the two differ, and OPSKIT_UPDATE_PLAIN_GRAMMAR=1 rewrites it. -->
 
@@ -257,18 +265,18 @@ This list is the plain-text gate's table of commands (`plainGrammar` in `interna
   - `-n`, `--no-verify`: skip the pre-commit and commit-msg hooks
   - `-a`, `--all`: stage every changed tracked file first
   - `--amend`: replace the last commit instead of adding one
-- **`git add`** (bash and PowerShell): stage changes (the companion of a commit). Operands: any number of paths. `--` ends the options. One-letter options may share a word.
+- **`git add`** (bash and PowerShell): stage changes (the companion of a commit). Operands: any number of paths. One-letter options may share a word.
   - `-A`, `--all`: stage every change, new and deleted files included
   - `-u`, `--update`: stage changes to tracked files only
 - **`git reset`** (bash and PowerShell): move the current branch to the named commit (the current one when none is named). Operands: at most one ref name.
   - `--hard`: also discard every uncommitted change, staged or not
-- **`git clean`** (bash and PowerShell): delete untracked files. Operands: any number of paths. `--` ends the options. One-letter options may share a word.
+- **`git clean`** (bash and PowerShell): delete untracked files. Operands: any number of paths. One-letter options may share a word.
   - `-f`, `--force`: really delete (git refuses without it)
   - `-d`: delete untracked folders too
   - `-x`: delete ignored files too, such as build output and local settings
 - **`git checkout`** (bash and PowerShell): switch to a branch or commit, or overwrite files from the index. Operands: any number of paths. `--` ends the options. One-letter options may share a word.
   - `-f`, `--force`: discard local changes on the way
-- **`git restore`** (bash and PowerShell): overwrite the named files with a saved copy. Operands: one or more paths. `--` ends the options.
+- **`git restore`** (bash and PowerShell): overwrite the named files with a saved copy. Operands: one or more paths.
   - `--staged`: restore the staged copy
   - `--worktree`: restore the working copy (the default without `--staged`)
   - `--source=<ref name>`: take the content from the named commit
@@ -280,12 +288,12 @@ This list is the plain-text gate's table of commands (`plainGrammar` in `interna
   - `-d`, `--delete`: delete the named branches, if they are merged
   - `-D`: delete the named branches, merged or not
   - `-f`, `--force`: with `-d`, the same as `-D`; alone, move the first named branch to the second, or to the current commit
-- **`rm`** (bash): delete files. Operands: one or more paths. `--` ends the options. One-letter options may share a word. Options come before the operands.
+- **`rm`** (bash): delete the named files. Operands: one or more paths. One-letter options may share a word. Options come before the operands.
   - `-r`, `-R`, `--recursive`: delete folders and everything in them
   - `-f`, `--force`: never ask, and pass over names that do not exist
   - `-d`, `--dir`: delete empty folders too
   - `-v`, `--verbose`: print each name as it is deleted
-- **`rmdir`** (bash): delete empty folders. Operands: one or more paths. `--` ends the options. One-letter options may share a word. Options come before the operands.
+- **`rmdir`** (bash): delete empty folders. Operands: one or more paths. One-letter options may share a word. Options come before the operands.
   - `-v`, `--verbose`: print each name as it is deleted
 - **`Remove-Item`** (PowerShell): delete one item, named alone or by `-Path` or `-LiteralPath` (a second word on its own would be read as a `-Filter` pattern). Also by the names `del`, `erase`, `rd`, `ri`, `rm`, `rmdir`. Operands: one path. Option names in any case.
   - `-Recurse`: delete folders and everything in them
@@ -295,9 +303,9 @@ This list is the plain-text gate's table of commands (`plainGrammar` in `interna
 
 The operand shapes:
 
-- **path**: a file or folder name: letters, digits, `. _ - @ + ( )` and single spaces inside a name, parts joined by `/` or `\`, optionally after a drive letter, a colon and a separator (`C:\work`, `C:/`; never `C:` alone, which is the current folder on drive C). No wildcard, brace, tilde, variable, `:` other than the drive, two separators in a row, `.` or `..` part (a path that is only `.` or `..` is allowed), name ending in `.` or a space, or `\` at the end.
+- **path**: a file or folder name: letters, digits, `. _ - @ + ( )` and single spaces inside a name, parts joined by `/` or `\`, optionally after a drive letter, a colon and a separator (`C:\work`). The working folder alone, `.`, is allowed, and so is an absolute path that is not a root. Refused: a root alone however it is spelled (`/`, `\`, `C:/`, `C:\`, `C:`, `//`, a UNC root, a `\\?\` or `\\.\` path), a `.` or `..` part, a first character `-`, a wildcard, brace, tilde or variable, a `:` other than the drive's, two separators in a row, a name ending in `.` or a space, and a `\` at the end.
 - **ref name**: a branch, tag or commit name: a letter or digit first, then letters, digits and `. _ - /`; no `..`, no empty part, no part that starts or ends with `.`, not ending in `.lock`. No `~`, `^`, `@{` or `:`.
-- **remote name**: a configured remote's name: a ref name with no `/`. Never a URL, a path or a transport.
+- **remote name**: a configured remote's name: a letter or digit first, then letters, digits, `_` and `-`. No `.` or `/`, so it never looks like a file or a path; never a URL or a transport.
 - **refspec**: a ref name, or `src:dst` with a ref name on both sides. No leading `+` (force) or `:` (delete).
 - **message**: a letter or digit first, then letters, digits, single spaces and `. _ - / : @ + = , ( ) #`, with `\` only between two of those.
 

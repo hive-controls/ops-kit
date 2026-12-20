@@ -384,12 +384,12 @@ var plainMorePasses = slices.Concat(
 		"git commit -m patch", "git push origin main:main",
 		"git push --force-with-lease origin feature", "git push --no-verify origin main", "git reset --hard HEAD",
 		"git clean -fdx", "git checkout -- src", "git restore --staged x", "git branch -D old", "git stash drop",
-		"git add -A", "git add -- -p", "rm -rf build", "rmdir build", `"rm" -rf build`, "'rm' -rf build", "g''it add .",
-		`"g"it add .`, "rm -rf -- -build", "rm -rf /", "git push origin refs/heads/feature:refs/heads/feature"),
+		"git add -A", "git add build", "rm -rf build", "rmdir build", `"rm" -rf build`, "'rm' -rf build", "g''it add .",
+		`"g"it add .`, "git checkout -- build", "rm -rf /opt/x", "git push origin refs/heads/feature:refs/heads/feature"),
 	gateRows("ps", "passes",
 		"Remove-Item -Recurse -Force build", "remove-item build", "ri build", "rm build", "del build", "erase build",
 		"rd build", "rmdir build", "GIT push --force origin x", "Remove-Item -recurse -force build",
-		"Remove-Item -LiteralPath build -Recurse", "Remove-Item -Recurse -Force C:/"),
+		"Remove-Item -LiteralPath build -Recurse", "Remove-Item -Recurse -Force C:/build"),
 )
 
 func TestPlainTextGatePasses(t *testing.T) {

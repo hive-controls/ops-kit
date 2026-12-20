@@ -518,8 +518,8 @@ func equalWords(a, b []string) bool {
 // so nothing is allowed because nobody thought to refuse it. SECURITY.md lists the same table, and a test fails if
 // the two differ. An option is matched exactly as written: no prefix of a long option (git and PowerShell accept
 // one), no "--no-" form, no "=value" unless the table says "=". An option is used at most once unless the table
-// says it may repeat. A word that starts with "-" is an option, never a value or an operand, except after "--" where
-// a row has "--".
+// says it may repeat. A word that starts with "-" is an option, never a value or an operand; no operand shape
+// starts with "-", so "--" (git checkout only) just marks the words after it as paths, not a branch.
 
 // plainShape names the shape of an operand or an option's value; plainShapes holds the one definition of each.
 type plainShape string
@@ -538,15 +538,16 @@ var plainShapes = map[plainShape]struct {
 	ok   func(string) bool
 }{
 	shapePath: {"a path", "a file or folder name: letters, digits, `. _ - @ + ( )` and single spaces inside a name, " +
-		"parts joined by `/` or `\\`, optionally after a drive letter, a colon and a separator (`C:\\work`, `C:/`; never " +
-		"`C:` alone, which is the current folder on drive C). No wildcard, brace, " +
-		"tilde, variable, `:` other than the drive, two separators in a row, `.` or `..` part (a path that is only " +
-		"`.` or `..` is allowed), name ending in `.` or a space, or `\\` at the end.", plainPath},
+		"parts joined by `/` or `\\`, optionally after a drive letter, a colon and a separator (`C:\\work`). The working " +
+		"folder alone, `.`, is allowed, and so is an absolute path that is not a root. Refused: a root alone however it " +
+		"is spelled (`/`, `\\`, `C:/`, `C:\\`, `C:`, `//`, a UNC root, a `\\\\?\\` or `\\\\.\\` path), a `.` or `..` " +
+		"part, a first character `-`, a wildcard, brace, tilde or variable, a `:` other than the drive's, two separators " +
+		"in a row, a name ending in `.` or a space, and a `\\` at the end.", plainPath},
 	shapeRef: {"a ref name", "a branch, tag or commit name: a letter or digit first, then letters, digits and " +
 		"`. _ - /`; no `..`, no empty part, no part that starts or ends with `.`, not ending in `.lock`. No `~`, `^`, " +
 		"`@{` or `:`.", plainRef},
-	shapeRemote: {"a remote name", "a configured remote's name: a ref name with no `/`. Never a URL, a path or a " +
-		"transport.", plainRemote},
+	shapeRemote: {"a remote name", "a configured remote's name: a letter or digit first, then letters, digits, `_` " +
+		"and `-`. No `.` or `/`, so it never looks like a file or a path; never a URL or a transport.", plainRemote},
 	shapeRefspec: {"a refspec", "a ref name, or `src:dst` with a ref name on both sides. No leading `+` (force) or " +
 		"`:` (delete).", plainRefspec},
 	shapeMessage: {"a message", "a letter or digit first, then letters, digits, single spaces and " +
@@ -586,7 +587,7 @@ type plainRow struct {
 	does     string
 	options  []plainOption
 	operands []plainOperands // in order
-	dashDash bool            // "--" ends the options; after it every word is an operand, and may start with "-"
+	dashDash bool            // "--" ends the options: the words after it are paths, not a branch
 	group    bool            // one-letter options may share one word ("-rf"); a value option only last ("-am msg")
 	anyCase  bool            // option names match in any case (PowerShell)
 	posix    bool            // options come before the first operand (BSD rm reads a later "-rf" as a file name)
@@ -626,7 +627,7 @@ var plainGrammar = []plainRow{
 			{names: []string{"-A", "--all"}, does: "stage every change, new and deleted files included"},
 			{names: []string{"-u", "--update"}, does: "stage changes to tracked files only"},
 		},
-		operands: []plainOperands{{shapePath, 0, -1}}, dashDash: true, group: true},
+		operands: []plainOperands{{shapePath, 0, -1}}, group: true},
 	{command: "git reset", shells: plainBoth, does: "move the current branch to the named commit (the current one when none is named)",
 		options: []plainOption{
 			{names: []string{"--hard"}, does: "also discard every uncommitted change, staged or not"},
@@ -638,7 +639,7 @@ var plainGrammar = []plainRow{
 			{names: []string{"-d"}, does: "delete untracked folders too"},
 			{names: []string{"-x"}, does: "delete ignored files too, such as build output and local settings"},
 		},
-		operands: []plainOperands{{shapePath, 0, -1}}, dashDash: true, group: true},
+		operands: []plainOperands{{shapePath, 0, -1}}, group: true},
 	{command: "git checkout", shells: plainBoth, does: "switch to a branch or commit, or overwrite files from the index",
 		options: []plainOption{
 			{names: []string{"-f", "--force"}, does: "discard local changes on the way"},
@@ -650,7 +651,7 @@ var plainGrammar = []plainRow{
 			{names: []string{"--worktree"}, does: "restore the working copy (the default without `--staged`)"},
 			{names: []string{"--source"}, takes: takesJoined, value: shapeRef, does: "take the content from the named commit"},
 		},
-		operands: []plainOperands{{shapePath, 1, -1}}, dashDash: true},
+		operands: []plainOperands{{shapePath, 1, -1}}},
 	{command: "git stash drop", shells: plainBoth, does: "delete the newest stash"},
 	{command: "git stash clear", shells: plainBoth, does: "delete every stash"},
 	{command: "git branch", shells: plainBoth, does: "change local branches",
@@ -660,19 +661,19 @@ var plainGrammar = []plainRow{
 			{names: []string{"-f", "--force"}, does: "with `-d`, the same as `-D`; alone, move the first named branch to the second, or to the current commit"},
 		},
 		operands: []plainOperands{{shapeRef, 1, -1}}, group: true},
-	{command: "rm", shells: plainSh, does: "delete files",
+	{command: "rm", shells: plainSh, does: "delete the named files",
 		options: []plainOption{
 			{names: []string{"-r", "-R", "--recursive"}, does: "delete folders and everything in them"},
 			{names: []string{"-f", "--force"}, does: "never ask, and pass over names that do not exist"},
 			{names: []string{"-d", "--dir"}, does: "delete empty folders too"},
 			{names: []string{"-v", "--verbose"}, does: "print each name as it is deleted"},
 		},
-		operands: []plainOperands{{shapePath, 1, -1}}, dashDash: true, group: true, posix: true},
+		operands: []plainOperands{{shapePath, 1, -1}}, group: true, posix: true},
 	{command: "rmdir", shells: plainSh, does: "delete empty folders",
 		options: []plainOption{
 			{names: []string{"-v", "--verbose"}, does: "print each name as it is deleted"},
 		},
-		operands: []plainOperands{{shapePath, 1, -1}}, dashDash: true, group: true, posix: true},
+		operands: []plainOperands{{shapePath, 1, -1}}, group: true, posix: true},
 	{command: "Remove-Item", shells: plainPS, aliases: []string{"del", "erase", "rd", "ri", "rm", "rmdir"},
 		does: "delete one item, named alone or by `-Path` or `-LiteralPath` (a second word on its own would be read as a `-Filter` pattern)",
 		options: []plainOption{
@@ -696,11 +697,13 @@ func plainPath(w string) bool {
 			return false // a drive is followed by a separator; "C:" alone (refused below) is the current folder on C
 		}
 	}
-	if p == "" || p[len(p)-1] == '\\' {
-		return false
-	}
-	if p == "." || p == ".." || p == "/" {
-		return true
+	switch {
+	case strings.Trim(p, `/\`) == "":
+		return false // a root alone, however spelled ("/", "\", "C:/", "C:\", "C:", "//"), or nothing
+	case p == ".":
+		return true // the working folder, which the phone screen shows
+	case w[0] == '-' || p[len(p)-1] == '\\':
+		return false // reads as an option; a "\" at the end would escape a closing quote
 	}
 	parts := strings.Split(strings.ReplaceAll(p, `\`, "/"), "/")
 	for i, part := range parts {
@@ -708,7 +711,7 @@ func plainPath(w string) bool {
 			if i == 0 || i == len(parts)-1 {
 				continue // one separator at the start (from the root) or at the end (a folder)
 			}
-			return false // two separators in a row
+			return false // two separators in a row (also every UNC, "\\?\" and "\\.\" path)
 		}
 		if part[0] == ' ' || part[len(part)-1] == ' ' || part[len(part)-1] == '.' || strings.Contains(part, "  ") {
 			return false // a name ending in "." (which also refuses "." and ".." parts) or padded with spaces
@@ -741,7 +744,17 @@ func plainRef(w string) bool {
 }
 
 // plainRemote is the remote name shape (plainShapes).
-func plainRemote(w string) bool { return plainRef(w) && !strings.Contains(w, "/") }
+func plainRemote(w string) bool {
+	if w == "" || !plainAlnum(w[0]) {
+		return false
+	}
+	for i := 0; i < len(w); i++ {
+		if c := w[i]; !plainAlnum(c) && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
 
 // plainRefspec is the refspec shape (plainShapes).
 func plainRefspec(w string) bool {
