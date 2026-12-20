@@ -82,13 +82,25 @@ const maxListedFindings = 3
 // Decision is the outcome of Decide: either final (allow without overrides, or deny), or an allow that becomes
 // final only once Commit consumes the overrides it found. Nothing is consumed before Commit.
 type Decision struct {
-	result  Result
-	pending Pending
-	rules   []string // RuleIDs of the overridden findings, for messages
+	result   Result
+	pending  Pending
+	rules    []string // RuleIDs of the overridden findings, for messages
+	findings []Finding
 }
 
 // Denied returns the deny result when the decision is already a deny.
 func (d Decision) Denied() (Result, bool) { return d.result, d.result.Decision == DecisionDeny }
+
+// Finding is one finding of a decision, as an override token would name it.
+type Finding struct {
+	RuleID       string
+	ActionKey    string
+	ActionDigest string
+}
+
+// Findings returns every finding the decision collected, in the order they were found. It reads only; it changes
+// nothing the decision allows or denies.
+func (d Decision) Findings() []Finding { return append([]Finding(nil), d.findings...) }
 
 // Commit consumes the overrides the decision relies on (all or none) and returns the final result. A failed
 // consume denies the call and says whether the overrides were left intact or spent.
@@ -155,10 +167,14 @@ func Decide(req Request) Decision {
 		return Decision{result: res}
 	}
 
+	found := make([]Finding, len(sc.findings))
+	for i, f := range sc.findings {
+		found[i] = Finding{RuleID: f.RuleID, ActionKey: f.ActionKey, ActionDigest: ActionDigest(f.RuleID, f.ActionKey, scopeRoot)}
+	}
 	// A permanent finding anywhere denies, alone, with no override hint: no override could ever be enough.
 	for _, f := range sc.findings {
 		if !isOverridable(f.RuleID) {
-			return Decision{result: blockResult(f, false, scopeRoot, len(sc.findings)-1)}
+			return Decision{result: blockResult(f, false, scopeRoot, len(sc.findings)-1), findings: found}
 		}
 	}
 	note := unapprovedNote(sc.findings, req.Unapproved, req.ApprovalRoot, req.ApprovalErr)
@@ -172,13 +188,13 @@ func Decide(req Request) Decision {
 		pending, missing = CheckOverrides(req.OverridesDir, needs)
 	}
 	if len(missing) > 0 {
-		return Decision{result: withNote(uncoveredResult(sc.findings, missing, scopeRoot), note, req.ApprovalErr != nil)}
+		return Decision{result: withNote(uncoveredResult(sc.findings, missing, scopeRoot), note, req.ApprovalErr != nil), findings: found}
 	}
 	rules := make([]string, 0, len(pending.needs))
 	for _, n := range pending.needs {
 		rules = append(rules, n.RuleID)
 	}
-	return Decision{result: Result{Decision: DecisionAllow, RuleID: sc.findings[0].RuleID}, pending: pending, rules: rules}
+	return Decision{result: Result{Decision: DecisionAllow, RuleID: sc.findings[0].RuleID}, pending: pending, rules: rules, findings: found}
 }
 
 // unapprovedNote explains which findings a repository's unapproved weakening asked to release (see WeakeningNote).

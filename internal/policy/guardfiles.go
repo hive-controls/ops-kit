@@ -27,11 +27,38 @@ import (
 const guardGuidance = "override tokens and trust approvals are created only by 'opskit override', 'opskit hook trust' and 'opskit git-gate trust' run by a person in their own terminal"
 
 // guardFileNames are the guard's own files in the machine data directory: the trust ledgers (approved repository
-// hook commands, lifecycle hooks and policy weakenings) and the local daemon's bearer token.
+// hook commands, lifecycle hooks and policy weakenings), the phone-approval trust file and the local daemon's
+// bearer token.
 var guardFileNames = map[string]string{
 	"trusted-hooks.json":           "trust ledger",
 	"trusted-lifecycle-hooks.json": "trust ledger",
+	"approvals-trust.json":         "approvals trust file",
 	"daemon.token":                 "daemon token",
+}
+
+// ApprovalsDirName is the phone-approval folder in the machine data directory (requests, inbox, audit log). The
+// folder and everything in it is a guard file: a command may not write, move or delete any of it.
+const ApprovalsDirName = "approvals"
+
+// approvalsShortName is the Windows 8.3 short spelling of the approvals folder or trust file (APPROV~1, APPROV~1.JSO).
+var approvalsShortName = regexp.MustCompile(`^approv~[0-9]+(\.jso)?$`)
+
+// hasApprovalsComponent reports whether a path spelled p passes through, or ends at, a folder named like the
+// approvals folder (its plain or short spelling). It judges a write whose place is not known.
+func hasApprovalsComponent(p string) bool {
+	for _, c := range strings.Split(strings.ReplaceAll(strings.TrimSpace(p), `\`, "/"), "/") {
+		c = guardBase(c)
+		if c == ApprovalsDirName || approvalsShortName.MatchString(c) {
+			return true
+		}
+	}
+	return false
+}
+
+// inApprovals reports whether the comparable path r is the approvals folder of the data directory dd or lies in it.
+func inApprovals(r, dd string) bool {
+	dir := dd + "/" + ApprovalsDirName
+	return r == dir || strings.HasPrefix(r, dir+"/")
 }
 
 // guardShortName is the Windows 8.3 short spelling of a guard file name (TRUSTE~1.JSO, DAEMON~1.TOK). One whose
@@ -104,6 +131,9 @@ func guardNameOf(base string) (string, bool) {
 	}
 	if guardShortName.MatchString(base) {
 		return "trust ledger or daemon token", true
+	}
+	if approvalsShortName.MatchString(base) && strings.Contains(base, ".") {
+		return "approvals trust file", true
 	}
 	if strings.ContainsAny(base, "*?[") {
 		// A glob may match files of both kinds: the answer must not depend on the map's order.
@@ -315,12 +345,18 @@ func (s *scan) judgeWrite(baseDir string, w written) (string, bool) {
 		if what, ok := guardNameOf(guardBase(p)); ok && !w.into {
 			return "protected " + what, true
 		}
+		// The approvals folder: a write after a cd into it, or through a folder named like it.
+		if s.cwdInApprovals || hasApprovalsComponent(p) {
+			return "protected approvals folder", true
+		}
 		return "", false
 	}
 	r, dd := foldPath(s.resolved(baseDir, p)), foldPath(dataDir)
 	switch {
 	case r == dd:
 		return "data directory", true
+	case inApprovals(r, dd):
+		return "protected approvals folder", true
 	case w.into: // names not known in advance: one of them can be the data directory itself
 		if path.Dir(dd) == r {
 			return "data directory's place", true
@@ -662,4 +698,46 @@ func redirPosition(op syntax.RedirOperator) guardPosition {
 		return guardRead
 	}
 	return guardWrite
+}
+
+// noteCd records a cd (or Set-Location) into the approvals folder: its target, where known, lies in it, or where not
+// known passes through a folder named like it. It runs before the cd marks later relative paths as not known.
+func (s *scan) noteCd(args []string, baseDir string) {
+	target := ""
+	for _, a := range args {
+		if !strings.HasPrefix(a, "-") {
+			target = a
+			break
+		}
+	}
+	if strings.TrimSpace(target) == "" || s.cwdInApprovals {
+		return
+	}
+	dataDir := s.dataDirCanon(baseDir)
+	if s.placeKnown(target) && dataDir != "" {
+		s.cwdInApprovals = inApprovals(foldPath(s.resolved(baseDir, target)), foldPath(dataDir))
+		return
+	}
+	s.cwdInApprovals = hasApprovalsComponent(target)
+}
+
+// namesApprovals reports whether the text p names the approvals folder of the data directory or a path in it: a
+// folder named like it whose parent names the data directory (namesDataDir) or is spelled as the data directory.
+// It judges text PowerShell names but opskit does not parse, where any mention counts.
+func (s *scan) namesApprovals(p string) bool {
+	if s.dataDir == "" {
+		return false
+	}
+	comps := strings.Split(strings.ReplaceAll(strings.TrimSpace(p), `\`, "/"), "/")
+	for k := 1; k < len(comps); k++ {
+		c := guardBase(comps[k])
+		if c != ApprovalsDirName && !approvalsShortName.MatchString(c) {
+			continue
+		}
+		prefix := strings.Join(comps[:k], "/")
+		if s.namesDataDir(prefix) || foldPath(strings.TrimRight(path.Clean(prefix), "/")) == foldPath(strings.TrimRight(filepath.ToSlash(filepath.Clean(s.dataDir)), "/")) {
+			return true
+		}
+	}
+	return false
 }

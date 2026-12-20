@@ -99,6 +99,8 @@ func runWithStdin(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 		return runHook(args[1:], stdin, stdout, stderr)
 	case "override":
 		return runOverride(args[1:], stdin, stdout, stderr)
+	case "approvals":
+		return runApprovals(args[1:], stdin, stdout, stderr)
 	case "git-gate":
 		return runGitGate(args[1:], stdin, stdout, stderr)
 	case "docs":
@@ -143,6 +145,7 @@ Commands:
   room       Read a Cockpit's rooms as a person watching them (list|read|requests); moves no read cursor
   hook       Evaluate harness hook event from stdin via Go shell AST policy engine
   override   Mint a single-use human-TTY override token for a blocked guardrail rule
+  approvals  Phone approval of refused commands, off by default and not yet able to approve (status|list|show|deny|wait|trust)
   git-gate   Install, trust, or run local git hooks (install|trust|pre-commit|commit-msg|pre-push)
   docs       Lint doc contracts & [[wikilinks]], generate llms.txt, scaffold, catchup, graph, or score
   fleet      Manage private fleet overlay repositories (init|status|join|update|trust); fleet nodes lists the machines a Cockpit knows

@@ -66,6 +66,10 @@ func isOverridable(id string) bool {
 	return ok && m.Overridable
 }
 
+// RuleOverridable reports whether id is a registered rule that a single-use override may release (unregistered:
+// false).
+func RuleOverridable(id string) bool { return isOverridable(id) }
+
 // effectiveDisabledRules is the one place repo-supplied policy.disabled_rules becomes an active
 // disabled set. Only registered, Disableable rule IDs survive: permanent rules, other non-disableable
 // rules, and entries that name no policy rule (disabled_rules is shared with content-rule names) are dropped.

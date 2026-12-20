@@ -1,0 +1,275 @@
+package hookrt_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hive-controls/ops-kit/internal/approvals"
+	"github.com/hive-controls/ops-kit/internal/hookrt"
+)
+
+func loadDenyGoldens(t *testing.T) map[string]denyGolden {
+	t.Helper()
+	b, err := os.ReadFile(denyGoldenPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list []denyGolden
+	if err := json.Unmarshal(b, &list); err != nil {
+		t.Fatal(err)
+	}
+	m := map[string]denyGolden{}
+	for _, g := range list {
+		m[g.Name] = g
+	}
+	return m
+}
+
+// reasonOf takes the refusal text out of a harness's hook answer and puts a marker in its place.
+func reasonOf(t *testing.T, harness, stdout string) (reason string, rest map[string]any) {
+	t.Helper()
+	if err := json.Unmarshal([]byte(stdout), &rest); err != nil {
+		t.Fatalf("hook answer is not JSON: %v: %q", err, stdout)
+	}
+	holder, key, decisionKey := rest, "reason", "decision"
+	if harness == "claude" {
+		holder, _ = rest["hookSpecificOutput"].(map[string]any)
+		key, decisionKey = "permissionDecisionReason", "permissionDecision"
+	}
+	if holder == nil || holder[decisionKey] != "deny" {
+		t.Fatalf("not a refusal: %q", stdout)
+	}
+	reason, _ = holder[key].(string)
+	holder[key] = "<REASON>"
+	return reason, rest
+}
+
+func writeTrustFile(t *testing.T, dataDir string, rules ...string) {
+	t.Helper()
+	if _, err := approvals.WriteTrust(dataDir, approvals.TrustEdit{Enabled: true, Rules: rules}, "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type approvalsMode struct {
+	name  string
+	setup func(t *testing.T, e denyEnv)
+	seam  func(*approvals.Input)
+	// offerable says whether the mode may write a request (forced armed only, for a call every check accepts).
+	offerable bool
+}
+
+var approvalsModes = []approvalsMode{
+	{name: "trust file, phone approval off", setup: func(t *testing.T, e denyEnv) {
+		if err := os.WriteFile(approvals.TrustPath(e.data), []byte(`{"version":1}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}},
+	{name: "trust file, rules listed, no phone", setup: func(t *testing.T, e denyEnv) {
+		writeTrustFile(t, e.data, approvals.PhoneRules()...)
+	}},
+	{name: "trust file cannot be used", setup: func(t *testing.T, e denyEnv) {
+		if err := os.WriteFile(approvals.TrustPath(e.data), []byte(`{"version":1,"enabled":true,"rules":["secret-file-access"]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}},
+	{name: "forced armed", offerable: true, setup: func(t *testing.T, e denyEnv) {
+		writeTrustFile(t, e.data, approvals.PhoneRules()...)
+	}, seam: func(in *approvals.Input) {
+		in.State, in.StateReason, in.MachineID, in.DaemonSessions = approvals.StateArmed, "", "machine-test", ""
+	}},
+	{name: "forced live", offerable: true, setup: func(t *testing.T, e denyEnv) {
+		writeTrustFile(t, e.data, approvals.PhoneRules()...)
+	}, seam: func(in *approvals.Input) {
+		in.State, in.StateReason, in.MachineID, in.DaemonSessions = approvals.StateLive, "", "machine-test", ""
+	}},
+}
+
+func runDenyCase(t *testing.T, e denyEnv, c denyCase, seam func(*approvals.Input), payload string) (int, string) {
+	t.Helper()
+	var out, errBuf bytes.Buffer
+	code := hookrt.Run(hookrt.Options{Harness: c.harness, Event: c.event, Resolver: e.resolver(c.goos), OverridesDir: e.over, ApprovalsInput: seam},
+		strings.NewReader(payload), &out, &errBuf)
+	return code, e.normalise(out.String())
+}
+
+// With a trust file, a refusal is today's refusal plus exactly one line about phone approval, in every harness and
+// every state, the forced ones included. No code path in this slice turns a refusal into anything else: the exit
+// code, the decision and every other byte of the answer stay as they were.
+func TestPhoneApprovalNeverChangesARefusal(t *testing.T) {
+	goldens := loadDenyGoldens(t)
+	for _, mode := range approvalsModes {
+		for _, c := range denyCases {
+			t.Run(mode.name+"/"+c.name, func(t *testing.T) {
+				e := newDenyEnv(t)
+				mode.setup(t, e)
+				code, stdout := runDenyCase(t, e, c, mode.seam, e.payload(t, c))
+				want := goldens[c.name]
+				if code != want.Exit {
+					t.Fatalf("exit %d, was %d", code, want.Exit)
+				}
+				gotReason, gotRest := reasonOf(t, c.harness, stdout)
+				wantReason, wantRest := reasonOf(t, c.harness, want.Stdout)
+				if !reflect.DeepEqual(gotRest, wantRest) {
+					t.Fatalf("the answer changed beyond its reason:\n got  %v\n want %v", gotRest, wantRest)
+				}
+				line, ok := strings.CutPrefix(gotReason, wantReason+"\n")
+				if !ok {
+					t.Fatalf("the refusal is not today's refusal plus a line:\n got  %q\n want %q + line", gotReason, wantReason)
+				}
+				if strings.Contains(line, "\n") || !strings.HasPrefix(line, "phone approval: ") {
+					t.Fatalf("added text %q is not one phone-approval line", line)
+				}
+				offered := strings.HasPrefix(line, "phone approval: request ")
+				inbox, _ := os.ReadDir(approvals.InboxDir(e.data))
+				if offered != (len(inbox) == 1) || len(inbox) > 1 {
+					t.Fatalf("line %q with %d inbox files", line, len(inbox))
+				}
+				if offered && !mode.offerable {
+					t.Fatalf("offered in mode %q: %q", mode.name, line)
+				}
+				if !offered && !strings.HasPrefix(line, "phone approval: not offered (") {
+					t.Fatalf("line %q", line)
+				}
+				if !mode.offerable {
+					if _, err := os.Stat(approvals.Dir(e.data)); !os.IsNotExist(err) {
+						t.Fatalf("the approvals folder was made in mode %q", mode.name)
+					}
+				}
+			})
+		}
+	}
+}
+
+// Which calls a forced-armed machine offers: only the force push, a phone rule, in plain text, from a named
+// session. Everything else names its reason.
+func TestForcedArmedOffersOnlyEligibleCalls(t *testing.T) {
+	want := map[string]string{
+		"claude-bash-force-push":            "phone approval: request ",
+		"claude-powershell-force-push":      "phone approval: request ",
+		"gemini-shell-force-push":           "phone approval: request ",
+		"antigravity-powershell-force-push": "phone approval: request ",
+		"claude-bash-no-verify":             "git-no-verify is not listed",
+		"antigravity-bash-no-verify":        "git-no-verify is not listed",
+		"claude-bash-secret":                "never approved",
+		"claude-read-secret":                "never approved",
+		"gemini-read-secret":                "never approved",
+		"claude-bash-override-token":        "never approved",
+		"claude-bash-pipe-to-shell":         "never approved",
+		"claude-bash-eval":                  "never approved",
+		"claude-bash-unparsed":              "never approved",
+		"claude-bash-env-bash-c":            "not plain text",
+		"claude-bash-rm-rf":                 "phone approval: request ",
+		// A backslash means nothing in PowerShell, so C:\ is plain text there.
+		"claude-powershell-remove": "phone approval: request ",
+	}
+	for _, c := range denyCases {
+		w, ok := want[c.name]
+		if !ok {
+			t.Errorf("no expectation for %s", c.name)
+			continue
+		}
+		e := newDenyEnv(t)
+		writeTrustFile(t, e.data, "git-force-push", "destructive-fs")
+		_, stdout := runDenyCase(t, e, c, approvalsModes[3].seam, e.payload(t, c))
+		reason, _ := reasonOf(t, c.harness, stdout)
+		if !strings.Contains(reason, w) {
+			t.Errorf("%s: %q does not contain %q", c.name, reason, w)
+		}
+	}
+}
+
+// The session comes from the key each harness uses, and only that key; no session means no offer.
+func TestPhoneApprovalSessionBinding(t *testing.T) {
+	byName := map[string]denyCase{}
+	for _, c := range denyCases {
+		byName[c.name] = c
+	}
+	cases := []struct {
+		name, from, old, new, wantSession string
+	}{
+		{"claude session_id", "claude-bash-force-push", "", "", "s-claude"},
+		{"gemini session_id", "gemini-shell-force-push", "", "", "s-gemini"},
+		{"antigravity conversationId", "antigravity-powershell-force-push", "", "", "c-agy"},
+		{"claude without a session", "claude-bash-force-push", `"session_id":"s-claude",`, ``, ""},
+		{"claude with only conversationId", "claude-bash-force-push", `"session_id":"s-claude",`, `"conversationId":"c-1",`, ""},
+		{"antigravity with only session_id", "antigravity-powershell-force-push", `"conversationId":"c-agy",`, `"session_id":"s-1",`, ""},
+		{"antigravity with an empty conversationId", "antigravity-powershell-force-push", `"conversationId":"c-agy",`, `"conversationId":"",`, ""},
+		{"gemini with a number for session_id", "gemini-shell-force-push", `"session_id":"s-gemini",`, `"session_id":7,`, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := byName[tc.from]
+			e := newDenyEnv(t)
+			writeTrustFile(t, e.data, "git-force-push")
+			payload := e.payload(t, c)
+			if tc.old != "" {
+				if !strings.Contains(payload, tc.old) {
+					t.Fatalf("payload lacks %s", tc.old)
+				}
+				payload = strings.Replace(payload, tc.old, tc.new, 1)
+			}
+			_, stdout := runDenyCase(t, e, c, approvalsModes[3].seam, payload)
+			reason, _ := reasonOf(t, c.harness, stdout)
+			files, _ := filepath.Glob(filepath.Join(approvals.InboxDir(e.data), "*.json"))
+			if tc.wantSession == "" {
+				if len(files) != 0 || !strings.Contains(reason, "not offered (") || !strings.Contains(reason, "session") {
+					t.Fatalf("offered without a session: %q, %d files", reason, len(files))
+				}
+				return
+			}
+			if len(files) != 1 {
+				t.Fatalf("no request: %q", reason)
+			}
+			b, _ := os.ReadFile(files[0])
+			var r approvals.Request
+			if err := json.Unmarshal(b, &r); err != nil || r.SessionID != tc.wantSession || r.Harness != c.harness {
+				t.Fatalf("request %s (%v)", b, err)
+			}
+		})
+	}
+}
+
+// A forced-armed machine whose profile lets the daemon start sessions, or that has a Cockpit (relay turns), offers
+// nothing: a session the daemon launched is never offered, and this slice cannot tell those sessions apart (O4).
+func TestPhoneApprovalRefusedWhenTheDaemonRunsSessions(t *testing.T) {
+	c := denyCases[0]
+	for name, profile := range map[string]string{
+		"start_sessions": "version: 1\ndaemon:\n  start_sessions: true\ncockpit:\n  machine_id: m-1\n",
+		"cockpit":        "version: 1\ncockpit:\n  machine_id: m-1\n  api_url: https://cockpit.example.invalid\n",
+		"no machine id":  "version: 1\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newDenyEnv(t)
+			if err := os.WriteFile(filepath.Join(e.cfg, "profile.yaml"), []byte(profile), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			writeTrustFile(t, e.data, "git-force-push")
+			// Force only the state: the machine facts come from the profile.
+			_, stdout := runDenyCase(t, e, c, func(in *approvals.Input) { in.State = approvals.StateArmed }, e.payload(t, c))
+			reason, _ := reasonOf(t, c.harness, stdout)
+			if !strings.Contains(reason, "phone approval: not offered (") {
+				t.Fatalf("offered: %q", reason)
+			}
+			if _, err := os.Stat(approvals.InboxDir(e.data)); !os.IsNotExist(err) {
+				t.Fatal("an inbox was made")
+			}
+		})
+	}
+	// The control: the same machine with only a machine id is offered.
+	e := newDenyEnv(t)
+	if err := os.WriteFile(filepath.Join(e.cfg, "profile.yaml"), []byte("version: 1\ncockpit:\n  machine_id: m-1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeTrustFile(t, e.data, "git-force-push")
+	_, stdout := runDenyCase(t, e, c, func(in *approvals.Input) { in.State = approvals.StateArmed }, e.payload(t, c))
+	if reason, _ := reasonOf(t, c.harness, stdout); !strings.Contains(reason, "phone approval: request ") {
+		t.Fatalf("the control was not offered: %q", reason)
+	}
+}

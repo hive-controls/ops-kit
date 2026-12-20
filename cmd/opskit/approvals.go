@@ -1,0 +1,306 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/hive-controls/ops-kit/internal/approvals"
+	"github.com/hive-controls/ops-kit/internal/atomicfile"
+	"github.com/hive-controls/ops-kit/internal/paths"
+)
+
+const approvalsUsage = `usage: opskit approvals <status|list|show|deny|wait|trust>
+
+Phone approval lets a person approve one exact refused command from a phone (ADR-0008). In this version
+nothing can approve anything yet: no phone can be enrolled, so the state is never armed.
+
+  status                     the state on this machine and why, the trust file, the rules, the limits
+  list                       the requests this machine has, newest first
+  show <id>                  one request in full
+  deny <id>                  refuse a request here; it is never sent, and its command cools down for 15 minutes
+  wait <id> [--timeout 120]  read the request once a second until it is decided (at most 600 seconds)
+  trust [--rule <id>]...     a person at the terminal switches phone approval on and lists the rules a phone
+                             may approve (none by default; allowed: %s)`
+
+func runApprovals(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprintf(stderr, approvalsUsage+"\n", strings.Join(approvals.PhoneRules(), ", "))
+		return 2
+	}
+	switch args[0] {
+	case "help", "--help", "-h":
+		fmt.Fprintf(stdout, approvalsUsage+"\n", strings.Join(approvals.PhoneRules(), ", "))
+		return 0
+	}
+	dataDir, err := paths.Default().DataDir()
+	if err != nil {
+		fmt.Fprintf(stderr, "opskit approvals: resolve data dir: %v\n", err)
+		return 1
+	}
+	return runApprovalsWithDeps(args, dataDir, stdinGate(stdin), time.Now, time.Second, stdout, terminalSafe(stderr))
+}
+
+func runApprovalsWithDeps(args []string, dataDir string, gate humanGate, now func() time.Time, poll time.Duration, stdout, stderr io.Writer) int {
+	switch args[0] {
+	case "status":
+		return runApprovalsStatus(args[1:], dataDir, now, stdout, stderr)
+	case "list":
+		return runApprovalsList(args[1:], dataDir, now, stdout, stderr)
+	case "show":
+		return runApprovalsShow(args[1:], dataDir, now, stdout, stderr)
+	case "deny":
+		return runApprovalsDeny(args[1:], dataDir, now, stdout, stderr)
+	case "wait":
+		return runApprovalsWait(args[1:], dataDir, now, poll, stdout, stderr)
+	case "trust":
+		return runApprovalsTrust(args[1:], dataDir, gate, now, stdout, stderr)
+	default:
+		fmt.Fprintf(stderr, "opskit approvals: unknown command %q\n", args[0])
+		fmt.Fprintf(stderr, approvalsUsage+"\n", strings.Join(approvals.PhoneRules(), ", "))
+		return 2
+	}
+}
+
+func approvalsFlags(name string, stderr io.Writer) *flag.FlagSet {
+	fs := flag.NewFlagSet("approvals "+name, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	return fs
+}
+
+func runApprovalsStatus(args []string, dataDir string, now func() time.Time, stdout, stderr io.Writer) int {
+	fs := approvalsFlags("status", stderr)
+	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
+		fmt.Fprintln(stderr, "usage: opskit approvals status")
+		return 2
+	}
+	t, terr := approvals.LoadTrust(dataDir)
+	state, why := approvals.StateOf(t, terr)
+	fmt.Fprintf(stdout, "Phone approval: %s", state)
+	if why != "" {
+		fmt.Fprintf(stdout, " (%s)", why)
+	}
+	fmt.Fprintln(stdout)
+	fmt.Fprintf(stdout, "Trust file: %s\n", approvals.TrustPath(dataDir))
+	if t.Present && terr == nil {
+		rules := "none"
+		if len(t.Rules) > 0 {
+			rules = strings.Join(t.Rules, ", ")
+		}
+		fmt.Fprintf(stdout, "Enabled: %t\nRules a phone may approve: %s\nEnrolled phones: %d\n", t.Enabled, rules, t.ActiveCredentials())
+		fmt.Fprintf(stdout, "Limits: a request lasts %s; %d requests an hour; one request at a time; %s cooldown after a refusal\n",
+			t.RequestTTL, t.MaxPerHour, approvals.RefusalCooldown)
+	}
+	fmt.Fprintf(stdout, "Never approved by phone: every permanent rule, %s\n", strings.Join(approvals.NeverRules(), ", "))
+	recs, err := approvals.ListRecords(dataDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "opskit approvals status: the requests cannot be read: %v\n", err)
+		return 1
+	}
+	for _, r := range recs {
+		if r.EffectiveState(now()) == approvals.StatePending {
+			fmt.Fprintf(stdout, "Waiting: request %s (expires %s)\n", r.RequestID, r.ExpiresAt)
+		}
+	}
+	return 0
+}
+
+func runApprovalsList(args []string, dataDir string, now func() time.Time, stdout, stderr io.Writer) int {
+	fs := approvalsFlags("list", stderr)
+	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
+		fmt.Fprintln(stderr, "usage: opskit approvals list")
+		return 2
+	}
+	recs, err := approvals.ListRecords(dataDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "opskit approvals list: %v\n", err)
+		return 1
+	}
+	if len(recs) == 0 {
+		fmt.Fprintln(stdout, "no requests on this machine")
+		return 0
+	}
+	for _, r := range recs {
+		rules := make([]string, 0, len(r.Covers))
+		for _, c := range r.Covers {
+			rules = append(rules, c.RuleID)
+		}
+		fmt.Fprintf(stdout, "%s  %-8s  %s  %s  %s\n", r.RequestID, r.EffectiveState(now()), r.CreatedAt, strings.Join(rules, ","), shortCommand(r.Command))
+	}
+	return 0
+}
+
+func shortCommand(s string) string {
+	if len(s) <= 60 {
+		return s
+	}
+	return s[:57] + "..."
+}
+
+func requestIDArg(verb string, fs *flag.FlagSet, args []string, stderr io.Writer, usage string) (string, bool) {
+	if err := fs.Parse(args); err != nil || fs.NArg() != 1 {
+		fmt.Fprintln(stderr, usage)
+		return "", false
+	}
+	id := strings.TrimSpace(fs.Arg(0))
+	if !approvals.ValidRequestID(id) {
+		fmt.Fprintf(stderr, "opskit approvals %s: %q is not a request id (32 lowercase hex characters)\n", verb, id)
+		return "", false
+	}
+	return id, true
+}
+
+func runApprovalsShow(args []string, dataDir string, now func() time.Time, stdout, stderr io.Writer) int {
+	id, ok := requestIDArg("show", approvalsFlags("show", stderr), args, stderr, "usage: opskit approvals show <id>")
+	if !ok {
+		return 2
+	}
+	r, err := approvals.LoadRecord(dataDir, id)
+	if err != nil {
+		fmt.Fprintf(stderr, "opskit approvals show: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "Request: %s\nState: %s\nCreated: %s\nExpires: %s\n", r.RequestID, r.EffectiveState(now()), r.CreatedAt, r.ExpiresAt)
+	if r.DecidedAt != "" {
+		fmt.Fprintf(stdout, "Decided: %s (%s)\n", r.DecidedAt, r.Source)
+	}
+	fmt.Fprintf(stdout, "Approval code: %s\nHarness: %s (session %s)\nTool: %s (%s)\nFolder: %s\nRepository: %s\n",
+		r.ApprovalCode, r.Harness, r.SessionID, r.Tool, r.Dialect, r.Cwd, r.RepoRoot)
+	for _, c := range r.Covers {
+		fmt.Fprintf(stdout, "Rule: %s (%s)\n", c.RuleID, c.ActionKey)
+	}
+	fmt.Fprintf(stdout, "Command (%d characters):\n  %s\n", len(r.Command), r.Command)
+	return 0
+}
+
+func runApprovalsDeny(args []string, dataDir string, now func() time.Time, stdout, stderr io.Writer) int {
+	id, ok := requestIDArg("deny", approvalsFlags("deny", stderr), args, stderr, "usage: opskit approvals deny <id>")
+	if !ok {
+		return 2
+	}
+	rec, changed, err := approvals.DenyLocal(dataDir, id, now())
+	if err != nil {
+		fmt.Fprintf(stderr, "opskit approvals deny: %v\n", err)
+		return 1
+	}
+	if !changed {
+		fmt.Fprintf(stdout, "request %s was already %s; nothing changed\n", id, rec.EffectiveState(now()))
+		return 0
+	}
+	fmt.Fprintf(stdout, "refused request %s; it will not be sent, and its command cannot be asked for again for %s\n", id, approvals.RefusalCooldown)
+	return 0
+}
+
+const (
+	defaultApprovalsWait = 120
+	maxApprovalsWait     = 600
+)
+
+func runApprovalsWait(args []string, dataDir string, now func() time.Time, poll time.Duration, stdout, stderr io.Writer) int {
+	fs := approvalsFlags("wait", stderr)
+	timeout := fs.Int("timeout", defaultApprovalsWait, fmt.Sprintf("seconds to wait (at most %d)", maxApprovalsWait))
+	// The id may come before or after --timeout.
+	var id string
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		id, args = args[0], args[1:]
+	}
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if id == "" && fs.NArg() == 1 {
+		id = fs.Arg(0)
+	} else if fs.NArg() > 0 || id == "" {
+		fmt.Fprintln(stderr, "usage: opskit approvals wait <id> [--timeout 120]")
+		return 2
+	}
+	if !approvals.ValidRequestID(id) {
+		fmt.Fprintf(stderr, "opskit approvals wait: %q is not a request id (32 lowercase hex characters)\n", id)
+		return 2
+	}
+	if *timeout < 0 || *timeout > maxApprovalsWait {
+		fmt.Fprintf(stderr, "opskit approvals wait: --timeout must be 0 to %d seconds\n", maxApprovalsWait)
+		return 2
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	deadline := now().Add(time.Duration(*timeout) * time.Second)
+	for {
+		out, done, err := approvals.WaitOnce(dataDir, id, now())
+		if err != nil {
+			fmt.Fprintf(stderr, "opskit approvals wait: %v\n", err)
+			return 1
+		}
+		if done || !now().Before(deadline) {
+			fmt.Fprintln(stdout, out.Line)
+			if out.State == approvals.StateApproved || out.State == approvals.StateApplied {
+				return 0
+			}
+			return 1
+		}
+		select {
+		case <-ctx.Done():
+			fmt.Fprintln(stdout, out.Line)
+			return 1
+		case <-time.After(poll):
+		}
+	}
+}
+
+func runApprovalsTrust(args []string, dataDir string, gate humanGate, now func() time.Time, stdout, stderr io.Writer) int {
+	fs := approvalsFlags("trust", stderr)
+	var rules stringSliceFlag
+	fs.Var(&rules, "rule", "a rule a phone may approve (repeat for more; none by default)")
+	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
+		fmt.Fprintln(stderr, "usage: opskit approvals trust [--rule <id>]...")
+		return 2
+	}
+	picked := make([]string, 0, len(rules))
+	for _, r := range rules {
+		if r = strings.TrimSpace(r); r != "" {
+			picked = append(picked, r)
+		}
+	}
+	if err := approvals.ValidateRules(picked); err != nil {
+		fmt.Fprintf(stderr, "opskit approvals trust: %v\n", err)
+		return 2
+	}
+	if !gate.admit("approvals trust", stderr) {
+		return 1
+	}
+	cur, err := approvals.LoadTrust(dataDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "opskit approvals trust: %v; it was not changed (fix or remove it first)\n", err)
+		return 1
+	}
+	listed := "none"
+	if len(picked) > 0 {
+		listed = strings.Join(picked, ", ")
+	}
+	grant := []string{
+		"phone approval switched on for this machine (" + approvals.TrustPath(dataDir) + ")",
+		"rules a phone may approve, each for one exact command at a time: " + listed,
+		"this opskit cannot check a phone's answer yet, so nothing can be approved by phone until a later version",
+	}
+	if !gate.confirm("approvals trust", grant, stderr) {
+		return 1
+	}
+	t, err := approvals.WriteTrust(dataDir, approvals.TrustEdit{Enabled: true, Rules: picked}, cur.SHA256, now())
+	if err != nil {
+		if errors.Is(err, atomicfile.ErrConcurrentModification) {
+			fmt.Fprintln(stderr, "opskit approvals trust: the trust file changed while you were confirming; nothing was written, run it again")
+			return 1
+		}
+		fmt.Fprintf(stderr, "opskit approvals trust: %v\n", err)
+		return 1
+	}
+	state, why := approvals.StateOf(t, nil)
+	fmt.Fprintf(stdout, "phone approval is on; rules: %s; state: %s (%s)\n", listed, state, why)
+	return 0
+}
