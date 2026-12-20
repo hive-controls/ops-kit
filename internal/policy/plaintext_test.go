@@ -115,15 +115,52 @@ func TestPlainTextGateListsEveryBashNodeKind(t *testing.T) {
 	diffSets(t, "bash", kinds, sortedKeys(plainBashNodes))
 }
 
-// Every statement kind and every field of the PowerShell front-end's node types is listed in plainPSKinds.
+// Every statement kind and every field of the PowerShell front-end's node types is listed in plainPSKinds. The node
+// types are found in the source: every struct type of powershell.go reachable from psScript through field types, so
+// a new node type fails here as a new bash kind does.
 func TestPlainTextGateListsEveryPowerShellNodeKind(t *testing.T) {
 	wd, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
 	}
-	nodeTypes := map[string]bool{"psScript": true, "psStmt": true, "psElem": true, "psWord": true, "psPart": true, "psRedir": true, "psText": true}
+	files := parseGoDir(t, wd, "powershell.go")
+	structs := map[string]*ast.StructType{}
+	for _, f := range files {
+		for _, d := range f.Decls {
+			if gd, ok := d.(*ast.GenDecl); ok {
+				for _, spec := range gd.Specs {
+					if ts, ok := spec.(*ast.TypeSpec); ok {
+						if st, ok := ts.Type.(*ast.StructType); ok {
+							structs[ts.Name.Name] = st
+						}
+					}
+				}
+			}
+		}
+	}
+	nodeTypes := map[string]bool{}
+	var reach func(name string)
+	reach = func(name string) {
+		st, ok := structs[name]
+		if !ok || nodeTypes[name] {
+			return
+		}
+		nodeTypes[name] = true
+		for _, fld := range st.Fields.List {
+			ast.Inspect(fld.Type, func(n ast.Node) bool {
+				if id, ok := n.(*ast.Ident); ok {
+					reach(id.Name)
+				}
+				return true
+			})
+		}
+	}
+	reach("psScript")
+	if len(nodeTypes) < 5 {
+		t.Fatalf("found only %d node types from psScript; the scan is broken", len(nodeTypes))
+	}
 	kinds := map[string]bool{}
-	for _, f := range parseGoDir(t, wd, "powershell.go") {
+	for _, f := range files {
 		for _, d := range f.Decls {
 			gd, ok := d.(*ast.GenDecl)
 			if !ok {
@@ -183,8 +220,8 @@ func types(e ast.Expr) string {
 // Some kinds come only from other shell grammars (zsh, mksh, bats); their text is refused all the same.
 func TestPlainTextGateBashKindTable(t *testing.T) {
 	samples := map[string]string{
-		"File": "git status", "Stmt": "git status", "CallExpr": "git status", "BinaryCmd": "git status && git log",
-		"Word": "git status", "Lit": "git status", "SglQuoted": "git commit -m 'a b'", "DblQuoted": `git commit -m "a b"`,
+		"File": "git add .", "Stmt": "git add .", "CallExpr": "git add .", "BinaryCmd": "git add . && git stash",
+		"Word": "git add .", "Lit": "git add .", "SglQuoted": "git commit -m 'a b'", "DblQuoted": `git commit -m "a b"`,
 
 		"ArithmCmd": "((x=1))", "ArithmExp": "echo $((1+2))", "ArrayElem": "a=(1 2)", "ArrayExpr": "a=(1 2)",
 		"Assign": "x=1 git push", "BinaryArithm": "echo $((1+2))", "BinaryTest": "[[ a == b ]]",
@@ -229,12 +266,12 @@ func TestPlainTextGatePowerShellKindTable(t *testing.T) {
 		"psText.bare": "[IO.File]::Delete('x')", "psText.strs": "[IO.File]::Delete('x')",
 	}
 	allowed := map[string]string{
-		"psStmtKind.psPipeline": "git push --force origin feature", "psStmt.kind": "git status", "psStmt.elems": "git status",
-		"psScript.stmts": "git status; git log", "psScript.fetch": "git status", "psElem.pos": "git status",
-		"psElem.command": "git status", "psElem.name": "git status", "psElem.args": "git push origin main",
-		"psElem.fetch": "git status", "psWord.parts": "git status", "psWord.param": "Remove-Item -Recurse build",
-		"psWord.value": "Remove-Item -Path:build", "psWord.src": "git status", "psPart.lit": "git status",
-		"psPart.src": "git status",
+		"psStmtKind.psPipeline": "git push --force origin feature", "psStmt.kind": "git add .", "psStmt.elems": "git add .",
+		"psScript.stmts": "git add .; git stash", "psScript.fetch": "git add .", "psElem.pos": "git add .",
+		"psElem.command": "git add .", "psElem.name": "git add .", "psElem.args": "git push origin main",
+		"psElem.fetch": "git add .", "psWord.parts": "git add .", "psWord.param": "Remove-Item -Recurse build",
+		"psWord.value": "Remove-Item -Path:build", "psWord.src": "git add .", "psPart.lit": "git add .",
+		"psPart.src": "git add .",
 	}
 	for _, kind := range sortedKeys(plainPSKinds) {
 		var text string
@@ -307,6 +344,64 @@ func TestPlainTextGateRefuses(t *testing.T) {
 	}
 }
 
+// The review of #33 (findings 3 and 4) as a regression table: padding, long words, and every command it found that
+// runs other text, moves the repository or changes later commands. Each must be refused in both shells.
+func TestPlainTextGateRefusesReviewCases(t *testing.T) {
+	pad := strings.Repeat(" ", 200)
+	both := []string{
+		// Finding 3: whitespace and length.
+		"git push --force origin feature" + pad + "&& rm -rf /",
+		"git push --force origin feature && rm -rf '" + pad + "' /",
+		"git push --force origin " + strings.Repeat("a", 1000),
+		"git push --force origin feature ", " git push --force origin feature", "git push  --force origin feature",
+		"git push --force\torigin feature", "git commit -m '' --no-verify", "git commit -m ' x' --no-verify",
+		"git commit -m 'x ' --no-verify", "git commit -m ' ' --no-verify",
+		"git commit -m '" + strings.Repeat("m", MaxPlainWordBytes+1) + "'",
+		// Finding 4: shells and interpreters missing from the old tables.
+		"fish -c x", "tcsh -c x", "csh -c x", "python3.12 -c x", "perl5 -e x", "ruby3.2 -e x", "py -c x", "bun run x",
+		"deno run x", "lua -e x", "Rscript -e x", "go run x", "npx x", "npm run x", "make",
+		// Programs that run other things.
+		"ssh host rm -rf /", "docker run img", "strace ls", "gdb -ex run", "setsid ls", "nsenter ls", "unshare ls",
+		"./deploy.sh", "/bin/rm -rf build",
+		// Arguments that run text.
+		"sed 'e ls' f", "tar --to-command=sh -xf a.tar", "rsync -e ssh a b", "find . -delete", "find . -exec rm x",
+		"mkfs -t ext4 /dev/sdb1", "mkfs --type=ext4 /dev/sdb1",
+		// Builtins that run code or change later commands.
+		"mapfile -C cb arr", "readarray -C cb arr", "compgen -C cmd", "complete -C cmd x", "bind -x x",
+		"printf -v PATH x", "read PATH", "getopts a b", "cd build", "echo hi", "true",
+		// git: global options, subcommands outside the list, options that run a program or open an editor.
+		"git push --receive-pack=x origin main", "git push --receive-pack x origin main", "git push --exec=x origin main",
+		"git push --exec x origin main", "git push --upload-pack=x origin main", "git push --upload-pack x origin main",
+		"git push --rec=x origin main", "git push --ex=x origin main",
+		"git -C /tmp push --force", "git --git-dir=x push", "git --work-tree=x push", "git -c core.x=y push",
+		"git --exec-path=x push", "git -p push", "git --no-pager push",
+		"git rebase --exec ls main", "git submodule foreach ls", "git bisect run ls", "git status", "git log",
+		"git merge --no-verify x", "git am x", "git cherry-pick x", "git revert x", "git config core.sshCommand x",
+		"git x-alias", "git PUSH --force origin x",
+		"git commit -e -m x", "git commit --edit -m x", "git commit --ed -m x", "git commit -c HEAD", "git commit --reedit-message=HEAD",
+		"git commit --interactive", "git commit -p", "git commit -ap", "git commit --fixup=amend:HEAD", "git commit --fixup=reword:HEAD",
+		"git add -i", "git add -p", "git add -e", "git add --patch", "git reset -p", "git clean -i", "git clean -fi",
+		"git checkout -p", "git restore -p", "git stash -p", "git stash push --patch", "git branch --edit-description",
+	}
+	psOnly := []string{
+		"Set-Alias git notepad; git push --force origin main", "sal git x; git push --force origin main",
+		"New-Alias git x", "nal git x", "Import-Module x", "ipmo x", "Add-Type x", "New-Object x",
+		"Register-ObjectEvent x", "Set-ExecutionPolicy Bypass", "ii x", "sajb x", "Invoke-Item x", "Start-Job x",
+		"x:", "deploy.ps1", "git.exe push --force origin x", "Microsoft.PowerShell.Management\\Remove-Item build",
+		"Set-Location build", "Write-Output x", "Get-ChildItem",
+	}
+	if _, err := PlainTextGate(DialectBash, "RM -rf build"); err == nil {
+		t.Error("bash: a command name in another case passed")
+	}
+	for _, d := range []Dialect{DialectBash, DialectPowerShell} {
+		for _, text := range append(append([]string(nil), both...), psOnly...) {
+			if _, err := PlainTextGate(d, text); err == nil || !errors.Is(err, ErrNotPlain) {
+				t.Errorf("%s: %q: want a refusal, got %v", dn(d), text, err)
+			}
+		}
+	}
+}
+
 func dn(d Dialect) string {
 	if d == DialectBash {
 		return "bash"
@@ -321,20 +416,42 @@ func TestPlainTextGatePasses(t *testing.T) {
 		want []PlainCommand
 	}{
 		{DialectBash, "git push --force origin feature", []PlainCommand{{"", []string{"git", "push", "--force", "origin", "feature"}}}},
-		{DialectBash, "git push -f origin HEAD:main && git status; rm -rf build || git log", []PlainCommand{
-			{"", []string{"git", "push", "-f", "origin", "HEAD:main"}}, {"&&", []string{"git", "status"}},
-			{";", []string{"rm", "-rf", "build"}}, {"||", []string{"git", "log"}},
+		{DialectBash, "git push -f origin HEAD:main && git add .; rm -rf build || git stash", []PlainCommand{
+			{"", []string{"git", "push", "-f", "origin", "HEAD:main"}}, {"&&", []string{"git", "add", "."}},
+			{";", []string{"rm", "-rf", "build"}}, {"||", []string{"git", "stash"}},
 		}},
 		{DialectBash, `git commit --no-verify -m 'fix: a "thing"' -m "it's"`, []PlainCommand{{"", []string{"git", "commit", "--no-verify", "-m", `fix: a "thing"`, "-m", "it's"}}}},
 		{DialectBash, "git push origin +main:main", []PlainCommand{{"", []string{"git", "push", "origin", "+main:main"}}}},
 		{DialectPowerShell, "git push --force origin feature", []PlainCommand{{"", []string{"git", "push", "--force", "origin", "feature"}}}},
-		{DialectPowerShell, "Remove-Item -Recurse -Force build\\out; git status", []PlainCommand{
-			{"", []string{"Remove-Item", "-Recurse", "-Force", "build\\out"}}, {";", []string{"git", "status"}},
+		{DialectPowerShell, "Remove-Item -Recurse -Force build\\out; git add .", []PlainCommand{
+			{"", []string{"Remove-Item", "-Recurse", "-Force", "build\\out"}}, {";", []string{"git", "add", "."}},
 		}},
 		{DialectPowerShell, "git commit -m 'fix: a thing' && git push", []PlainCommand{
 			{"", []string{"git", "commit", "-m", "fix: a thing"}}, {"&&", []string{"git", "push"}},
 		}},
 		{DialectPowerShell, "Remove-Item -Path:C:\\work\\build -Recurse", []PlainCommand{{"", []string{"Remove-Item", "-Path:C:\\work\\build", "-Recurse"}}}},
+	}
+	// Every allowed command, and the git subcommands and options that stay allowed.
+	for _, text := range []string{
+		"git commit -am x", "git commit --no-verify -m x", "git commit --no-edit --amend", "git commit -C HEAD",
+		"git commit --template=t.txt -m x", "git commit --fixup=abc123", "git commit -m patch",
+		"git push --force-with-lease origin feature", "git push -o ci.skip origin feature", "git push --no-verify origin main",
+		"git reset --hard HEAD", "git clean -fdx", "git checkout -b feat", "git checkout -- src", "git restore --staged x",
+		"git switch -c feat", "git branch -D old", "git stash drop", "git stash push -m wip", "git worktree remove --force wt",
+		"git add -A", "git add -- -p", "rm -rf build", "rmdir build", "chmod -R 755 build", "chown -R u:g build",
+		"dd if=a.img of=b.img", "mkfs.ext4 /dev/sdb1", "mkfs /dev/sdb1",
+	} {
+		if _, err := PlainTextGate(DialectBash, text); err != nil {
+			t.Errorf("bash: %q refused: %v", text, err)
+		}
+	}
+	for _, text := range []string{
+		"Remove-Item -Recurse -Force build", "remove-item build", "ri build", "rm build", "del build", "erase build",
+		"rd build", "rmdir build", "Format-Volume -DriveLetter D", "Clear-Disk -Number 1", "GIT push --force origin x",
+	} {
+		if _, err := PlainTextGate(DialectPowerShell, text); err != nil {
+			t.Errorf("powershell: %q refused: %v", text, err)
+		}
 	}
 	for _, c := range cases {
 		got, err := PlainTextGate(c.d, c.text)

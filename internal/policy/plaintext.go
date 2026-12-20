@@ -45,16 +45,24 @@ func IsPrintableASCII(s string) bool {
 	return true
 }
 
+// MaxPlainWordBytes is the longest single word, quotes removed, the gate passes: a long word can hide the part of a
+// command a person on a small screen needs to see.
+const MaxPlainWordBytes = 128
+
 // PlainTextGate is the plain-text gate. It returns the text's commands when all of these hold, else an error that
 // wraps ErrNotPlain and says which part failed:
 //
-//   - printable ASCII only (IsPrintableASCII), at most MaxPlainTextBytes, and unchanged by redact.DLP;
+//   - printable ASCII only (IsPrintableASCII, so no tab), at most MaxPlainTextBytes, and unchanged by redact.DLP;
+//   - no space at either end and never two spaces in a row, so padding cannot push part of the text off screen;
 //   - bash: parsed by the bash grammar alone (no fallback), every node of a kind plainBashNodes allows, and made
 //     only of simple commands joined by ";", "&&" or "||" whose words are literals or quoted literals: no "$", no
 //     backtick, no redirection, no assignment, no glob, brace or tilde, no subshell, block or comment;
 //   - PowerShell: the same shape, read the same way by the PowerShell front-end and by a second, stricter reading
 //     of a smaller character set, with no part the front-end reads by name only;
-//   - no command that runs other text it is given (a shell, an interpreter, a wrapper such as sudo or xargs).
+//   - every word, quotes removed, is non-empty, at most MaxPlainWordBytes, and does not start or end with a space;
+//   - every command is on an allowlist (plainCommand): the commands the rules a phone may approve judge, and
+//     nothing else. git takes no global option, only a subcommand from a fixed list, and none of the options of
+//     that subcommand that run a program or open an editor or an interactive prompt.
 //
 // Any other dialect is refused.
 func PlainTextGate(d Dialect, text string) ([]PlainCommand, error) {
@@ -70,6 +78,12 @@ func PlainTextGate(d Dialect, text string) ([]PlainCommand, error) {
 	if redact.DLP(text) != text {
 		return nil, notPlain("the command holds text shaped like a credential")
 	}
+	if strings.TrimSpace(text) != text {
+		return nil, notPlain("the command starts or ends with a space")
+	}
+	if strings.Contains(text, "  ") {
+		return nil, notPlain("the command holds two spaces in a row")
+	}
 	var cmds []PlainCommand
 	var err error
 	switch d {
@@ -84,8 +98,18 @@ func PlainTextGate(d Dialect, text string) ([]PlainCommand, error) {
 		return nil, err
 	}
 	for _, c := range cmds {
-		if name, runs := runsOtherText(d, c.Words); runs {
-			return nil, notPlain("%q runs other text it is given", name)
+		for _, w := range c.Words {
+			switch {
+			case w == "":
+				return nil, notPlain("a word is empty")
+			case len(w) > MaxPlainWordBytes:
+				return nil, notPlain("a word is longer than %d bytes", MaxPlainWordBytes)
+			case strings.TrimSpace(w) != w:
+				return nil, notPlain("a quoted word starts or ends with a space")
+			}
+		}
+		if err := plainCommand(d, c.Words); err != nil {
+			return nil, err
 		}
 	}
 	return cmds, nil
@@ -439,48 +463,96 @@ func equalWords(a, b []string) bool {
 	return true
 }
 
-// plainRefusedRunners are the commands, besides the shells, interpreters and wrappers the floor already knows, that
-// run text or another command they are given, or change how the rest of the text runs. A plain text never holds
-// one: the person approving would judge text the floor reads less fully than a command at top level. The commands
-// that change the working directory (cwdCommands) are refused too: after one, the floor no longer knows where a
-// relative path lands.
-var plainRefusedRunners = map[string]bool{
-	"source": true, ".": true, "trap": true, "alias": true, "unalias": true, "function": true, "foreach": true,
-	"end": true, "busybox": true, "wsl": true, "cmd": true, "start": true, "invoke-command": true,
-	"start-process": true, "foreach-object": true, "where-object": true, "invoke-item": true, "start-job": true,
-	"start-threadjob": true, "invoke-expression": true, "find": true, "parallel": true, "flock": true,
-	"chroot": true, "su": true, "doas": true, "runas": true, "osascript": true,
-	// Builtins that change what the rest of the text does: leave it early, or change the shell's settings.
-	"return": true, "exit": true, "break": true, "continue": true, "set": true, "shopt": true, "enable": true,
-	"hash": true, "export": true, "unset": true, "readonly": true, "local": true, "declare": true, "typeset": true,
+// plainBashCommands and plainPSCommands are the only command names a plain text may use. They are the commands the
+// rules a phone may approve (PhoneRules in internal/approvals) judge: git for the four git rules; for destructive-fs
+// the removal, permission, raw-write and format commands evaluateDestructiveFS and psFormatCommands look at. find is
+// judged by destructive-fs too but is left out: -exec and -ok run a program. Nothing else is allowed, so a
+// command that runs other text, changes folder or changes how later commands run is refused by construction. A bash
+// name matches exactly (no path, no other case); a PowerShell name matches in any case, aliases included.
+var plainBashCommands = map[string]bool{
+	"git": true, "rm": true, "rmdir": true, "del": true, "rd": true, "dd": true, "chmod": true, "chown": true,
+	"mkfs": true, "mkfs.ext4": true, "mkfs.xfs": true, "mkfs.vfat": true, "format": true,
 }
 
-// runsOtherText reports whether a command, by its name, runs other text it is given: a shell, an interpreter, a
-// wrapper, a command that changes the working directory, or one in plainRefusedRunners. For git, a global -c, --config-env or --exec-path option counts:
-// git may run its value.
-func runsOtherText(d Dialect, words []string) (string, bool) {
-	if len(words) == 0 {
-		return "", false
-	}
-	norm := normalizeCommandName(words[0])
-	names := []string{norm}
+var plainPSCommands = map[string]bool{
+	"git": true, "remove-item": true, "rm": true, "del": true, "erase": true, "rd": true, "rmdir": true, "ri": true,
+	"format-volume": true, "clear-disk": true,
+}
+
+// plainGitOptions lists, for each git subcommand a plain text may use, the options it may not carry: those that run
+// a program or a text, or that open an editor or an interactive prompt. long holds long-option names (git also
+// accepts any unambiguous prefix of one, so a prefix is refused too); short holds short-option letters, and value
+// the letters whose value may follow in the same word (after one, the rest of the word is the value).
+var plainGitOptions = map[string]struct{ long, short, value string }{
+	"add":      {long: "interactive patch edit", short: "ipe"},
+	"commit":   {long: "edit interactive patch reedit-message", short: "epc", value: "mFCtuS"},
+	"push":     {long: "receive-pack exec upload-pack", value: "o"},
+	"reset":    {long: "patch", short: "p"},
+	"clean":    {long: "interactive", short: "i", value: "e"},
+	"checkout": {long: "patch", short: "p", value: "bB"},
+	"restore":  {long: "patch", short: "p", value: "s"},
+	"switch":   {value: "cC"},
+	"branch":   {long: "edit-description", value: "u"},
+	"stash":    {long: "patch", short: "p", value: "m"},
+	"worktree": {value: "bB"},
+}
+
+// plainCommand refuses a command that is not on the allowlist, or a git command outside its fixed shape.
+func plainCommand(d Dialect, words []string) error {
+	name := words[0]
 	if d == DialectPowerShell {
-		names = append(names, psCommandName(norm))
-	}
-	for _, n := range names {
-		if subshellCommands[n] || wrapperCommands[n] || shellSinkCommands[n] || isScriptInterpreter(n) || plainRefusedRunners[n] || cwdCommands[n] {
-			return words[0], true
+		if !plainPSCommands[strings.ToLower(name)] {
+			return notPlain("%q is not a command phone approval allows", name)
 		}
+		name = strings.ToLower(name)
+	} else if !plainBashCommands[name] {
+		return notPlain("%q is not a command phone approval allows", name)
 	}
-	if norm == "git" {
+	switch name {
+	case "git":
+		return plainGit(words[1:])
+	case "mkfs":
 		for _, a := range words[1:] {
-			if !strings.HasPrefix(a, "-") {
-				break
-			}
-			if a == "-c" || strings.HasPrefix(a, "-c") || strings.HasPrefix(a, "--config-env") || strings.HasPrefix(a, "--exec-path") {
-				return words[0] + " " + a, true
+			if a == "-t" || strings.HasPrefix(a, "--type") || shortFlagClusterHas(a, 't', "") {
+				return notPlain("mkfs -t runs the program its value names")
 			}
 		}
 	}
-	return "", false
+	return nil
+}
+
+// plainGit refuses any global option (they change which repository, config, hooks or git programs apply), a
+// subcommand outside plainGitOptions, and the options plainGitOptions lists for it. Words after "--" are paths.
+func plainGit(args []string) error {
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		return notPlain("git takes no option before its subcommand here")
+	}
+	sub := args[0]
+	opts, ok := plainGitOptions[sub]
+	if !ok {
+		return notPlain("git %s is not a subcommand phone approval allows", sub)
+	}
+	for _, a := range args[1:] {
+		if a == "--" {
+			break
+		}
+		if long, ok := strings.CutPrefix(a, "--"); ok {
+			long, value, _ := strings.Cut(long, "=")
+			for _, refused := range strings.Fields(opts.long) {
+				if long != "" && strings.HasPrefix(refused, long) {
+					return notPlain("git %s --%s runs a program or opens an editor or a prompt", sub, refused)
+				}
+			}
+			if sub == "commit" && long == "fixup" && (strings.HasPrefix(value, "amend:") || strings.HasPrefix(value, "reword:")) {
+				return notPlain("git commit --fixup=%s opens an editor", value)
+			}
+			continue
+		}
+		for i := 0; i < len(opts.short); i++ {
+			if shortFlagClusterHas(a, opts.short[i], opts.value) {
+				return notPlain("git %s -%c runs a program or opens an editor or a prompt", sub, opts.short[i])
+			}
+		}
+	}
+	return nil
 }
