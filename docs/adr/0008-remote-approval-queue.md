@@ -4,6 +4,7 @@
 - **Date:** 2026-12-14
 - **Decided 2026-12-16 (`not-understood`):** [ADR-0009](0009-policy-floor-shell-analysis.md) deletes `unparsed-shell` and `indirect-shell-exec` and replaces them with `not-understood`; the maintainers decided it MAY be approved remotely, with the full text shown, on the terms of Decision 9.1a; `analysis-budget` is never approvable. Decision 9, Decision 3.3, Decision 6, the negative controls N6 and N18, the residual-risk section and the Non-Goals are adjusted to match.
 - **Note 2026-12-17 (`not-understood` is not built):** the [amendment to ADR-0009](0009-policy-floor-shell-analysis.md#amendment-2026-12-17-step-4-outcome) dropped the walk that would have produced `not-understood`, so `unparsed-shell` and `indirect-shell-exec` are not deleted. Where this ADR says they are, read that they stay and are never remotely approvable. Whether the terms of Decision 9.1a carry over to them is open, and is decided before this ADR is accepted.
+- **Amendment 2026-12-20 (build plan):** the [amendment at the end of this ADR](#amendment-2026-12-20-build-plan) replaces Decision 4's session-only wording (A10, A11), Decision 8.1 (A8), Decision 9.1a (A3), `max_pending` in Decision 9.3 and Decision 11 (A7), and Decision 11's `profile.yaml` block (A8). It also records that hardening 1a, 1b and 1c are met (A1, A2). The status stays Proposed.
 - **Scope:** Threat model and security contract for approving a locally blocked agent action from a browser or phone through the optional Cockpit companion server: daemon-originated pending requests, WebAuthn (passkey) assertions verified by the local daemon against a TTY-enrolled public key, signed override tokens re-verified at consume time, the per-machine opt-in and rule allowlist, trust-material placement, CLI verbs, `opskit doctor` mechanism states, negative-control tests, and the mapping of all prerequisites onto the hardening steps **1a / 1b / 1c** and Cockpit delivery **step 7**. Server architecture (hosting, session auth, token tiers, route table, SPA) is owned by [ADR-0007](0007-cockpit-v2-control-plane.md) (`docs/adr/0007-cockpit-v2-control-plane.md`).
 - **Relation to ADR-0005 Decision 4.2:** this is the dedicated security ADR that 4.2 called for, **scoped to single-use approvals only**. Remote rollout *execution* (`upgrade`, `fleet update`) remains deferred and unchanged (see [Amends / Relates](#amends--relates)).
 
@@ -93,6 +94,8 @@ LP(x) = uint32_be(len(x)) ‖ x
 
 Route names are owned here; ADR-0007's route table carries a "later step" row pointing to this list.
 
+> **Amended 2026-12-20:** approve, deny and enrolment-complete use a new person-only tier (`RequirePerson`), and the admin token cannot decide. Where this decision says "human session + CSRF only" read the [amendment](#amendment-2026-12-20-build-plan), A10 and A11.
+
 | Route | Caller / auth | Purpose |
 |---|---|---|
 | `POST /v1/approvals` | daemon, `machine` tier | Upload a request: `request_id`, `machine_id`, `rule_id`, `action_key`, preview, approval code, `challenge`, `expires_at`. Immutable once stored; bound to the uploading machine identity. |
@@ -141,6 +144,8 @@ On approve or deny the server emits an `approvals` event on the stream, which ac
 
 The trust-ledger home and shape are decided **once, in 1c**; this ADR records requirements and a recommendation.
 
+> **Item 1 below is replaced (2026-12-20):** approval trust lives in its own file, `<data-dir>/approvals-trust.json`, not in the git-gate ledger. See the [amendment](#amendment-2026-12-20-build-plan), A8.
+
 | Mechanism | Store | Verified at use? | Assessment |
 |---|---|---|---|
 | git-gate (`internal/gitgate/trust.go`) | `<data-dir>/trusted-hooks.json` v2, CAS, `RejectSymlinks`; config declares, ledger pins digest | Yes | Best fit; but its writer forces v2 and drops unknown keys (F13) |
@@ -156,9 +161,9 @@ The trust-ledger home and shape are decided **once, in 1c**; this ADR records re
 
 1. **Never remotely approvable** (schema- and runtime-rejected): every floor rule in 1a's rule table, every `Overridable: false` finding, and `analysis-budget` (permanent deny, no action key). The former opaque rules `unparsed-shell` and `indirect-shell-exec` are deleted by [ADR-0009](0009-policy-floor-shell-analysis.md); their replacement `not-understood` is approvable only as D9.1a says. This is enforced only once 1b evaluates every finding (F8).
 
-1a. **`not-understood` (maintainer decision 2026-12-16): approvable remotely, with the full text shown.** It is on the allowlist only when the operator lists it (the list is empty by default, as today). The request carries the complete, exact command text, and the phone shows all of it, together with the first reason the analyser could not understand it, before the approve control is enabled. If the text was redacted, truncated or is over the preview limit, the request cannot be approved remotely and the terminal override is the way. The approval binds to the digest of the exact text (D6). Accepted risk: the human judges text the analyser could not, so this rule rests on human diligence more than any other on the allowlist.
+1a. **Replaced 2026-12-20 (see the [amendment](#amendment-2026-12-20-build-plan), A3 and A4): `not-understood` is not built, and no text the checker could not read is approvable by phone.** The earlier text is kept below as history. **`not-understood` (maintainer decision 2026-12-16): approvable remotely, with the full text shown.** It is on the allowlist only when the operator lists it (the list is empty by default, as today). The request carries the complete, exact command text, and the phone shows all of it, together with the first reason the analyser could not understand it, before the approve control is enabled. If the text was redacted, truncated or is over the preview limit, the request cannot be approved remotely and the terminal override is the way. The approval binds to the digest of the exact text (D6). Accepted risk: the human judges text the analyser could not, so this rule rests on human diligence more than any other on the allowlist.
 2. **Allowlist:** `daemon.remote_approvals.rules`, explicit rule IDs, empty by default, no wildcards.
-3. **Limits (daemon-enforced, mirrored by the server):** `max_pending` (default 3); `max_requests_per_hour` (default 10); a denied `command_digest` cannot be re-requested for 15 minutes; `request_ttl_seconds` default 300 (max 900); `token_ttl_seconds` default 120 (max 300, well under 1a's 1-hour override cap). No batch or standing approvals. Excess requests are dropped locally with an audit line and never reach the server.
+3. **Limits (daemon-enforced, mirrored by the server):** `max_pending` (default 3; **replaced 2026-12-20: one pending request per machine, see the [amendment](#amendment-2026-12-20-build-plan), A7**); `max_requests_per_hour` (default 10); a denied `command_digest` cannot be re-requested for 15 minutes; `request_ttl_seconds` default 300 (max 900); `token_ttl_seconds` default 120 (max 300, well under 1a's 1-hour override cap). No batch or standing approvals. Excess requests are dropped locally with an audit line and never reach the server.
 
 ### Decision 10 — Enrolment, Revocation, Devices, Recovery
 
@@ -175,6 +180,8 @@ The trust-ledger home and shape are decided **once, in 1c**; this ADR records re
 **Recovery:** lost device → revoke; lost all devices or the Cockpit host → `opskit override` at the terminal always works; domain move → re-enrol (D5).
 
 ### Decision 11 — Configuration and Mechanism State
+
+> **Replaced 2026-12-20:** the switch, the allowlist, the limits and the pinned origin live in `<data-dir>/approvals-trust.json`, written only by gated verbs; `profile.yaml` gets no block, and `max_pending` is fixed at one. The block below is kept as history. The four `doctor` states still apply. See the [amendment](#amendment-2026-12-20-build-plan), A7 and A8.
 
 ```yaml
 daemon:
@@ -375,3 +382,169 @@ Remote command execution of any kind; remote `upgrade` / `fleet update`; remote 
 - Once enrolled, neither the Cockpit server nor any bearer token is sufficient to turn a local `deny` into `allow`.
 - Remote approval is strictly weaker than the terminal against a compromised Cockpit (WYSIWYS; TOFU enrolment) and no weaker than today against a local agent (D7.4) — **provided 1a, 1b and 1c land first**; without 1b one approval releases any command led by an approved finding.
 - The prerequisites strengthen the terminal path too: every-finding evaluation, one protected-path table, one human-presence gate.
+
+---
+
+## Amendment (2026-12-20): build plan
+
+This section was written after a build plan was checked against the code on `main`. It records where this ADR is out of date (A1 to A11), the flow that will be built, the threats, the order of the work, and the choices that belong to the owner. **The status stays Proposed.** Where this section and an earlier part of the ADR disagree, this section wins, and the earlier text carries a pointer here. Nothing is deleted.
+
+Facts marked VERIFIED were read in the code on `main`. Facts marked ASSUMED were not, and are listed at the end of the section.
+
+### What changed since the ADR was written
+
+**A1. Hardening 1a and 1b have landed.** F4, F5 and F8 are fixed on `main`. Claims use an exclusive claim file. The permanent rules sit in one table (`internal/policy/registry.go`) that repository config cannot disable. `Decide` collects every finding, and an override must cover each one (`TestScopeCompoundCommandDeniedDespiteForcePushOverride`). F6 is narrowed by the guard-file rules (SECURITY.md, limit 9). The line "Remote approvals must not ship before 1b" is met.
+
+**A2. Hardening 1c is met for this feature's verbs.** One human gate (`humanGate` in `cmd/opskit/humangate.go`: a terminal, no agent parent, a typed `yes`) serves `override`, `hook trust`, `git-gate trust`, `fleet trust` and `room owner`. The `opskit approvals` verbs that grant trust use it and add the typed codes of Decision 10. `adopt` keeps a separate check that skips on an ancestry error. It grants no approval trust and is tracked apart.
+
+**A3. `not-understood` does not exist, and Decision 9.1a does not carry over.** `unparsed-shell` and `indirect-shell-exec` stay (see the note at the top of this ADR) and are never approvable by phone, whatever the allowlist says. `pipe-to-shell` is never approvable by phone either: the downloaded program is text the checker never reads. Today's reader also allows some text it cannot parse, and reads part of PowerShell text by name only (SECURITY.md, limit 6). So "the checker did not refuse it" does not mean "the checker read it". A request is created only when the text passes a positive test, the plain-text gate (A4). *Replaces Decision 9.1a and the `not-understood` parts of Decision 9, N6 and N18.*
+
+**A4. The plain-text gate (new).** A command may be approved by phone only if all of these hold:
+
+- It is printable ASCII only (0x20 to 0x7E). No tab, line break, control, format, bidirectional or look-alike character.
+- It is at most 1,024 bytes, and `redact.DLP` leaves it unchanged.
+- Bash: it parses with the bash reader alone, with no fallback, and is made only of simple commands joined by `&&`, `||` or `;`. Their words are literals or quoted literals: no `$`, no backtick, no redirection, no assignment, no glob, no subshell or block.
+- PowerShell: the same shape, as the PowerShell reader reads it, with no part that is read by name only.
+
+Anything else gets today's terminal override instruction. The gate is one function in `internal/policy`, with a table test that lists every node kind of each parser as allowed or refused.
+
+**A5. Session binding (new).** The request and the token bind the harness session. Claude Code: `session_id`. Gemini CLI: `session_id` (documented, not observed). Antigravity: `conversationId` (seen in one measured payload). `command_digest` (Decision 6) gains `LP(harness) ‖ LP(session_id)`. A payload with no session id gets no phone request. This stops reuse by another session, by accident or by an honest agent. It does not stop a hostile process of the same user, which can already forge a terminal token (SECURITY.md, limit 9). The hook payload reader does not read a session id today; that is new work.
+
+**A6. The hook never waits (new).** In no harness does the hook wait for a person. Antigravity runs the command when the hook times out (measured on macOS and Windows, ADR-0009 C16). Gemini CLI's timeout outcome is unknown. The projected hook timeout is at most 60 seconds (`hooks.timeout_seconds` in `schema/profile.schema.json`). The hook denies at once and the agent retries the identical command. `opskit approvals wait <id>` (not human-only; it only reads the local record) lets an agent wait inside a normal tool call.
+
+**A7. One pending request per machine.** *Replaces `max_pending` (default 3) in Decision 9.3 and Decision 11.* With one pending request per machine, a hijacked server has no second request to swap in under the owner's tap. A second blocked command is told that one request is already waiting. The same command again while pending returns the same request id and uploads nothing.
+
+**A8. Trust material lives in its own file, which also holds the switch and the allowlist.** *Replaces Decision 8.1, and Decision 11's `daemon.remote_approvals` block in `profile.yaml`.* The file is `<data-dir>/approvals-trust.json`. It is written by compare-and-swap, refuses symlinks, keeps unknown keys, never lowers its version, and is added to the guard files (`guardFileNames` in `internal/policy/guardfiles.go`). It holds `enabled`, `rules`, the limits, `rp_id`, `origin` (taken from `cockpit_url` when trust is pinned) and the credentials. Only the gated verbs `opskit approvals trust` and `enroll` write it. `revoke` and `disable` need no gate, because they only reduce trust. `profile.yaml` gets no block, so there is nothing to pin and no second source of truth. Reason: the git-gate ledger is still written through a typed struct that drops unknown keys (`internal/gitgate/trust.go`, `updateTrustLedger`, which also forces version 2).
+
+**A9. Remote tokens use their own file prefix.** *Amends Decision 7.1.* The name is `override-remote.<id>.json` in the same folder as terminal tokens. An older binary scans only names that start with `override.` (`scanTokens` in `internal/policy/override.go`) and so ignores them: it fails closed. The guard rule already covers the name. One remote token covers every finding of the one exact command it was approved for (`covers: [{rule_id, action_digest}]`). It is consumed through the existing claim protocol, in the same `Commit`.
+
+**A10. Routes, tiers and display.** *Amends Decision 4.* Approve, deny and enrolment-complete need a new server tier, `RequirePerson`: a signed-in session with the server's Origin, and never a bearer token, the admin token included. (Today's `RequireOwner` in the Cockpit admits the admin token and a session; person-only checks live in handlers.) The daemon reads with the read token at the API base URL and writes with the machine token at the ingest base URL, as every route does today (`cockpitapi/routes.go`). Uploaded requests carry the repository's folder name and the working folder relative to it, never an absolute path. The capability is `approvals` and the wake event is `approvals` (its data is the request id), both in contract 1.9. The stream stays wake-only.
+
+**A11. The admin token can read, and nothing more.** On approvals, the admin token can do what the read tier does, read the queue, plus upload as any machine, which the machine refuses (V1). It cannot approve, deny or complete an enrolment. Approve is refused twice over: the route is person-only, and no token can make a passkey signature. Deny is person-only too, although a deny is harmless, so that decisions follow one rule. The fail-safe local deny is `opskit approvals deny`. This differs from rooms, where the admin token is a second owner. The reason: on an agent machine every bearer token can be read (F12), so a token must not be able to decide.
+
+Other decisions made while planning, with reasons, are not owner choices:
+
+- No `opskit approvals approve` alias. `opskit override` is the terminal path, and every denial prints it. *Answers Open Question 3.*
+- Request lifetime 5 minutes (60 to 900 seconds). Token lifetime 120 seconds (30 to 300).
+- The server shows the repository name and the relative folder only.
+
+### The flow that will be built
+
+Before anything happens, the machine state is `armed` (the Decision 11 states, computed from the trust file and the daemon's `<data-dir>/approvals/state.json`). Otherwise no request is ever created.
+
+1. **The agent runs a command.** The harness calls `opskit hook <harness> PreToolUse`. `Decide` runs as today.
+2. **Floor verdict.** Allow: nothing changes. Deny: the hook checks, locally and with no network, that every finding is overridable, is in the trust file's `rules`, and is not on the never list (permanent rules, `analysis-budget`, `unparsed-shell`, `indirect-shell-exec`, `pipe-to-shell`); that the text passes the plain-text gate; that the payload has a session id; that no other request is pending on this machine; that the hourly limit is not reached; that this exact command is not in a refusal cooldown; and that the state is `armed`. If any check fails, the denial is today's denial plus one line: "phone approval: not offered (<reason>)". With no trust file the denial is byte-identical to today's.
+3. **Request created.** The hook writes `<data-dir>/approvals/inbox/<request_id>.json` (atomic, `0600`): tool, exact text, paths, cwd, repo root, harness, session id and a 16-byte nonce. It computes the challenge (Decision 2 plus A5's fields). The denial names the request id, an 8-character approval code, the expiry, "run `opskit approvals wait <id>`, then retry the identical command", and the terminal override command, still printed whole.
+4. **To the server.** The daemon reads the inbox once a second while enabled. It refuses a repo root that is not in `repos.json`, re-runs `Decide` with no overrides folder, recomputes every digest and the challenge from its own reading, and keeps only the nonce and the id from the file. It writes `approvals/requests/<id>.json` (`pending`), appends `requested` to `approvals/audit.jsonl`, and sends `POST /v1/approvals` with the machine token. On failure it retries until the request expires.
+5. **The owner sees it (phone first).** The server stores the request, unchanged from then on, and sends an `approvals` wake. The Approvals nav item shows its dot (never a count). One card per request shows: the machine's label, the repository name, the folder within it, the harness and a short session id; the rules in words ("force push", "push to a protected branch"); the **whole command** in a monospace box that wraps and never scrolls sideways, with its length in characters; and the approval code, with "expires in m:ss" counted from the machine's expiry and a note when the server and machine clocks differ by more than 30 seconds. "Approve with passkey" is enabled only once the end of the command box has been on screen. "Refuse" is always enabled. There is no "approve all".
+6. **Approve.** The page calls `navigator.credentials.get` with that request's challenge, the pinned RP ID, this machine's credential ids and `userVerification: "required"`. The person unlocks the passkey. The page posts the raw assertion (session cookie and Origin). The server stores it and sends a wake. The card says "Sent; waiting for <machine> to check it". **Refuse** is a person-only post; the card says "Refused".
+7. **Back to the machine.** On the wake, or on the poll timer, the daemon asks the server for this machine's decided requests. For a refusal it marks the record `denied` and starts the 15-minute cooldown. For an approval it runs V1 to V10 against its own record and the trust file, moves `pending → approved` once, writes `override-remote.<id>.json` with expiry `min(request expiry, now + 120 s)`, and reports `applied`. A failed check is reported as `rejected(Vn)`. The server shows it, and `doctor` flags the disagreement.
+8. **Waiting.** No hook waits. `opskit approvals wait <id>` reads the local record once a second, up to `--timeout` (default 120 s, at most 600 s). It prints one line: approved (retry now), refused, expired, or still waiting.
+9. **What the agent sees.** The agent retries the identical command. `Decide` finds the remote token. `CheckOverrides` re-verifies the signature against the current trust file (so revocation works at once), checks that the command digest is equal (text, cwd, repo, session, tool, harness), checks the expiry, and claims the token in the same `Commit`. Result: allow. The daemon reports `consumed`. **The machine, not the server, makes every final check.**
+10. **What is logged.** Locally, in `audit.jsonl`: requested, dropped(reason), uploaded, approved-verified(credential, flags, counter), token-written, consumed, expired, denied(source), rejected(check), enrolled, revoked, pinned. On the server: the request, its decision and each status, as the independent copy.
+
+| Case | What happens |
+|---|---|
+| Owner is slow | The request expires at the machine's clock (default 5 minutes, at most 15). A later approval is `rejected(V1)`. The card says "expired before the machine got your answer". The wait prints "expired"; the agent can ask again. |
+| Owner refuses | The record is `denied`, that exact command is in a 15-minute cooldown, and the wait prints "refused by the owner". A retry is denied with "refused at hh:mm; ask a person". |
+| Machine offline | The request is kept locally and its upload retried until expiry. An answer that arrives later is pulled on return and checked. Past expiry, it is rejected. The card shows when the machine was last seen. |
+| Cockpit unreachable | The state becomes `present-inert` (the daemon's state file goes stale after twice the poll interval). No new requests; today's denial plus one line. |
+| Two requests at once | The second is not created. Its denial names the waiting request. Machines are independent of each other. |
+| Same command twice | While one is pending: the same id, no new upload. After approval: the retry uses the token. |
+| Session ends while waiting | The token is bound to that session id, so no other session can use it. It expires within 120 seconds and the daemon reports `expired`. |
+| Phone revoked while pending | `rejected(V3)`, or at consume a failed re-verification: deny. |
+
+Which harnesses can take part:
+
+| Harness | Hook timeout | On timeout | Evidence |
+|---|---|---|---|
+| Claude Code | `hooks.timeout_seconds`, default 10, at most 60 | blocks (`onFailure: block`) | documented (ADR-0009 C15), not measured |
+| Gemini CLI | the projected value (ASSUMED the same) | not known | documented only, not probed |
+| Antigravity | the same | the command runs | measured, macOS and Windows |
+| Codex, OpenCode, Kimi, Grok, Hermes, T3 | no hook projected (diagnostic in the README) | none | no floor, so nothing to approve; `doctor` names these as `absent` for approvals |
+
+### Threats and answers
+
+| Threat | What it gets | Why not more | What is left |
+|---|---|---|---|
+| Stolen machine token | Uploads requests as that machine; reports status | No local record, so `rejected(V1)`; approve and deny are person-only; no passkey | Fills the server's pending slots for that machine (denial of service). Revoke the token. |
+| Stolen read token | Reads the queue: command text, repository name, relative folder | Phone requests pass `redact.DLP` unchanged, so no credential-shaped text; no absolute paths | Command texts are visible to every reader, as everything on the server already is |
+| Stolen admin token | Reads; uploads as any machine | Cannot approve, deny or complete an enrolment (A11); no passkey | Same as a machine token |
+| Stolen login secret or session | Person routes | Approve still needs a user-verified passkey signature from a key pinned on that machine | It can refuse requests. With an enrolment open at the terminal it could register its own key, but the person at the terminal compares the fingerprint and types the code. |
+| Hostile agent on the same machine writes its own approval | Nothing | It cannot sign. A forged `override-remote` file fails the signature check. The trust file and the approvals folder are guard files. | It can already forge a terminal token, or rewrite the trust file with a script (SECURITY.md, limits 1 and 9). Phone approval adds no new way and closes none. |
+| Replayed approval | Nothing | The challenge binds request id, machine id, nonce and expiry; the record moves `pending → approved → consumed` once; claim-file single use; the server's copy is ignored | Nothing |
+| Command changed between ask and run | Nothing | The command digest covers the exact bytes, paths, cwd, repo, tool, harness and session, and the hook recomputes it at retry | Nothing |
+| Look-alike command on screen | Nothing | Printable ASCII only, one line, at most 1,024 bytes, full text shown before approve is enabled, length shown, the rules in words | Deceptive plain ASCII (a branch named like another) still rests on the person reading |
+| Prompt fatigue | Nothing | One pending request per machine; 10 an hour per machine; a 15-minute cooldown after a refusal; a passkey unlock for every approval; no batch | A person who taps without reading |
+| Wrong or hostile server | It can delay, refuse to deliver, show false text for the one real pending request, and, with relay on, prompt an agent to try an allowlisted command | It cannot invent a request (V1), cannot sign, and cannot swap the request under the tap (one pending). The machine checks everything. | It can **mislabel**, as the residual-risk section describes. See the sentence below and O1 and O4. |
+| Network attacker | Nothing | TLS; the signature binds origin and RP ID (V6, V7) | Denial of service |
+
+**The sentence for the owner:** *The Cockpit cannot approve anything by itself, but you must trust it to show you the true command. A Cockpit that has been taken over could show you a harmless command while you approve the real pending one.* What that means in each deployment shape of the Cockpit's deployment guide:
+
+- **A. One machine on loopback:** phone approval is not offered (`absent`). No phone reaches it; use the terminal.
+- **B. A private network with a TLS front:** you trust the server host and the front, both on your own network.
+- **C. A public host:** you trust that host **and every proxy or tunnel that terminates TLS in front of it**, because they serve the page you approve on.
+
+A passkey needs a DNS name and a certificate that browsers trust. In shape B that can be the mesh VPN's name; in shape C it is the public name.
+
+### Contract 1.9, in shape only
+
+The wire contract (`cockpitapi`, today 1.8) gains version 1.9: the capability `approvals`, the wake event `approvals` (data: the request id only, never content), and these routes. Field-level types are fixed in the contract change, not here.
+
+| Route | Tier | Notes |
+|---|---|---|
+| `POST /v1/approvals` | machine, bound to its id | Same id and same body: 200. Same id, different body: 409. Another machine's id: 403. |
+| `GET /v1/approvals` | read or person | Filters `machine_id`, `state`, `limit` (at most 100). |
+| `GET /v1/approvals/{id}` | read or person | 404 for an unknown id. |
+| `POST /v1/approvals/{id}/approve` | **person** | Stores the raw assertion as sent. 409 if already decided. |
+| `POST /v1/approvals/{id}/deny` | **person** | 409 if already decided. |
+| `POST /v1/approvals/{id}/status` | machine, own requests only | `applied`, `consumed`, `expired`, `rejected(Vn)`. Another machine: 403. |
+| `POST /v1/approval-enrolments` | machine, bound to its id | An enrolment intent. |
+| `GET /v1/approval-enrolments/{id}` | read or person | Includes the completion once done. |
+| `POST /v1/approval-enrolments/{id}/complete` | **person** | 409 if already completed or expired. |
+
+Limits: command text 1,024 bytes of printable ASCII (the server refuses anything else with 400, mirroring the plain-text gate); three pending requests per machine on the server (the machine's own limit is one); ten requests per machine per hour (429); lifetime at most 900 seconds; small caps on every assertion field and on the device label; enrolment lifetime at most 600 seconds. Conformance cases cover each route, the token tiers (approve and deny refused for read, machine and admin tokens and for a session without Origin), first-decision-wins, byte-identical storage of the assertion and the text, the limits, and the wake event carrying only an id. When a server advertises `approvals`, those cases need a login secret and may not be skipped.
+
+### Slices
+
+| # | Repo | Content |
+|---|---|---|
+| S0 | kit | This amendment. The ADR stays Proposed. |
+| S1 | kit | Hook side, local only: trust-file reader, plain-text gate, session ids for the three harnesses, command digest, eligibility checks, inbox write, denial text; `opskit approvals status/list/show/deny/wait/trust`; guard files; a `doctor` row. Nothing can approve yet. |
+| S2 | kit | Contract 1.9 in `cockpitapi`: types, routes, limits, capability, event; conformance cases and fake-server self-tests. |
+| S3 | kit | `internal/approvals`: challenge, V4 to V10, registration checks, trust-file writer; `opskit approvals enroll/revoke/disable`. |
+| S4 | cockpit | Pin the kit at S2; storage; the `RequirePerson` tier; routes, limits, wake event. |
+| S5 | cockpit | Web: the Approvals view (phone first), the enrolment view, the nav dot, the WebAuthn calls, approve enabled only after the full text is shown. |
+| S6 | kit | Daemon: inbox loop, upload, pull, V1 to V10, remote token write, status reports; remote-token matching in `CheckOverrides` and `Commit`; `doctor` `armed` and `live`; `opskit approvals test`. |
+| S7 | both | Live proof on the real path (a real phone, Claude Code and Antigravity on Windows, each decision read back from the machine's audit log); SECURITY.md and README text; the owner decides whether to accept this ADR. |
+
+S1 and S2 can be built side by side. S3 needs S2's types. S4 needs S2 merged. S5 needs S4. S6 needs S1, S2 and S3. S7 is last. Nothing approves anything until S6 is merged, a phone is enrolled, and `opskit approvals trust` was run at the terminal.
+
+### Open decisions for the owner
+
+These are **not decided**. Until the owner decides, the build uses the recommended option for each.
+
+| # | Choice | Options | Recommended | Cost |
+|---|---|---|---|---|
+| O1 | Trust the Cockpit's screen (the sentence above) | (a) accept, with one pending request per machine; (b) also require the owner to compare the approval code with the agent's own screen | (a) | (b) needs a second screen beside the phone, which defeats remote use. (a) leaves mislabelling of the one pending request possible on a hijacked server. |
+| O2 | Synced passkeys (phone passkeys backed up to a cloud account) | (a) allow, and record the backup flags; (b) device-bound keys only | (a) | With (a), whoever takes over that cloud account holds the key. (b) rules out most phone passkeys (ASSUMED). *Answers Open Question 4.* |
+| O3 | Enrolment on trust-on-first-use | (a) accept: enrol only right after checking the deployed server; (b) wait for hardware attestation | (a) | (a): a server hijacked at enrolment time can plant its own key. (b): needs CBOR and vendor roots, which is large and not standard library. *Answers Open Question 1.* |
+| O4 | Phone approvals on a machine that also takes relay turns and daemon starts | (a) allow, but refuse requests from sessions the daemon itself launched (a marker in the launched harness's environment, which an agent cannot change in its parent); (b) refuse to arm while relay or starts are on; (c) allow everything | (a) | (a) does not cover a human-started session that received a relay turn: a hijacked server can still prompt it. (b) makes rooms and phone approvals exclusive on a machine. *Answers Open Question 5.* |
+| O5 | Which rules may be phone-approved, and the default | (a) none by default; the owner lists any of `git-force-push`, `git-protected-push`, `git-destructive-worktree`, `git-no-verify`, `destructive-fs`; (b) the git rules by default | (a) | One terminal step per machine. `destructive-fs` deletes files that a push cannot bring back. *Answers Open Question 2.* |
+| O6 | How the owner hears about a request | (a) not at all in v1: the nav dot only; (b) web push (a service worker and a CSP change; the browser maker's push service sees timing); (c) an outside notifier | (a), then (b) as its own design | (a): the owner must look at the page. |
+| O7 | RP ID | (a) the exact Cockpit host; (b) a parent domain | (a) | Moving host means enrolling every phone again on every machine. *Answers Open Question 8.* |
+
+Open Questions 6 (token custody) and 7 (quorum) are unchanged and stay out of scope for this build.
+
+### Not verified (ASSUMED)
+
+- The Claude Code and Gemini CLI hook payloads carry `session_id`. That is from documentation, not read in code. Antigravity's `conversationId` was seen in one measured Windows payload, outside the repository.
+- Gemini CLI receives the same projected timeout value as the other harnesses. Its timeout outcome is unknown.
+- WebAuthn `getPublicKey()` and `getPublicKeyAlgorithm()` work in the phone browsers the owner uses; synced passkeys report a sign counter of 0; most phone passkeys are synced.
+- A mesh VPN name with its certificate (shape B) is accepted as an RP ID by phone browsers.
+- The PowerShell reader can report "no part read by name only" with a small change. The place where it falls back to name-only reading was seen (`internal/policy/powershell_judge.go`, `judgePSCommand`), not how the flag would travel.
+- A strict bash shape check can be written on `mvdan.cc/sh/v3/syntax` in about 150 lines.
+- Playwright's Chromium virtual authenticator works in the Cockpit's end-to-end setup.
+- An agent cannot change the environment of the harness process that started it. O4 (a) rests on this.
+- Harness shell tools allow a call long enough for `opskit approvals wait` (default 120 s).
+- Slice sizes are estimates.
