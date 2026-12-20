@@ -49,14 +49,19 @@ import (
 //
 // The machine routes (upload, status, enrolment create) take the machine tier,
 // bound to its machine_id as every machine write is (doc.go, "Machine
-// identity"). The upload also takes the admin tier, which is bound to no
-// machine and may upload as any machine; the machines refuse such a request
-// (an upload no machine made matches no local record), so it approves nothing.
-// On status and enrolment create the admin tier is 403: on approvals the admin
-// token reads and uploads and does nothing more (ADR-0008, A11), because a
-// status (denied, say) would let a bearer token decide. No credential or an
-// unknown one is 401; the read tier and a session cookie without a bearer
-// token are 403.
+// identity"). The upload also takes the admin tier, but only for a MachineID
+// that holds no machine token at that moment; for a MachineID that holds one,
+// the admin tier is 403 and nothing is stored. This is a binding check
+// (RouteApprovals, step 3), so an admin token cannot fill a real machine's
+// pending slots or hourly count. The server records who uploaded in
+// Approval.Uploader, from the credential alone. A screen marks an admin upload
+// plainly as not from an enrolled machine, and no machine ever acts on a
+// request it did not upload itself, so an admin upload approves nothing. On
+// status and enrolment create the admin tier is 403: on approvals the admin
+// token reads, uploads for a machine id with no token, and does nothing more
+// (ADR-0008, A11), because a status (denied, say) would let a bearer token
+// decide. No credential or an unknown one is 401; the read tier and a session
+// cookie without a bearer token are 403.
 //
 // The read routes (the two GETs of approvals and the GET of an enrolment) take
 // the read tier or any tier above it (machine, admin), or a session cookie (no
@@ -321,6 +326,12 @@ type ApprovalUpload struct {
 //   - MachineStatus: every status the machine reported that moved the request,
 //     in the order the server received them; an empty list while there is none.
 //   - ReceivedAt: the server's own time of the first upload, RFC 3339 UTC.
+//   - Uploader: ApprovalUploaderMachine when the first upload came with the
+//     machine tier, ApprovalUploaderAdmin when it came with the admin tier.
+//     The server sets it from the credential. An "uploader" key in the upload
+//     body is ignored, never trusted, and is no part of a retry's equality; a
+//     retry does not change it. A screen shows an admin upload plainly as not
+//     from an enrolled machine.
 type Approval struct {
 	ApprovalUpload
 	State         string             `json:"state"`
@@ -329,7 +340,17 @@ type Approval struct {
 	Assertion     *ApprovalAssertion `json:"assertion,omitempty"`
 	MachineStatus []ApprovalStatus   `json:"machine_status"`
 	ReceivedAt    string             `json:"received_at"`
+	Uploader      string             `json:"uploader"`
 }
+
+// The values of Approval.Uploader.
+const (
+	// ApprovalUploaderMachine: the machine's own token uploaded the request.
+	ApprovalUploaderMachine = "machine"
+	// ApprovalUploaderAdmin: the admin token uploaded the request, for a
+	// machine id that held no machine token. No machine acts on it.
+	ApprovalUploaderAdmin = "admin"
+)
 
 // ApprovalListResponse is the reply of GET RouteApprovals: the requests that
 // match, newest first by the server's receive order (ReceivedAt, then arrival),

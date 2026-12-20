@@ -8,9 +8,11 @@ package cockpit_test
 // a rooms fake, so one server answers the whole run.
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -366,6 +368,12 @@ func (f *approvalsFake) upload(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		f.fail(w, http.StatusBadRequest, "not an upload")
+		return
+	}
+	r.Body = io.NopCloser(bytes.NewReader(raw))
 	var u cockpitapi.ApprovalUpload
 	if err := f.decode(r, &u); err != nil {
 		f.fail(w, http.StatusBadRequest, "not an upload")
@@ -374,6 +382,24 @@ func (f *approvalsFake) upload(w http.ResponseWriter, r *http.Request) {
 	if machine != "" && u.MachineID != machine && !f.brk["upload-unbound"] {
 		f.fail(w, http.StatusForbidden, "that is another machine's")
 		return
+	}
+	// The fake's one token-holding machine is fkMachineID: the admin tier may
+	// not upload for it.
+	if machine == "" && u.MachineID == fkMachineID && !f.brk["admin-upload-token-machine-ok"] {
+		f.fail(w, http.StatusForbidden, "that machine id holds a machine token")
+		return
+	}
+	uploader := cockpitapi.ApprovalUploaderMachine
+	if machine == "" && !f.brk["uploader-always-machine"] {
+		uploader = cockpitapi.ApprovalUploaderAdmin
+	}
+	if f.brk["uploader-from-body"] {
+		var sent struct {
+			Uploader string `json:"uploader"`
+		}
+		if json.Unmarshal(raw, &sent) == nil && sent.Uploader != "" {
+			uploader = sent.Uploader
+		}
 	}
 	if err := cockpit.ValidMachineID(u.MachineID); err != nil {
 		f.fail(w, http.StatusBadRequest, err.Error())
@@ -453,7 +479,7 @@ func (f *approvalsFake) upload(w http.ResponseWriter, r *http.Request) {
 	f.received[u.MachineID] = append(f.received[u.MachineID], now)
 	f.seq++
 	x := &fkApproval{a: cockpitapi.Approval{ApprovalUpload: u, State: cockpitapi.ApprovalStatePending, MachineStatus: []cockpitapi.ApprovalStatus{},
-		ReceivedAt: now.UTC().Format(time.RFC3339Nano)}, seq: f.seq}
+		ReceivedAt: now.UTC().Format(time.RFC3339Nano), Uploader: uploader}, seq: f.seq}
 	f.settle(x)
 	f.reqs[u.RequestID] = x
 	f.reply(w, http.StatusCreated, x.a)
@@ -784,6 +810,9 @@ func TestConformanceApprovalsCasesPassAgainstACorrectServer(t *testing.T) {
 var approvalsBrokenRules = []struct{ rule, caseName string }{
 	{"status-route-missing", "every-route-is-served"},
 	{"upload-unbound", "an-upload-is-bound-to-its-machine-and-idempotent"},
+	{"admin-upload-token-machine-ok", "an-upload-is-bound-to-its-machine-and-idempotent"},
+	{"uploader-from-body", "an-upload-is-bound-to-its-machine-and-idempotent"},
+	{"uploader-always-machine", "an-upload-is-bound-to-its-machine-and-idempotent"},
 	{"upload-read-ok", "an-upload-is-bound-to-its-machine-and-idempotent"},
 	{"upload-repeat-409", "an-upload-is-bound-to-its-machine-and-idempotent"},
 	{"upload-change-ok", "an-upload-is-bound-to-its-machine-and-idempotent"},

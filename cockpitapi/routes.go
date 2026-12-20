@@ -198,7 +198,10 @@ const (
 	//     cookie alone 403.
 	//  2. The body is not a JSON object of that type: 400.
 	//  3. Binding: on the machine tier, a MachineID that is not the token's own
-	//     machine is 403. The admin tier is bound to no machine.
+	//     machine is 403. On the admin tier, a MachineID that holds a machine
+	//     token at that moment is 403, and nothing is stored or counted; the
+	//     admin tier uploads only for a machine id with no token. The server
+	//     sets Approval.Uploader from the tier that passed this step.
 	//  4. Shape and limits: a MachineID that breaks the machine identity rule
 	//     (doc.go) is 400, and so is any field ApprovalUpload.Validate refuses
 	//     (a CommandText that ApprovalCommandTextOK refuses included), and an

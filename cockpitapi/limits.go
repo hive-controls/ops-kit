@@ -194,7 +194,9 @@ const (
 	EnrolmentMaxOpenPerMachine = 1
 	// EnrolmentMaxPerHour is the number of enrolments of one machine a server
 	// accepts in any 3600 seconds by their ReceivedAt: one more is 429 with
-	// Retry-After, as for an upload.
+	// Retry-After, as for an upload. This limit is not held by a conformance
+	// case: only a machine token creates an enrolment and the suite has one
+	// machine.
 	EnrolmentMaxPerHour = 5
 	// ApprovalMaxClientDataBytes is the size of client_data_json, in an
 	// assertion and in an enrolment completion.

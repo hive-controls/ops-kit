@@ -13,8 +13,9 @@ package cockpit_test
 // server only carries the assertion. The cases send well-formed base64url bytes
 // that mean nothing and check that they come back byte for byte.
 //
-// Most cases upload as the admin tier, which may upload as any machine (and do
-// nothing else on these routes), for a machine id of their own, so that the
+// Most cases upload as the admin tier, which may upload for any machine id that
+// holds no machine token (and does nothing else on these routes), for a machine
+// id of their own, so that the
 // per-machine limits of one case never meet those of another or of an earlier
 // run. Five uploads of a run are made with the machine token, as the
 // conformance machine, because only the machine's own token reports a status:
@@ -194,6 +195,16 @@ func enrolmentPath(id, suffix string) string {
 func (s *suite) postUpload(t testT, token string, u cockpitapi.ApprovalUpload) rawResp {
 	t.Helper()
 	return s.doRaw(t, token, http.MethodPost, cockpitapi.RouteApprovals, mustJSON(t, u), nil)
+}
+
+// bodyWithUploader is u as JSON with an "uploader" key set to uploader, which
+// the server must ignore: it sets the uploader from the credential.
+func bodyWithUploader(t testT, u cockpitapi.ApprovalUpload, uploader string) []byte {
+	t.Helper()
+	var obj map[string]any
+	mustUnmarshal(t, mustJSON(t, u), &obj)
+	obj["uploader"] = uploader
+	return mustJSON(t, obj)
 }
 
 // machineUpload uploads u with the machine token, as the conformance machine,
@@ -402,8 +413,19 @@ func (s *suite) caseApprovalUploadBinding(t testT) {
 	if _, ok := s.getApproval(t, foreign.RequestID); ok {
 		t.Errorf("a refused upload for another machine was stored")
 	}
+	// The admin tier uploads only for a machine id that holds no machine token;
+	// the conformance machine holds one.
+	adminOwn := s.newUpload(t, s.machineID)
+	r = s.postUpload(t, s.admin, adminOwn)
+	wantStatus(t, r, http.StatusForbidden, "the admin tier uploading for a machine id that holds a machine token")
+	s.errorBody(t, r, s.admin)
+	if _, ok := s.getApproval(t, adminOwn.RequestID); ok {
+		t.Errorf("a refused admin upload for the conformance machine was stored")
+	}
 
-	first := s.postUpload(t, s.machine, u)
+	// The server sets the uploader from the credential: a body that names the
+	// other one changes nothing.
+	first := s.doRaw(t, s.machine, http.MethodPost, cockpitapi.RouteApprovals, bodyWithUploader(t, u, cockpitapi.ApprovalUploaderAdmin), nil)
 	if first.Status == http.StatusTooManyRequests {
 		t.Fatalf("the conformance machine reached ApprovalMaxPerHour (%d uploads an hour); wait %s s (Retry-After) or use a fresh server", cockpitapi.ApprovalMaxPerHour, first.Header.Get("Retry-After"))
 	}
@@ -414,14 +436,17 @@ func (s *suite) caseApprovalUploadBinding(t testT) {
 		if !reflect.DeepEqual(stored.ApprovalUpload, u) || stored.State != cockpitapi.ApprovalStatePending || stored.MachineStatus == nil || stored.ReceivedAt == "" {
 			t.Errorf("a new upload answered %+v, want the upload as sent, pending, an empty machine_status and a received_at", stored)
 		}
+		if stored.Uploader != cockpitapi.ApprovalUploaderMachine {
+			t.Errorf("a machine upload whose body says uploader %q answered uploader %q, want %q", cockpitapi.ApprovalUploaderAdmin, stored.Uploader, cockpitapi.ApprovalUploaderMachine)
+		}
 	}
 	again := s.postUpload(t, s.machine, u)
 	wantStatus(t, again, http.StatusOK, "the same upload again (a retry)")
 	if ok2xx(again) {
 		var a cockpitapi.Approval
 		mustUnmarshal(t, again.Body, &a)
-		if !reflect.DeepEqual(a.ApprovalUpload, u) || a.ReceivedAt != stored.ReceivedAt {
-			t.Errorf("a retry answered %+v, want the stored request", a)
+		if !reflect.DeepEqual(a.ApprovalUpload, u) || a.ReceivedAt != stored.ReceivedAt || a.Uploader != cockpitapi.ApprovalUploaderMachine {
+			t.Errorf("a retry answered %+v, want the stored request, uploader %q", a, cockpitapi.ApprovalUploaderMachine)
 		}
 	}
 	changed := u
@@ -431,7 +456,11 @@ func (s *suite) caseApprovalUploadBinding(t testT) {
 		t.Errorf("a refused change of a held request changed it: %+v", a)
 	}
 
-	wantStatus(t, s.postUpload(t, s.admin, foreign), http.StatusCreated, "the admin tier uploading for any machine")
+	r = s.doRaw(t, s.admin, http.MethodPost, cockpitapi.RouteApprovals, bodyWithUploader(t, foreign, cockpitapi.ApprovalUploaderMachine), nil)
+	wantStatus(t, r, http.StatusCreated, "the admin tier uploading for a machine id that holds no machine token")
+	if a, ok := s.getApproval(t, foreign.RequestID); ok && a.Uploader != cockpitapi.ApprovalUploaderAdmin {
+		t.Errorf("an admin upload whose body says uploader %q reads uploader %q, want %q", cockpitapi.ApprovalUploaderMachine, a.Uploader, cockpitapi.ApprovalUploaderAdmin)
+	}
 	// The machine refuses its own request at the terminal (opskit approvals
 	// deny): pending to denied by the machine. That also frees its pending slot
 	// for the cases and runs after this one.

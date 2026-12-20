@@ -221,9 +221,9 @@ func TestMarshalGolden(t *testing.T) {
 
 		// Contract 1.9 additions (approvals). Every entry above must stay byte-identical.
 		{"ApprovalUploadFull", upload, func() any { return new(ApprovalUpload) }},
-		{"ApprovalPending", Approval{ApprovalUpload: upload, State: ApprovalStatePending, MachineStatus: []ApprovalStatus{}, ReceivedAt: "2026-01-02T03:04:06Z"}, func() any { return new(Approval) }},
-		{"ApprovalApplied", Approval{ApprovalUpload: upload, State: ApprovalStateApplied, DecidedAt: "2026-01-02T03:05:00Z", Assertion: &assertion, MachineStatus: []ApprovalStatus{status}, ReceivedAt: "2026-01-02T03:04:06Z"}, func() any { return new(Approval) }},
-		{"ApprovalDenied", Approval{ApprovalUpload: upload, State: ApprovalStateDenied, DecidedAt: "2026-01-02T03:05:00Z", Reason: "not now", MachineStatus: []ApprovalStatus{}, ReceivedAt: "2026-01-02T03:04:06Z"}, func() any { return new(Approval) }},
+		{"ApprovalPending", Approval{ApprovalUpload: upload, State: ApprovalStatePending, MachineStatus: []ApprovalStatus{}, ReceivedAt: "2026-01-02T03:04:06Z", Uploader: ApprovalUploaderMachine}, func() any { return new(Approval) }},
+		{"ApprovalApplied", Approval{ApprovalUpload: upload, State: ApprovalStateApplied, DecidedAt: "2026-01-02T03:05:00Z", Assertion: &assertion, MachineStatus: []ApprovalStatus{status}, ReceivedAt: "2026-01-02T03:04:06Z", Uploader: ApprovalUploaderMachine}, func() any { return new(Approval) }},
+		{"ApprovalDenied", Approval{ApprovalUpload: upload, State: ApprovalStateDenied, DecidedAt: "2026-01-02T03:05:00Z", Reason: "not now", MachineStatus: []ApprovalStatus{}, ReceivedAt: "2026-01-02T03:04:06Z", Uploader: ApprovalUploaderAdmin}, func() any { return new(Approval) }},
 		{"ApprovalListResponseEmpty", ApprovalListResponse{Approvals: []Approval{}}, func() any { return new(ApprovalListResponse) }},
 		{"ApprovalAssertionFull", assertion, func() any { return new(ApprovalAssertion) }},
 		{"ApprovalAssertionNoUserHandle", ApprovalAssertion{AuthenticatorData: "YWQ", ClientDataJSON: "Y2Q", CredentialID: "Y2k", Signature: "c2ln"}, func() any { return new(ApprovalAssertion) }},
