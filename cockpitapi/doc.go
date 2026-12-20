@@ -154,17 +154,29 @@ import "time"
 // FleetMemoryHit.Truncated flag, and corrects comments; no 1.2 request or type
 // changed its JSON.
 //
-// 1.8 adds, all additive, three capabilities that a server may advertise one by
-// one: CapabilityRoomsDiscussion, timed discussions (rooms_discussion.go:
+// 1.8 adds three capabilities that a server may advertise one by one:
+// CapabilityRoomsDiscussion, timed discussions (rooms_discussion.go:
 // RoomOwnerDiscuss, RoomOwnerRequest.Minutes, RoomDiscussion on RoomSummary and
 // ReadRoomResponse, RoomMaxDiscussionMinutes, RoomMaxDiscussionTurns and
 // RoomDiscussionAwayMinutes); CapabilityRoomsAlias, the owner's
 // RoomOwnerSetAlias (RoomOwnerRequest.Alias) and the alias rule
 // (AliasPassesFor), with a line in each room when an alias changes; and
 // CapabilityRoomsAll, the owner's "@all" (AllMention, HereMention). It states
-// what earlier servers already did: a take by the session that holds a seat
-// keeps its handle and updates its alias. No 1.7 request or type changed its
-// JSON.
+// what earlier servers already did: the handle rule of TakeSeatRequest, and
+// that a take by the session that holds a seat keeps its handle and updates
+// its alias. Every JSON change is an addition: no 1.7 request or type changed
+// its JSON. But on a server that advertises the capability, 1.8 changes two
+// answers to 1.7 requests:
+//   - With CapabilityRoomsAlias, a take (TakeSeatRequest) whose Alias passes for
+//     a reserved name or for another seat's handle (AliasPassesFor: for
+//     example "owner-helper", or "claude-2" when a seat "claude" exists) is
+//     refused with 400 or 409, where a 1.7 server accepted it. This holds for a
+//     new take too, so a 1.7 client that registers with such an alias now gets
+//     an error.
+//   - With CapabilityRoomsAll, an owner send (RoomOwnerSend) whose text
+//     contains "@all" or "@here" wakes every member that can answer, where a
+//     1.7 server woke none, and a 1.7 opskit still describes such a send with
+//     its 1.7 wording.
 //
 // 1.7 adds, all additive, behind CapabilityRoomsInvites (rooms_invites.go,
 // docs/adr/0010-room-invites-and-lead.md): invites (InviteSpec, RoomInvite,

@@ -35,23 +35,31 @@ type WatcherInfo struct {
 // when it is free, or when its holder is on the same machine and silent (no
 // contact for 24 hours and no queued or running turn); a handle whose holder is
 // live is 409, and so is a handle an invite holds (contract 1.7, see
-// rooms_invites.go). Lane and Alias are plain attributes of the seat; Repo and
-// Runtime are kept for display. A Handle or Alias that is a reserved handle
-// (ReservedHandle) is 400, and a default handle the server makes is never one,
-// nor one an invite holds. A MachineID that is not the one the machine
+// rooms_invites.go). Lane is a plain attribute of the seat; Repo and Runtime
+// are kept for display. Alias is the name others see next to the handle
+// (SeatInfo.Alias). A default handle the server makes is never a reserved
+// handle, nor one an invite holds. A MachineID that is not the one the machine
 // token is bound to is 403, as on every machine-tier write.
+//
+// The handle rule (contract 1.8 states what earlier servers already did): a
+// Handle or a non-empty Alias is 2 to 40 bytes of a-z, 0-9 and "-", starting
+// with a letter or a digit, and is not a reserved handle (ReservedHandle);
+// otherwise 400. A non-empty Alias that another seat holds as its handle or
+// its alias, or that an invite that has not ended holds as its handle, is 409,
+// and so is a Handle that another seat holds as its alias (the other rules of
+// a Handle are above).
 //
 // A take by the session that already holds a seat (contract 1.8 states what
 // earlier servers already did) keeps the seat's handle: a Handle it names is
 // ignored, so a seat is never renamed this way. It updates the seat's Alias
 // when the request carries a non-empty one that differs, with the same checks
-// as a new alias (409 when another seat holds it as handle or alias); an empty
-// Alias keeps the current one, so a seat cannot clear its own alias (the owner
-// can, RoomOwnerSetAlias). On a server with CapabilityRoomsAlias every alias a
-// take sets also follows AliasPassesFor (rooms_state.go), and a change writes
-// the same system line as RoomOwnerSetAlias in each room the seat is a member
-// of that is not closed. Only the handle is a mention name: "@" + an alias
-// reaches nobody.
+// as a new alias (the handle rule above); an empty Alias keeps the current
+// one, so a seat cannot clear its own alias (the owner can, RoomOwnerSetAlias). On a server with CapabilityRoomsAlias every alias a
+// take sets, on a new take and on a re-take, also follows AliasPassesFor
+// (rooms_state.go: 400 or 409), and a change writes the same system line as
+// RoomOwnerSetAlias in each room the seat is a member of that is not closed.
+// An Alias that is the seat's current one is not judged again. Only the handle
+// is a mention name: "@" + an alias reaches nobody.
 type TakeSeatRequest struct {
 	Repo        string `json:"repo"`
 	MachineID   string `json:"machine_id"`
@@ -120,7 +128,8 @@ type TakeSeatResponse struct {
 //
 // Discussion (contract 1.8, CapabilityRoomsDiscussion) is the room's latest
 // discussion (rooms_discussion.go), an ended one included; absent when the room
-// never had one. RoomDetailResponse carries it in its Room.
+// never had one. Every RoomSummary carries it: the items of RoomListResponse
+// and the Room of RoomDetailResponse alike.
 type RoomSummary struct {
 	ID            string          `json:"id"`
 	Name          string          `json:"name"`
@@ -295,9 +304,11 @@ type ReadRoomResponse struct {
 // that advertises it.
 //
 // Contract 1.8: while the room's discussion is active, the post gives the other
-// members discussion turns and its mentions spend no budget
-// (rooms_discussion.go). With CapabilityRoomsAll a seat's "@all" or "@here"
-// starts no turn and adds a note (AllMention, rooms_state.go). With
+// members discussion turns, and the turns its mentions start (its "@handle"
+// and the lead's turn for its "@owner") spend no budget; every one of them
+// counts in RoomDiscussion.TurnsUsed (rooms_discussion.go). With
+// CapabilityRoomsAll a seat's "@all" or "@here" starts no turn and adds a note,
+// and its other mentions work as before (AllMention, rooms_state.go). With
 // CapabilityRoomsAlias, the note that says no seat has a mentioned name also
 // names the seat whose alias it is.
 type PostRoomRequest struct {

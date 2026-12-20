@@ -138,7 +138,7 @@ ReadRoomResponseLead	{"lead":"lead"}
 RoomOwnerResponseInvites	{"room":"r","invites":[{"id":"inv-1","status":"open","code":"c0de","machine_id":"m","seat":"s"}]}
 RoomDiscussionActive	{"until":"2026-01-02T04:04:05Z","away_at":"2026-01-02T03:19:05Z","turns_used":12}
 RoomDiscussionEnded	{"until":"2026-01-02T04:04:05Z","away_at":"2026-01-02T03:19:05Z","turns_used":60,"ended_reason":"turns"}
-RoomDiscussionStarted	{"until":"2026-01-02T04:04:05Z","turns_used":0}
+RoomDiscussionStarted	{"until":"2026-01-02T04:04:05Z","away_at":"2026-01-02T03:19:05Z","turns_used":0}
 RoomSummaryDiscussion	{"id":"i","name":"n","discussion":{"until":"2026-01-02T04:04:05Z","away_at":"2026-01-02T03:19:05Z","turns_used":12}}
 RoomDetailResponseDiscussion	{"room":{"id":"i","name":"n","discussion":{"until":"2026-01-02T04:04:05Z","away_at":"2026-01-02T03:19:05Z","turns_used":12}},"members":[{"handle":"h","alias":"reviewer"}]}
 ReadRoomResponseDiscussion	{"discussion":{"until":"2026-01-02T04:04:05Z","away_at":"2026-01-02T03:19:05Z","turns_used":12}}

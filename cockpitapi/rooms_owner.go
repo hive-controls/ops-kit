@@ -65,8 +65,9 @@ const (
 	// Contract 1.8: with CapabilityRoomsAll, "@all" or "@here" in Text starts a
 	// turn for every member as AllMention says (rooms_state.go). With
 	// CapabilityRoomsDiscussion, while the room's discussion is active the
-	// message also gives the other members discussion turns, and it counts as a
-	// word from the owner (rooms_discussion.go). A mention of a seat's alias
+	// message also gives the other members discussion turns, and, sent from a
+	// human session (not with the admin token), it counts as a word from the
+	// owner (rooms_discussion.go). A mention of a seat's alias
 	// (SeatInfo.Alias) reaches nobody, as before: only a handle is a mention
 	// name; with CapabilityRoomsAlias the system line that says no seat has that
 	// name also names the seat whose alias it is.
@@ -152,21 +153,29 @@ const (
 	RoomOwnerSetLead = "set_lead"
 
 	// RoomOwnerDiscuss (contract 1.8, CapabilityRoomsDiscussion): Room, Minutes.
-	// Starts, extends or (Minutes 0) ends the room's discussion, as
-	// rooms_discussion.go says; Minutes above 0 is 403 from the admin tier: only
-	// a signed-in person starts or extends one.
+	// Starts, extends or (Minutes 0) ends the room's discussion, with the checks
+	// in the order rooms_discussion.go gives (tier, 404, 400, closed 409, admin
+	// tier 403 for Minutes above 0, paused 409); only a signed-in person starts
+	// or extends one.
 	RoomOwnerDiscuss = "discuss"
 	// RoomOwnerSetAlias (contract 1.8, CapabilityRoomsAlias): Seat, Alias. Sets
 	// the seat's alias, the name others see next to its handle (SeatInfo.Alias);
-	// an empty or absent Alias clears it. The handle never changes. Seat is
-	// required (400) and must exist (404). The alias follows the rules of
-	// TakeSeatRequest.Alias: the handle rule, ReservedHandle and AliasPassesFor
-	// (400 for a reserved name, 409 for another seat's handle), and 409 when it
-	// is the handle or the alias of another seat or the handle of an invite that
-	// has not ended. The seat's current alias is in effect (2xx, no line). A
-	// change writes one system line in each room the seat is a member of that is
-	// not closed, and publishes a StreamEventRooms wake for each of them; the
-	// reply's Room is empty.
+	// an empty or absent Alias clears it. The handle never changes. A server
+	// checks in this order and answers the first that fails:
+	//  1. The tier, as for every owner action (read and machine tier 403).
+	//  2. Seat is required (400) and must exist (404).
+	//  3. An Alias that is the seat's current one (both empty included) is in
+	//     effect: 2xx, no line, and it is not judged again, so a handle made
+	//     after the alias was set does not undo it.
+	//  4. An empty Alias clears the alias.
+	//  5. A non-empty Alias follows the alias rules of TakeSeatRequest: the
+	//     handle rule (400), AliasPassesFor (400 when it passes for a reserved
+	//     name, 409 when it passes for the handle of another seat or of an
+	//     invite that has not ended), and 409 when it is another seat's alias.
+	//
+	// A change (a new alias or a cleared one) writes one system line in each
+	// room the seat is a member of that is not closed, and publishes a
+	// StreamEventRooms wake for each of them; the reply's Room is empty.
 	RoomOwnerSetAlias = "set_alias"
 )
 

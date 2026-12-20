@@ -133,7 +133,10 @@ const (
 
 // AliasPassesFor reports the name that alias would pass for, or "" when it
 // passes for none (contract 1.8, CapabilityRoomsAlias). handles are the
-// handles of every seat other than the one the alias is for. It returns:
+// handles of every seat other than the one the alias is for, and the handle of
+// every invite that has not ended (rooms_invites.go): an open invite's handle
+// counts exactly like a seat's, in the exact and in the prefix test. It
+// returns:
 //   - the reserved handle r when alias is r or starts with r + "-"
 //     ("owner-helper" passes for owner), for every r ReservedHandle names;
 //   - else the longest h of handles when alias is h or starts with h + "-"
@@ -142,8 +145,9 @@ const (
 // Names are compared byte for byte as sent; the handle rule a server applies
 // makes them lower case. A server that advertises CapabilityRoomsAlias refuses
 // an alias that passes for a reserved handle with 400, and one that passes for
-// another seat's handle with 409, on RoomOwnerSetAlias and on TakeSeatRequest
-// alike, naming the name in the error. The rule is applied when an alias is
+// another seat's or an open invite's handle with 409, on RoomOwnerSetAlias and
+// on every TakeSeatRequest alike (a new take too, which a 1.7 server accepted:
+// see the 1.8 paragraph in doc.go), naming the name in the error. The rule is applied when an alias is
 // set, never again later: a handle made afterwards does not undo it, and a take
 // that sends the alias the seat already has is not judged again.
 func AliasPassesFor(alias string, handles []string) string {

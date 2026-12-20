@@ -209,7 +209,7 @@ func TestMarshalGolden(t *testing.T) {
 		// Contract 1.8 additions. Every entry above must stay byte-identical.
 		{"RoomDiscussionActive", active, func() any { return new(RoomDiscussion) }},
 		{"RoomDiscussionEnded", RoomDiscussion{Until: "2026-01-02T04:04:05Z", AwayAt: "2026-01-02T03:19:05Z", TurnsUsed: RoomMaxDiscussionTurns, EndedReason: DiscussionEndedTurns}, func() any { return new(RoomDiscussion) }},
-		{"RoomDiscussionStarted", RoomDiscussion{Until: "2026-01-02T04:04:05Z"}, func() any { return new(RoomDiscussion) }},
+		{"RoomDiscussionStarted", RoomDiscussion{Until: "2026-01-02T04:04:05Z", AwayAt: "2026-01-02T03:19:05Z"}, func() any { return new(RoomDiscussion) }},
 		{"RoomSummaryDiscussion", RoomSummary{ID: "i", Name: "n", Discussion: &active}, func() any { return new(RoomSummary) }},
 		{"RoomDetailResponseDiscussion", RoomDetailResponse{Room: RoomSummary{ID: "i", Name: "n", Discussion: &active}, Members: []SeatInfo{{Handle: "h", Alias: "reviewer"}}}, func() any { return new(RoomDetailResponse) }},
 		{"ReadRoomResponseDiscussion", ReadRoomResponse{Discussion: &active}, func() any { return new(ReadRoomResponse) }},

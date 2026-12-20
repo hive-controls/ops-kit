@@ -14,7 +14,7 @@ import (
 // contract version it belongs to.
 const (
 	recordedContractVersion = "1.8"
-	recordedGoldenDigest    = "b8fc8ecc60b71475fdff6186ef3e7bdeecf2646d6277dc5dca5576b650bedd61"
+	recordedGoldenDigest    = "153ed347c3dcf9d6e4e5987317db0445d4df76714d78c9b288cb8a620216b512"
 )
 
 func TestGoldensMatchRecordedDigest(t *testing.T) {

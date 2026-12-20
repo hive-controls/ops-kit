@@ -145,12 +145,15 @@ const (
 	// RoomOwnerDiscuss: a discussion ends at most this many minutes after the
 	// action that started or extended it.
 	RoomMaxDiscussionMinutes = 120
-	// RoomMaxDiscussionTurns is the number of discussion turns one discussion
-	// makes; the turn that reaches it ends the discussion.
+	// RoomMaxDiscussionTurns is the number of turns one discussion makes free
+	// (RoomDiscussion.TurnsUsed): its discussion turns, and the turns a seat's
+	// "@handle" or "@owner" starts while it is active. The turn that reaches it
+	// ends the discussion. Turns the owner causes are not counted.
 	RoomMaxDiscussionTurns = 60
 	// RoomDiscussionAwayMinutes is how long a discussion stays on with no word
-	// from the owner: no owner message in the room and no RoomOwnerDiscuss
-	// that starts or extends it.
+	// from the owner: no owner message in the room sent from a human session
+	// (an admin-token send does not count) and no RoomOwnerDiscuss that starts
+	// or extends it.
 	RoomDiscussionAwayMinutes = 15
 )
 
