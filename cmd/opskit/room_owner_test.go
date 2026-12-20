@@ -85,11 +85,12 @@ func (fx *readFx) owner(env func(string) (string, bool), gate humanGate, args ..
 var ownerSample = map[string][]string{
 	rooms.InRoom: {"--room", "r1"}, rooms.InSeat: {"--seat", "alpha"}, rooms.InName: {"--name", "Review"},
 	rooms.InText: {"--text", "hello @alpha"}, rooms.InBudget: {"--budget", "3"}, rooms.InRequest: {"--request", "q1"},
-	rooms.InInvite: {"--invite", "inv-1"},
+	rooms.InInvite: {"--invite", "inv-1"}, rooms.InMinutes: {"--minutes", "0"},
 }
 
-// allOwnerCaps is a Cockpit of contract 1.7 that offers every owner action.
-var allOwnerCaps = []string{cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner, cockpitapi.CapabilityRoomsInvites}
+// allOwnerCaps is a Cockpit of contract 1.8 that offers every owner action.
+var allOwnerCaps = []string{cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner, cockpitapi.CapabilityRoomsInvites,
+	cockpitapi.CapabilityRoomsDiscussion, cockpitapi.CapabilityRoomsAlias, cockpitapi.CapabilityRoomsAll}
 
 func ownerArgs(a rooms.OwnerAction) []string {
 	args := []string{a.Verb}
@@ -276,6 +277,21 @@ func TestRoomOwnerPrintsTheServersErrorAndHint(t *testing.T) {
 	}
 }
 
+// The usage names, for each capability an action needs, the actions that need
+// it, from the rows of rooms.OwnerActions.
+func TestRoomOwnerUsageNamesEachActionsCapability(t *testing.T) {
+	usage := strings.Join(strings.Fields(roomOwnerUsage()), " ")
+	for _, want := range []string{
+		"invite, show-invite, revoke-invite and set-lead need rooms.invites",
+		"discuss needs rooms.discussion",
+		"set-alias needs rooms.alias",
+	} {
+		if !strings.Contains(usage, want) {
+			t.Errorf("the usage does not say %q:\n%s", want, roomOwnerUsage())
+		}
+	}
+}
+
 func TestRoomOwnerUsageErrorsReachNothing(t *testing.T) {
 	cases := [][]string{
 		{"close", "--room", "r1", "--seat", "alpha"},
@@ -285,6 +301,10 @@ func TestRoomOwnerUsageErrorsReachNothing(t *testing.T) {
 		{"send", "--room", "r1", "--text", "a", "--text-file", "x"},
 		{"send", "--room", "--text", "a"},
 		{"pause", "r1"},
+		{"discuss", "--room", "r1", "--minutes", "30"},
+		{"discuss", "--room", "r1", "--minutes", fmt.Sprint(cockpitapi.RoomMaxDiscussionMinutes + 1)},
+		{"discuss", "--room", "r1"},
+		{"set-alias", "--seat", "alpha", "--alias", "owner-helper"},
 		{"--json"},
 	}
 	for _, args := range cases {
@@ -360,5 +380,35 @@ func TestRoomOwnerInviteDefaultsTheMachine(t *testing.T) {
 	res = fx.owner(withAdmin(fx.withCockpit(stub.handler)), personGate("yes\n"), "invite", "--room", "r1", "--seat", "alpha")
 	if res.code != 2 || !strings.Contains(res.err, "--machine is required") || len(stub.sent()) != 0 {
 		t.Errorf("no machine id: exit %d, stderr %q, sent %v", res.code, res.err, stub.sent())
+	}
+}
+
+// discuss sends minutes 0 to end a discussion, and set-alias sends the alias,
+// or none to clear it; both as one owner action after a typed yes.
+func TestRoomOwnerDiscussAndSetAliasBodies(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		body string
+	}{
+		{[]string{"discuss", "--room", "r1", "--minutes", "0"}, `{"minutes":0,"room":"r1"}`},
+		{[]string{"set-alias", "--seat", "alpha", "--alias", "reviewer"}, `{"alias":"reviewer","seat":"alpha"}`},
+		{[]string{"set-alias", "--seat", "alpha"}, `{"seat":"alpha"}`},
+	} {
+		fx := newReadFx(t)
+		stub := &ownerStub{caps: allOwnerCaps}
+		res := fx.owner(withAdmin(fx.withCockpit(stub.handler)), personGate("yes\n"), c.args...)
+		var got string
+		if len(stub.bodies) == 1 {
+			raw, _ := json.Marshal(stub.bodies[0])
+			got = string(raw)
+		}
+		if res.code != 0 || got != c.body {
+			t.Errorf("%v: exit %d, sent %d bodies (%s), want %s\n%s", c.args, res.code, len(stub.bodies), got, c.body, res.err)
+		}
+	}
+	fx := newReadFx(t)
+	res := fx.owner(noEnv, humanGate{}, "discuss", "--room", "r1", "--minutes", "30")
+	if res.code != 2 || !strings.Contains(res.err, "only in the Cockpit's browser page") {
+		t.Errorf("discuss --minutes 30: exit %d, stderr %q; want a usage error that sends the owner to the browser", res.code, res.err)
 	}
 }

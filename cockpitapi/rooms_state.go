@@ -1,5 +1,7 @@
 package cockpitapi
 
+import "strings"
+
 // The vocabulary of rooms (contract 1.5). Every string here is on the wire; a
 // server sends exactly these and a client compares against them.
 
@@ -72,7 +74,8 @@ const (
 )
 
 // Turn triggers, RoomTurn.Trigger: a seat was mentioned, or the owner forced a
-// turn (RoomOwnerForceTurn).
+// turn (RoomOwnerForceTurn). Contract 1.8 adds no trigger: a discussion turn
+// and a turn of the owner's AllMention have TurnTriggerMention.
 const (
 	TurnTriggerMention = "mention"
 	TurnTriggerOwner   = "owner"
@@ -95,11 +98,71 @@ const OwnerMention = "owner"
 // adds "you", which a person's client may use for the owner). The list is
 // part of the contract; a server refuses each of them (TakeSeatRequest).
 func ReservedHandle(h string) bool {
-	switch h {
-	case OwnerMention, "all", "here", "you":
-		return true
+	for _, r := range reservedHandles {
+		if h == r {
+			return true
+		}
 	}
 	return false
+}
+
+// reservedHandles is the list ReservedHandle and AliasPassesFor read.
+var reservedHandles = []string{OwnerMention, AllMention, HereMention, "you"}
+
+// AllMention and HereMention (contract 1.8, CapabilityRoomsAll) are the wire
+// tokens of the owner's mention of every member: "@all", and "@here", which
+// means exactly the same. Only the owner's message (RoomOwnerSend) uses them.
+// It queues a mention turn for every member of the room that is not muted and
+// has a session to wake (SeatInfo.State would not be SeatStateEmpty), folded
+// into a turn already queued there, as a mention by the owner does: no budget
+// is spent, none in a paused room. RoomMaxMentions does not apply to it
+// (RoomMaxMembers bounds it), and the message's other mentions add nothing
+// beyond it but the notes they make today. RoomMessageRecord.Mentions holds the
+// handles of the members it reached, never AllMention or HereMention. Instead
+// of one system line per queued turn it writes one line that counts them and
+// names, once, the members that have no session.
+//
+// A seat's post that mentions either starts no turn by it and is not refused:
+// its other mentions work as before, and PostRoomResponse.Notes holds one note
+// that only the owner can use it. A server without CapabilityRoomsAll keeps the
+// 1.7 behaviour (both are reserved names that reach no seat).
+const (
+	AllMention  = "all"
+	HereMention = "here"
+)
+
+// AliasPassesFor reports the name that alias would pass for, or "" when it
+// passes for none (contract 1.8, CapabilityRoomsAlias). handles are the
+// handles of every seat other than the one the alias is for, and the handle of
+// every invite that has not ended (rooms_invites.go): an open invite's handle
+// counts exactly like a seat's, in the exact and in the prefix test. It
+// returns:
+//   - the reserved handle r when alias is r or starts with r + "-"
+//     ("owner-helper" passes for owner), for every r ReservedHandle names;
+//   - else the longest h of handles when alias is h or starts with h + "-"
+//     ("claude-ops-2" passes for claude-ops).
+//
+// Names are compared byte for byte as sent; the handle rule a server applies
+// makes them lower case. A server that advertises CapabilityRoomsAlias refuses
+// an alias that passes for a reserved handle with 400, and one that passes for
+// another seat's or an open invite's handle with 409, on RoomOwnerSetAlias and
+// on every TakeSeatRequest alike (a new take too, which a 1.7 server accepted:
+// see the 1.8 paragraph in doc.go), naming the name in the error. The rule is applied when an alias is
+// set, never again later: a handle made afterwards does not undo it, and a take
+// that sends the alias the seat already has is not judged again.
+func AliasPassesFor(alias string, handles []string) string {
+	for _, r := range reservedHandles {
+		if alias == r || strings.HasPrefix(alias, r+"-") {
+			return r
+		}
+	}
+	best := ""
+	for _, h := range handles {
+		if h != "" && len(h) > len(best) && (alias == h || strings.HasPrefix(alias, h+"-")) {
+			best = h
+		}
+	}
+	return best
 }
 
 // Ask states, RoomMessageRecord.Ask: a seat's message that mentions OwnerMention

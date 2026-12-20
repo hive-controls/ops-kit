@@ -45,6 +45,9 @@ func TestSharedLimits(t *testing.T) {
 		{"RoomMaxMentions", RoomMaxMentions, 8},
 		{"RoomMaxTurnBudget", RoomMaxTurnBudget, 30},
 		{"RoomDefaultTurnBudget", RoomDefaultTurnBudget, 6},
+		{"RoomMaxDiscussionMinutes", RoomMaxDiscussionMinutes, 120},
+		{"RoomMaxDiscussionTurns", RoomMaxDiscussionTurns, 60},
+		{"RoomDiscussionAwayMinutes", RoomDiscussionAwayMinutes, 15},
 	} {
 		if c.got != c.want {
 			t.Errorf("%s = %d, want %d", c.name, c.got, c.want)

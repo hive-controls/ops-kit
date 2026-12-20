@@ -137,6 +137,28 @@ const (
 	RoomDefaultTurnBudget = 6
 )
 
+// Discussion limits (contract 1.8, CapabilityRoomsDiscussion; the rules are in
+// rooms_discussion.go). They bound what a server lets a discussion do, not only
+// what a client may send: a server never runs a discussion past them.
+const (
+	// RoomMaxDiscussionMinutes is the largest RoomOwnerRequest.Minutes of
+	// RoomOwnerDiscuss: a discussion ends at most this many minutes after the
+	// action that started or extended it.
+	RoomMaxDiscussionMinutes = 120
+	// RoomMaxDiscussionTurns is the number of turns one discussion makes free
+	// (RoomDiscussion.TurnsUsed): its discussion turns, and the turns a seat's
+	// "@handle" or "@owner" starts while it is active. The turn that reaches it
+	// ends the discussion. The turns the owner starts by name (the mentions of
+	// an owner send, its "@all", a forced turn) are not counted; the discussion
+	// turns an owner's message queues are.
+	RoomMaxDiscussionTurns = 60
+	// RoomDiscussionAwayMinutes is how long a discussion stays on with no word
+	// from the owner: no owner message in the room sent from a human session
+	// (an admin-token send does not count) and no RoomOwnerDiscuss that starts
+	// or extends it.
+	RoomDiscussionAwayMinutes = 15
+)
+
 // NodePushMaxBodyBytes is the largest request body, in bytes on the wire, of
 // one POST RouteFleetNodes (a NodePushRequest): 96 KiB, which is 98304 bytes.
 //

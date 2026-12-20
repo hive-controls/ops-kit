@@ -395,7 +395,61 @@ func roomTitle(d cockpitapi.RoomDetailResponse, self string) string {
 	default:
 		fmt.Fprintf(&sb, memberAsks, lead)
 	}
+	if self == "" {
+		sb.WriteString(discussionState(d.Room.Discussion))
+	}
 	return sb.String()
+}
+
+// discussionEnded says why a discussion ended, by RoomDiscussion.EndedReason.
+var discussionEnded = map[string]string{
+	cockpitapi.DiscussionEndedTime:   "its time ran out",
+	cockpitapi.DiscussionEndedAway:   fmt.Sprintf("no word from you in the browser for %d minutes", cockpitapi.RoomDiscussionAwayMinutes),
+	cockpitapi.DiscussionEndedTurns:  fmt.Sprintf("it reached %d turns", cockpitapi.RoomMaxDiscussionTurns),
+	cockpitapi.DiscussionEndedOff:    "you turned it off",
+	cockpitapi.DiscussionEndedPaused: "the room was paused",
+	cockpitapi.DiscussionEndedClosed: "the room was closed",
+}
+
+// clock is an RFC 3339 time as a seat or a person reads it ("14:20 UTC"), or the
+// text itself, kept to one line, when it is not one.
+func clock(at string) string {
+	t, err := time.Parse(time.RFC3339, at)
+	if err != nil {
+		return redact.OneLine(at)
+	}
+	return t.UTC().Format("15:04 UTC")
+}
+
+// discussionState is a room's discussion for a person watching it (contract
+// 1.8): on, until when, its turns and when the away limit ends it, or why it
+// ended; "" when the room never had one.
+func discussionState(d *cockpitapi.RoomDiscussion) string {
+	switch {
+	case d == nil:
+		return ""
+	case d.EndedReason != "":
+		why := discussionEnded[d.EndedReason]
+		if why == "" {
+			why = redact.OneLine(d.EndedReason)
+		}
+		return fmt.Sprintf("Discussion: ended (%s).\n", why)
+	}
+	line := fmt.Sprintf("Discussion: on until %s, %d of %d turns", clock(d.Until), d.TurnsUsed, cockpitapi.RoomMaxDiscussionTurns)
+	if d.AwayAt != "" {
+		line += fmt.Sprintf("; it ends at %s unless you write in the room from the browser", clock(d.AwayAt))
+	}
+	return line + ".\n"
+}
+
+// DiscussionLine is what every read of a seat says while the room's
+// discussion is active (ReadRoomResponse.Discussion, contract 1.8); "" when
+// none is.
+func DiscussionLine(d *cockpitapi.RoomDiscussion) string {
+	if d == nil || d.EndedReason != "" {
+		return ""
+	}
+	return fmt.Sprintf("Discussion is on until %s: every message reaches every seat; reply only when it adds something, otherwise pass.\n", clock(d.Until))
 }
 
 // memberLines lists the room's members, one line each: the handle, "(you)" for

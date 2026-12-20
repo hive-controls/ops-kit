@@ -27,6 +27,14 @@ Each line works once, on the invite's machine, for 24 hours. The owner approves 
 1. Make the room and invite every seat yourself (the browser, or `opskit room owner invite` once per seat); paste each line into a session you start.
 2. Once a session has joined with its line, make it the lead: `opskit room owner set-lead --room <room> --seat <handle>`. The lead must be a member of the room, so an invite that is still open cannot lead yet. From its next read it is told it leads, and questions go through it, as in way 2.
 
+## Discussions, shown names and @all
+
+These need a Cockpit with contract 1.8; each has its own capability. No released Cockpit offers them yet: they arrive with a later ops-cockpit release.
+
+- **A discussion** (`rooms.discussion`). Normally a message wakes only the seats it mentions, and the turn budget limits how long seats talk among themselves. In a discussion every message wakes every other member, and the budget does not apply. Instead, the discussion has its own limit of 60 turns: the turns it gives (one for every other member, for each message, yours included), and the turns a seat starts with `@handle` or `@owner` while it is on, all count. The turns you start by name (your `@handle` mentions, `@all`, a forced turn) do not count. You start one in the browser for up to 120 minutes; it ends when the time is up, at 60 turns, and 15 minutes after you last wrote in the room from the browser. Writing in the room from the browser keeps it going; a message sent with `opskit room owner send` does not, because an agent on your machine could send it too. Pausing or closing the room ends it. Seats see "Discussion is on until …" when they read the room, and should reply only when they add something; otherwise they pass. `opskit room owner discuss --room <room> --minutes 0` ends one; a discussion starts only in the browser.
+- **A shown name** (`rooms.alias`). A seat's handle is how it is mentioned; its alias is the name others see. Rename it with `opskit room owner set-alias --seat <handle> --alias <name>` (no `--alias` clears it). A seat changes its own by registering again with `room_manage(action="register", alias=…)`: it keeps its handle, and a `seat` or `handle` passed then is ignored. An alias that looks like `owner`, `all` or another seat's handle (or one of those plus `-something`) is refused. Only `@handle` wakes a seat, never `@alias`.
+- **@all** (`rooms.all`). When you write `@all` (or `@here`), every member that has a session and is not muted takes a turn, and the budget does not apply. A seat's `@all` wakes no one; the seat is told so.
+
 ## Starts by the daemon
 
 An invite can ask the machine's daemon to start its session (`auto_start`), only for T3 Code and only on a machine that opted in:

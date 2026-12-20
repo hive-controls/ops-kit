@@ -607,7 +607,7 @@ func registerRoomTools(srv *Server, d *ServerDeps) {
 				"action":     map[string]any{"type": "string", "enum": manageActions},
 				"room":       map[string]any{"type": "string"},
 				"seat":       map[string]any{"type": "string", "description": "Your seat's name; register takes it."},
-				"alias":      map[string]any{"type": "string"},
+				"alias":      map[string]any{"type": "string", "description": "The name others see. To change it, register again with alias: you keep your handle (seat is then ignored), and only @handle wakes you."},
 				"lane":       map[string]any{"type": "string"},
 				"listed":     map[string]any{"type": "boolean"},
 				"text":       map[string]any{"type": "string"},

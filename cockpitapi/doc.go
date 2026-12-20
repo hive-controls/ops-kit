@@ -32,7 +32,8 @@
 //   - The rooms vocabulary (rooms_state.go): turn, room and seat states and
 //     the transcript response; and the owner actions with their request and
 //     reply (rooms_owner.go); invites, the room lead and daemon starts
-//     (rooms_invites.go).
+//     (rooms_invites.go); timed discussions (rooms_discussion.go), the owner's
+//     @all and the alias rule (rooms_state.go).
 //   - The human sign-in request body, SessionRequest (session.go), with the
 //     fixed responses of POST and DELETE RouteSession. The session cookie's
 //     name and attributes are deliberately not part of the contract.
@@ -153,6 +154,30 @@ import "time"
 // FleetMemoryHit.Truncated flag, and corrects comments; no 1.2 request or type
 // changed its JSON.
 //
+// 1.8 adds three capabilities that a server may advertise one by one:
+// CapabilityRoomsDiscussion, timed discussions (rooms_discussion.go:
+// RoomOwnerDiscuss, RoomOwnerRequest.Minutes, RoomDiscussion on RoomSummary and
+// ReadRoomResponse, RoomMaxDiscussionMinutes, RoomMaxDiscussionTurns and
+// RoomDiscussionAwayMinutes); CapabilityRoomsAlias, the owner's
+// RoomOwnerSetAlias (RoomOwnerRequest.Alias) and the alias rule
+// (AliasPassesFor), with a line in each room when an alias changes; and
+// CapabilityRoomsAll, the owner's "@all" (AllMention, HereMention). It states
+// what earlier servers already did: the handle rule of TakeSeatRequest, and
+// that a take by the session that holds a seat keeps its handle and updates
+// its alias. Every JSON change is an addition: no 1.7 request or type changed
+// its JSON. But on a server that advertises the capability, 1.8 changes two
+// answers to 1.7 requests:
+//   - With CapabilityRoomsAlias, a take (TakeSeatRequest) whose Alias passes for
+//     a reserved name or for another seat's handle (AliasPassesFor: for
+//     example "owner-helper", or "claude-2" when a seat "claude" exists) is
+//     refused with 400 or 409, where a 1.7 server accepted it. This holds for a
+//     new take too, so a 1.7 client that registers with such an alias now gets
+//     an error.
+//   - With CapabilityRoomsAll, an owner send (RoomOwnerSend) whose text
+//     contains "@all" or "@here" wakes every member that can answer, where a
+//     1.7 server woke none, and a 1.7 opskit still describes such a send with
+//     its 1.7 wording.
+//
 // 1.7 adds, all additive, behind CapabilityRoomsInvites (rooms_invites.go,
 // docs/adr/0010-room-invites-and-lead.md): invites (InviteSpec, RoomInvite,
 // RequestRoomPayload.Invites and RoomRequestSummary.Invites, request kind
@@ -218,7 +243,7 @@ import "time"
 //     hold (RouteMemory, RouteFleetNodes).
 //   - the wake stream's line ends: LF from a server, LF or CRLF accepted by a
 //     consumer, a lone CR is not a line end (stream.go).
-const ContractVersion = "1.7"
+const ContractVersion = "1.8"
 
 // Mode values reported in Meta.Mode.
 const (
@@ -260,6 +285,18 @@ const (
 	// server that advertises it also advertises CapabilityRooms and
 	// CapabilityRoomsOwner; a 1.6 server does not advertise it.
 	CapabilityRoomsInvites = "rooms.invites"
+	// CapabilityRoomsDiscussion (contract 1.8): timed discussions
+	// (RoomOwnerDiscuss, RoomDiscussion, rooms_discussion.go).
+	CapabilityRoomsDiscussion = "rooms.discussion"
+	// CapabilityRoomsAlias (contract 1.8): RoomOwnerSetAlias, the alias rule
+	// (AliasPassesFor) and the line an alias change writes.
+	CapabilityRoomsAlias = "rooms.alias"
+	// CapabilityRoomsAll (contract 1.8): the owner's "@all" and "@here"
+	// (AllMention).
+	//
+	// A server that advertises any of the three also advertises CapabilityRooms
+	// and CapabilityRoomsOwner; a 1.7 server advertises none of them.
+	CapabilityRoomsAll = "rooms.all"
 )
 
 // Meta describes a running Cockpit server and the contract it implements,

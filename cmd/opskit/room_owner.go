@@ -46,6 +46,8 @@ var ownerFlags = []ownerFlag{
 	{rooms.InMachine, "<id>", "the machine the invited session runs on (default: this one)"},
 	{rooms.InRepo, "<key>", "the repo the invited session works in"},
 	{rooms.InInvite, "<id>", "the invite id (opskit room read <room>)"},
+	{rooms.InMinutes, "<n>", "0 ends the room's discussion (one starts in the browser only)"},
+	{rooms.InAlias, "<name>", "the name others see for the seat; its handle stays"},
 }
 
 func ownerFlagOf(name string) ownerFlag {
@@ -84,6 +86,53 @@ func ownerSynopsis(a rooms.OwnerAction) string {
 	return strings.Join(parts, " ")
 }
 
+// ownerCapabilityHint says which actions need a capability besides rooms.owner,
+// built from the rows of rooms.OwnerActions: "a and b need x; c needs y."
+func ownerCapabilityHint() string {
+	var order []string
+	verbs := map[string][]string{}
+	for _, a := range rooms.OwnerActions {
+		c := a.Capability()
+		if c == "" {
+			continue
+		}
+		if verbs[c] == nil {
+			order = append(order, c)
+		}
+		verbs[c] = append(verbs[c], a.Verb)
+	}
+	parts := make([]string, 0, len(order))
+	for _, c := range order {
+		v, need := verbs[c], "needs"
+		list := v[0]
+		if len(v) > 1 {
+			list, need = strings.Join(v[:len(v)-1], ", ")+" and "+v[len(v)-1], "need"
+		}
+		parts = append(parts, list+" "+need+" "+c)
+	}
+	return strings.Join(parts, "; ") + "."
+}
+
+// wrapWords breaks text into lines of at most width bytes, at spaces.
+func wrapWords(text string, width int) string {
+	var sb strings.Builder
+	n := 0
+	for _, w := range strings.Fields(text) {
+		switch {
+		case n == 0:
+		case n+1+len(w) > width:
+			sb.WriteString("\n")
+			n = 0
+		default:
+			sb.WriteString(" ")
+			n++
+		}
+		sb.WriteString(w)
+		n += len(w)
+	}
+	return sb.String()
+}
+
 // roomOwnerUsage is made from rooms.OwnerActions, the one list of the actions.
 func roomOwnerUsage() string {
 	var sb strings.Builder
@@ -93,8 +142,10 @@ func roomOwnerUsage() string {
 	sb.WriteString("their own terminal: agent tool calls are refused. The Cockpit must offer\n")
 	sb.WriteString("the owner actions (capability rooms.owner). Every action shows what it\n")
 	sb.WriteString("will do and asks you to type yes; close and delete-seat cannot be undone.\n")
-	sb.WriteString("invite, show-invite, revoke-invite and set-lead need rooms.invites. A request\n")
-	sb.WriteString("that asks a daemon to start a session is approved in the browser only.\n\nActions:\n")
+	sb.WriteString(wrapWords(ownerCapabilityHint()+" A request that asks a daemon to start a session is "+
+		"approved in the browser only. A discussion starts in the browser only, so discuss here only "+
+		"ends one (--minutes 0).", 78))
+	sb.WriteString("\n\nActions:\n")
 	for _, a := range rooms.OwnerActions {
 		fmt.Fprintf(&sb, "  %-16s %s\n  %-16s   %s\n", a.Verb, a.Summary, "", ownerSynopsis(a))
 	}
@@ -201,11 +252,11 @@ func runRoomOwnerWithDeps(
 	if misplaced != "" {
 		return usage(fmt.Sprintf("--%s is not an input of %s", misplaced, action.Verb))
 	}
-	if name, v, bad := flagLikeValue(fs, "room", "seat", "name", "purpose", "text", "text-file", "id", "request", "reason", "brief", "machine", "repo", "invite"); bad {
+	if name, v, bad := flagLikeValue(fs, "room", "seat", "name", "purpose", "text", "text-file", "id", "request", "reason", "brief", "machine", "repo", "invite", "alias"); bad {
 		return usage(fmt.Sprintf("--%s needs a value, got %q (another flag?)", name, v))
 	}
 	nums := map[string]int64{}
-	for _, in := range []string{rooms.InBudget, rooms.InSeq, rooms.InTurn} {
+	for _, in := range []string{rooms.InBudget, rooms.InSeq, rooms.InTurn, rooms.InMinutes} {
 		if !flagGiven(fs, in) {
 			continue
 		}
@@ -220,7 +271,7 @@ func runRoomOwnerWithDeps(
 		Room: str(rooms.InRoom), Seat: str(rooms.InSeat), Name: str(rooms.InName), Purpose: *val[rooms.InPurpose],
 		Members: members, Listed: *listed, ID: str(rooms.InID), Seq: int(nums[rooms.InSeq]), TurnID: nums[rooms.InTurn],
 		Request: str(rooms.InRequest), Reason: *val[rooms.InReason], Text: *val[rooms.InText],
-		Invite: str(rooms.InInvite),
+		Invite: str(rooms.InInvite), Alias: str(rooms.InAlias),
 	}
 	if action.Action == cockpitapi.RoomOwnerInvite {
 		req.Invites = []cockpitapi.InviteSpec{{Seat: req.Seat, Brief: *val[rooms.InBrief], MachineID: str(rooms.InMachine), Repo: str(rooms.InRepo)}}
@@ -228,6 +279,10 @@ func runRoomOwnerWithDeps(
 	if flagGiven(fs, rooms.InBudget) {
 		b := int(nums[rooms.InBudget])
 		req.Budget = &b
+	}
+	if flagGiven(fs, rooms.InMinutes) {
+		m := int(nums[rooms.InMinutes])
+		req.Minutes = &m
 	}
 	if action.Takes(rooms.InOff) {
 		on := !*off

@@ -24,6 +24,7 @@ func TestOwnerActionsAreEveryContractActionOnce(t *testing.T) {
 		cockpitapi.RoomOwnerDeleteSeat, cockpitapi.RoomOwnerSetBudget, cockpitapi.RoomOwnerDismiss,
 		cockpitapi.RoomOwnerConfirmRequest, cockpitapi.RoomOwnerDenyRequest,
 		cockpitapi.RoomOwnerInvite, cockpitapi.RoomOwnerShowInvite, cockpitapi.RoomOwnerRevokeInvite, cockpitapi.RoomOwnerSetLead,
+		cockpitapi.RoomOwnerDiscuss, cockpitapi.RoomOwnerSetAlias,
 	}
 	seen := map[string]int{}
 	for _, a := range OwnerActions {
@@ -54,6 +55,16 @@ func TestOwnerActionsAreEveryContractActionOnce(t *testing.T) {
 	}
 }
 
+// Every capability an owner action needs says what it offers, for the refusal on
+// a Cockpit that does not advertise it.
+func TestEveryOwnerCapabilityHasItsOffer(t *testing.T) {
+	for _, a := range OwnerActions {
+		if c := a.Capability(); c != "" && capabilityOffers[c] == "" {
+			t.Errorf("%s needs %s, which has no entry in capabilityOffers", a.Verb, c)
+		}
+	}
+}
+
 func TestOwnerCheckRefusesWhatCannotBeSent(t *testing.T) {
 	ptr := func(n int) *int { return &n }
 	act := func(verb string) OwnerAction {
@@ -78,6 +89,13 @@ func TestOwnerCheckRefusesWhatCannotBeSent(t *testing.T) {
 		{"dismiss", cockpitapi.RoomOwnerRequest{Room: "r", Seq: 3, TurnID: 4}},
 		{"delete-seat", cockpitapi.RoomOwnerRequest{Room: "r"}},
 		{"confirm-request", cockpitapi.RoomOwnerRequest{}},
+		{"discuss", cockpitapi.RoomOwnerRequest{Room: "r"}},
+		{"discuss", cockpitapi.RoomOwnerRequest{Room: "r", Minutes: ptr(-1)}},
+		{"discuss", cockpitapi.RoomOwnerRequest{Room: "r", Minutes: ptr(cockpitapi.RoomMaxDiscussionMinutes + 1)}},
+		{"discuss", cockpitapi.RoomOwnerRequest{Room: "r", Minutes: ptr(30)}},
+		{"set-alias", cockpitapi.RoomOwnerRequest{Alias: "reviewer"}},
+		{"set-alias", cockpitapi.RoomOwnerRequest{Seat: "s", Alias: "owner-helper"}},
+		{"set-alias", cockpitapi.RoomOwnerRequest{Seat: "s", Alias: "all"}},
 	}
 	for _, b := range bad {
 		if err := act(b.verb).Check(b.req); !errors.Is(err, ErrOwnerInput) {
@@ -93,6 +111,9 @@ func TestOwnerCheckRefusesWhatCannotBeSent(t *testing.T) {
 		{"set-budget", cockpitapi.RoomOwnerRequest{Room: "r", Budget: ptr(cockpitapi.RoomMaxTurnBudget)}},
 		{"dismiss", cockpitapi.RoomOwnerRequest{Room: "r", TurnID: 4}},
 		{"pause", cockpitapi.RoomOwnerRequest{Room: "r"}},
+		{"discuss", cockpitapi.RoomOwnerRequest{Room: "r", Minutes: ptr(0)}},
+		{"set-alias", cockpitapi.RoomOwnerRequest{Seat: "s", Alias: "reviewer"}},
+		{"set-alias", cockpitapi.RoomOwnerRequest{Seat: "s"}},
 	}
 	for _, g := range good {
 		if err := act(g.verb).Check(g.req); err != nil {
@@ -185,7 +206,8 @@ func TestOwnerIsSentOnlyToACockpitThatAdvertisesIt(t *testing.T) {
 // Every owner action, not only the ones that cannot be undone, is sent only
 // after confirm said yes to its plan; a nil confirm refuses them all.
 func TestEveryOwnerActionNeedsConfirmation(t *testing.T) {
-	full := newOwnerServer(t, cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner, cockpitapi.CapabilityRoomsInvites)
+	full := newOwnerServer(t, cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner, cockpitapi.CapabilityRoomsInvites,
+		cockpitapi.CapabilityRoomsDiscussion, cockpitapi.CapabilityRoomsAlias)
 	dir := t.TempDir()
 	for _, a := range OwnerActions {
 		req := sampleOwnerRequest(a)
@@ -211,7 +233,8 @@ func TestEveryOwnerActionNeedsConfirmation(t *testing.T) {
 func sampleOwnerRequest(a OwnerAction) cockpitapi.RoomOwnerRequest {
 	b := 3
 	on := true
-	req := cockpitapi.RoomOwnerRequest{Room: "r1", Seat: "alpha", Name: "n", Text: "hi", ID: "own-1", Request: "q1", Budget: &b, On: &on}
+	zero := 0
+	req := cockpitapi.RoomOwnerRequest{Room: "r1", Seat: "alpha", Name: "n", Text: "hi", ID: "own-1", Request: "q1", Budget: &b, On: &on, Minutes: &zero}
 	if a.Action == cockpitapi.RoomOwnerDismiss {
 		req.Seq = 4
 	}
@@ -369,5 +392,61 @@ func TestOwnerInvitePrintsTheStartLine(t *testing.T) {
 	}
 	if srv.bodies[0] != `{"invites":[{"machine_id":"m-1","seat":"alpha"}],"room":"r1","seat":"alpha"}` {
 		t.Errorf("invite sent %s", srv.bodies[0])
+	}
+}
+
+// The 1.8 actions are refused with nothing sent on a Cockpit without their
+// capability, each naming it, and sent on one with it.
+func TestOwnerContract18ActionsNeedTheirCapability(t *testing.T) {
+	zero := 0
+	cases := []struct {
+		verb, capability string
+		req              cockpitapi.RoomOwnerRequest
+	}{
+		{"discuss", cockpitapi.CapabilityRoomsDiscussion, cockpitapi.RoomOwnerRequest{Room: "r1", Minutes: &zero}},
+		{"set-alias", cockpitapi.CapabilityRoomsAlias, cockpitapi.RoomOwnerRequest{Seat: "alpha", Alias: "reviewer"}},
+	}
+	old := newOwnerServer(t, cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner, cockpitapi.CapabilityRoomsInvites)
+	for _, c := range cases {
+		a, _ := FindOwnerAction(c.verb)
+		dir := t.TempDir()
+		if _, err := Owner(context.Background(), old.client(dir), dir, a, c.req, yes); err == nil || !strings.Contains(err.Error(), c.capability) {
+			t.Errorf("%s on a 1.7 Cockpit: %v, want a refusal naming %s", c.verb, err, c.capability)
+		}
+		cur := newOwnerServer(t, cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner, c.capability)
+		dir = t.TempDir()
+		if _, err := Owner(context.Background(), cur.client(dir), dir, a, c.req, yes); err != nil || len(cur.calls) != 1 {
+			t.Errorf("%s on a Cockpit with %s: %v, calls %v", c.verb, c.capability, err, cur.calls)
+		}
+	}
+	if len(old.calls) != 0 {
+		t.Errorf("1.8 actions reached a 1.7 Cockpit: %v", old.calls)
+	}
+}
+
+// A send that mentions @all says what @all does: every member takes a turn on
+// a Cockpit with rooms.all, and on one without it, that @all wakes no one.
+func TestOwnerSendPlanSaysWhatAllDoes(t *testing.T) {
+	send, _ := FindOwnerAction("send")
+	req := cockpitapi.RoomOwnerRequest{Room: "r1", ID: "own-1", Text: "@all and @beta: please read"}
+	for _, c := range []struct {
+		caps []string
+		want string
+	}{
+		{[]string{cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner, cockpitapi.CapabilityRoomsAll}, "It mentions @all: every member of the room that has a session and is not muted takes a turn."},
+		{[]string{cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner}, "This Cockpit does not offer @all (capability rooms.all): @all and @here wake no one."},
+	} {
+		srv := newOwnerServer(t, c.caps...)
+		dir := t.TempDir()
+		var shown []string
+		_, _ = Owner(context.Background(), srv.client(dir), dir, send, req, func(p []string) bool { shown = p; return false })
+		got := strings.Join(shown, "\n")
+		if !strings.Contains(got, c.want) || !strings.Contains(got, "It mentions @beta:") || strings.Contains(got, "@all,") {
+			t.Errorf("caps %v: plan\n%s\nwant %q and @beta listed alone", c.caps, got, c.want)
+		}
+	}
+	here := cockpitapi.RoomOwnerRequest{Room: "r1", ID: "own-2", Text: "@here look"}
+	if got := strings.Join(send.Plan(here, nil, nil), "\n"); !strings.Contains(got, "It mentions @all") || strings.Contains(got, "no turn starts") {
+		t.Errorf("@here plan: %q, want it read as @all", got)
 	}
 }
