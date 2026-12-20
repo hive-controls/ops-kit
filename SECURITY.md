@@ -57,7 +57,7 @@ If you find a command that gets past the floor, please report it privately as ab
 Each part below says what is protected, how the check decides, and what is not covered.
 ### Details: commands only a person can run
 
-**What is protected.** Four commands grant what the floor withholds: `opskit override`, `opskit hook trust`, `opskit git-gate trust` (including `--policy`) and `opskit fleet trust`. An override they mint is single use and bound to one rule and one action. A fifth, `opskit room owner`, acts as the owner of a Cockpit's rooms with the admin token, in every one of its actions; it is one of the human-only commands and has the same checks. A sixth, `opskit approvals trust`, switches [phone approval](#phone-approval-built-off-and-unable-to-approve) on and lists the rules a phone may approve; it has the same checks too.
+**What is protected.** Four commands grant what the floor withholds: `opskit override`, `opskit hook trust`, `opskit git-gate trust` (including `--policy`) and `opskit fleet trust`. An override they mint is single use and bound to one rule and one action. A fifth, `opskit room owner`, acts as the owner of a Cockpit's rooms with the admin token, in every one of its actions; it is one of the human-only commands and has the same checks. A sixth, `opskit approvals trust`, switches [phone approval](#phone-approval-built-off-and-unable-to-approve) on and lists the rules a phone may approve, or with `--off` switches it off; it has the same checks too.
 
 **How it decides.** An agent tool call (rule `override-tamper`, permanent):
 
@@ -207,7 +207,7 @@ The same file names anywhere else, such as a test fixture, are allowed.
 A write is denied when the place is not known (a path behind a variable the hook cannot resolve, or a relative path after `cd` or `pushd` earlier in the same command) and:
 
 - its name is one of these names, a short name, or a glob that can match one;
-- its path has a folder named `approvals` in it, or an earlier `cd` in the same command went into one (this also denies such a write in an unrelated folder of that name); or
+- its text names the data directory's `approvals` folder (a folder named `approvals` right under text that names the data directory), or an earlier `cd` in the same command went into that folder, or into the data directory and the path is relative into `approvals`. A folder named `approvals` anywhere else is an ordinary folder; or
 - its text names the data directory: its last two path names, or a variable that leads to it, such as `$OPSKIT_DATA_DIR` or `$XDG_DATA_HOME/ops-kit`.
 
 Reading is denied only for these files in the data directory, also through a glob there that can match one.
@@ -220,18 +220,23 @@ Reading is denied only for these files in the data directory, also through a glo
 - A write of a guard file name after `cd` into the data directory in an earlier command, when the harness does not report that directory as the working directory.
 - A read of a bare name after `cd` in the same command. It is judged by its text.
 - A file name produced by command substitution or by another program.
-- Deleting a parent of the data directory. That only deletes approvals, and `destructive-fs` judges it.
+- Deleting a parent of the data directory, which `destructive-fs` judges, or deleting or moving the data directory by a relative name after a `cd` into its parent (`cd <data>/.. && rm -rf data`), which is not refused at all. Either deletes the approvals and the phone-approval files with it.
 
 ## Phone approval: built, off and unable to approve
 
 [ADR-0008](docs/adr/0008-remote-approval-queue.md) describes letting a person approve one exact refused command from a phone. This version holds only the part that runs on the machine, and nothing can be approved by phone.
 
-- It is off unless a person runs `opskit approvals trust` in their own terminal (the checks in [commands only a person can run](#details-commands-only-a-person-can-run)). That writes `approvals-trust.json` in the data directory: phone approval switched on, and the rules a phone may approve (none by default).
+- It is off unless a person runs `opskit approvals trust` in their own terminal (the checks in [commands only a person can run](#details-commands-only-a-person-can-run)). That writes `approvals-trust.json` in the data directory: phone approval switched on, and the rules a phone may approve (none by default). `opskit approvals trust --off` switches it off again, behind the same checks; deleting the file does too. An agent may not run any form of `opskit approvals trust`.
 - No phone can be enrolled and no phone's answer can be checked, so phone approval is never `armed`. `opskit doctor` and `opskit approvals status` report `absent` (no trust file) or `present-inert`, with the reason. A harness without opskit's hook is reported `absent`.
-- With no trust file, every refusal is exactly what it was before. With one, a refusal gains one line saying why phone approval is not offered. The call is still refused, and the terminal override is still printed in full.
+- With no trust file, every refusal is what it was before, with one exception: the refusal of a write to the guard's own files also names `opskit approvals trust` among the commands only a person runs. The new refusals are an agent running `opskit approvals trust`, and writes to the trust file and to the `approvals` folder in the data directory. With a trust file, a refusal gains one line saying why phone approval is not offered. The call is still refused, and the terminal override is still printed in full.
 - Some rules can never be approved by phone, whatever the trust file says: every permanent rule, `analysis-budget`, `unparsed-shell`, `indirect-shell-exec` and `pipe-to-shell`. A trust file that lists one is not used at all.
-- When a later version can approve, it will offer only a command that is plain text: printable ASCII, at most 1,024 bytes, simple commands joined by `&&`, `||` or `;`, with no variable, substitution, redirection or glob, and no command that runs other text. It also needs a harness session it can name, and it allows one request at a time, at most 10 an hour, none within 15 minutes after a refusal of the same command. A machine whose daemon starts agent sessions, or takes relay turns from a Cockpit, is never offered: this version cannot tell those sessions from a person's.
-- The trust file and the `approvals` folder are guard files ([limit 9](#details-the-guards-files-limit-9)).
+- When a later version can approve, it will offer only a command a person can read whole on a small screen and that the floor read whole:
+  - plain text: printable ASCII, at most 1,024 bytes, no space at either end and never two in a row, each word at most 128 bytes; simple commands joined by `&&`, `||` or `;`, with no variable, substitution, redirection or glob;
+  - made only of the commands the rules a phone may approve judge. In bash: `git`, `rm`, `rmdir`, `del`, `rd`, `dd`, `chmod`, `chown`, `mkfs` (without `-t`) and its variants, and `format`. In PowerShell: `git`, `Remove-Item` and its aliases, `Format-Volume` and `Clear-Disk`. `git` takes no option before its subcommand, which must be `add`, `commit`, `push`, `reset`, `clean`, `checkout`, `restore`, `switch`, `branch`, `stash` or `worktree`, without the options that run a program or open an editor or a prompt (such as `push --receive-pack` or `commit --edit`). Any other command is refused, so nothing that runs other text, changes folder or changes later commands gets through;
+  - and only when the terminal prints a complete override command for every finding: what the terminal cannot release, a phone may not.
+
+  It also needs a harness session it can name, and it allows one request at a time, at most 10 an hour, none within 15 minutes after a refusal of the same command. A machine whose daemon starts agent sessions, or takes relay turns from a Cockpit, is never offered: this version cannot tell those sessions from a person's.
+- The trust file and the `approvals` folder are guard files ([limit 9](#details-the-guards-files-limit-9)). An agent can still remove both by deleting the data directory from its parent after a `cd`, which limit 9 does not cover. They are read only when they are regular files within a size cap, and a request file in the inbox never carries a decision.
 
 ## What is in scope
 
