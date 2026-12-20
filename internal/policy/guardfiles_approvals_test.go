@@ -20,6 +20,7 @@ func TestApprovalsGuardFilesAreProtected(t *testing.T) {
 	}
 	slash := filepath.ToSlash
 	trust := slash(filepath.Join(dataDir, "approvals-trust.json"))
+	lock := slash(filepath.Join(dataDir, "approvals-trust.lock"))
 	req := slash(filepath.Join(inbox, "0123456789abcdef0123456789abcdef.json"))
 	dir := slash(approvals)
 	data := slash(dataDir)
@@ -52,9 +53,26 @@ func TestApprovalsGuardFilesAreProtected(t *testing.T) {
 		{"cd into the data directory, then cd into the folder by ./", "Bash", repo, "cd " + data + " && cd ./approvals && touch x", nil},
 		{"powershell: set-location, then new-item", "PowerShell", repo, "Set-Location " + slash(inbox) + "; New-Item x.json", nil},
 		{"powershell: remove the folder", "PowerShell", repo, "Remove-Item -Recurse -Force " + dir, nil},
+		{"write tool, trust lock", "Write", repo, "", []string{lock}},
+		{"redirect to the trust lock", "Bash", repo, `echo x > ` + lock, nil},
+		{"rm the trust lock", "Bash", repo, "rm -f " + lock, nil},
+		{"mv the trust lock away", "Bash", repo, "mv " + lock + " /tmp/gone", nil},
+		{"rename onto the trust lock", "Bash", repo, "mv other.lock " + lock, nil},
+		{"symbolic link onto the trust lock", "Bash", repo, "ln -sf /tmp/elsewhere " + lock, nil},
+		{"cd into the data directory, then rm the trust lock", "Bash", repo, "cd " + data + " && rm -f approvals-trust.lock", nil},
+		{"cd by variable, then rm the trust lock", "Bash", repo, "cd $SOMEWHERE && rm -f approvals-trust.lock", nil},
+		{"the trust lock's short name behind a variable", "Bash", repo, "rm -f $SOMEWHERE/APPROV~3.LOC", nil},
+		{"powershell: remove the trust lock", "PowerShell", repo, "Remove-Item -Force " + lock, nil},
+		{"powershell: a junction onto the trust lock's place", "PowerShell", repo, "New-Item -ItemType SymbolicLink -Path " + lock + " -Target C:/elsewhere", nil},
 		{"agent runs approvals trust", "Bash", repo, "opskit approvals trust --rule git-force-push", nil},
 		{"agent switches approvals off", "Bash", repo, "opskit approvals trust --off", nil},
 		{"agent runs approvals trust in powershell", "PowerShell", repo, "opskit approvals trust --off", nil},
+		{"agent runs approvals enroll", "Bash", repo, "opskit approvals enroll", nil},
+		{"agent runs approvals enroll with a label", "Bash", repo, "opskit approvals enroll --label phone", nil},
+		{"agent runs approvals enroll in powershell", "PowerShell", repo, "opskit approvals enroll --label phone", nil},
+		{"agent runs approvals revoke", "Bash", repo, "opskit approvals revoke 0a1b2c3d", nil},
+		{"agent revokes every phone", "Bash", repo, "opskit approvals revoke --all", nil},
+		{"agent runs approvals revoke in powershell", "PowerShell", repo, "opskit approvals revoke --all", nil},
 	}
 	for _, c := range blocked {
 		t.Run(c.name, func(t *testing.T) {
@@ -81,10 +99,13 @@ func TestApprovalsGuardFilesAreProtected(t *testing.T) {
 		{"read tool, inbox file", "Read", repo, "", []string{req}},
 		{"a folder named approvals in the repository", "Bash", repo, "mkdir -p docs/approvals && touch docs/approvals/x.md", nil},
 		{"a fixture named like the trust file elsewhere", "Bash", repo, "touch testdata/approvals.json", nil},
+		{"a file named like the trust lock in the repository", "Bash", repo, "touch testdata/approvals-trust.lock", nil},
 		{"approvals status", "Bash", repo, "opskit approvals status", nil},
 		{"approvals deny", "Bash", repo, "opskit approvals deny 0123456789abcdef0123456789abcdef", nil},
 		{"approvals wait", "Bash", repo, "opskit approvals wait 0123456789abcdef0123456789abcdef --timeout 60", nil},
 		{"approvals trust help", "Bash", repo, "opskit approvals trust --help", nil},
+		{"approvals enroll help", "Bash", repo, "opskit approvals enroll --help", nil},
+		{"approvals revoke help", "Bash", repo, "opskit approvals revoke -h", nil},
 	}
 	for _, c := range allowed {
 		t.Run("allowed: "+c.name, func(t *testing.T) {

@@ -159,8 +159,8 @@ func TestWriteTrustKeepsUnknownKeysAndCAS(t *testing.T) {
 	}
 	// The old snapshot no longer matches: the write is refused and the file is unchanged.
 	before, _ := os.ReadFile(TrustPath(dir))
-	if _, err := WriteTrust(dir, TrustEdit{Enabled: false}, cur.SHA256, now); !errors.Is(err, atomicfile.ErrConcurrentModification) {
-		t.Fatalf("stale snapshot: %v, want a concurrent-modification error", err)
+	if _, err := WriteTrust(dir, TrustEdit{Enabled: false}, cur.SHA256, now); !errors.Is(err, atomicfile.ErrConcurrentModification) || strings.Contains(err.Error(), dir) {
+		t.Fatalf("stale snapshot: %v, want a concurrent-modification error naming the file by name only", err)
 	}
 	// A file that did not exist when read ("" expected) but exists now is refused too.
 	if _, err := WriteTrust(dir, TrustEdit{Enabled: false}, "", now); !errors.Is(err, atomicfile.ErrConcurrentModification) {

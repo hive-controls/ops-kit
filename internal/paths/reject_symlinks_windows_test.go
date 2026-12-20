@@ -3,60 +3,13 @@
 package paths
 
 import (
-	"encoding/binary"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"unicode/utf16"
 
-	"golang.org/x/sys/windows"
+	"github.com/hive-controls/ops-kit/internal/paths/pathstest"
 )
-
-// makeJunction makes link, an empty folder, into a junction to target. It needs no administrator rights and
-// starts no program: it writes the same mount point reparse data that "mklink /J" writes.
-func makeJunction(link, target string) error {
-	if err := os.Mkdir(link, 0o755); err != nil {
-		return err
-	}
-	name, err := windows.UTF16PtrFromString(link)
-	if err != nil {
-		return err
-	}
-	h, err := windows.CreateFile(name, windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING,
-		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
-	if err != nil {
-		os.Remove(link)
-		return err
-	}
-	defer windows.CloseHandle(h)
-	sub := utf16.Encode([]rune(`\??\` + target))
-	printName := utf16.Encode([]rune(target))
-	pathBytes := (len(sub) + 1 + len(printName) + 1) * 2
-	buf := make([]byte, 8+8+pathBytes)
-	binary.LittleEndian.PutUint32(buf[0:], windows.IO_REPARSE_TAG_MOUNT_POINT)
-	binary.LittleEndian.PutUint16(buf[4:], uint16(8+pathBytes))
-	binary.LittleEndian.PutUint16(buf[8:], 0)                       // substitute name offset
-	binary.LittleEndian.PutUint16(buf[10:], uint16(len(sub)*2))     // substitute name length
-	binary.LittleEndian.PutUint16(buf[12:], uint16((len(sub)+1)*2)) // print name offset
-	binary.LittleEndian.PutUint16(buf[14:], uint16(len(printName)*2))
-	at := 16
-	for _, u := range sub {
-		binary.LittleEndian.PutUint16(buf[at:], u)
-		at += 2
-	}
-	at += 2
-	for _, u := range printName {
-		binary.LittleEndian.PutUint16(buf[at:], u)
-		at += 2
-	}
-	var n uint32
-	err = windows.DeviceIoControl(h, windows.FSCTL_SET_REPARSE_POINT, &buf[0], uint32(len(buf)), nil, 0, &n, nil)
-	if err != nil {
-		os.Remove(link)
-	}
-	return err
-}
 
 // TestRejectSymlinksJunction: a junction is refused where a symbolic link is, except as the root the caller chose.
 func TestRejectSymlinksJunction(t *testing.T) {
@@ -69,7 +22,7 @@ func TestRejectSymlinksJunction(t *testing.T) {
 		}
 	}
 	jct := filepath.Join(root, "approvals")
-	if err := makeJunction(jct, other); err != nil {
+	if err := pathstest.MakeJunction(jct, other); err != nil {
 		t.Skipf("the system refused to make a junction here: %v", err)
 	}
 	// Go must report it as the irregular kind this check relies on.
@@ -77,7 +30,7 @@ func TestRejectSymlinksJunction(t *testing.T) {
 		t.Fatalf("junction Lstat mode = %v, %v; want irregular and not a symlink", info, err)
 	}
 	rootJct := filepath.Join(base, "moved")
-	if err := makeJunction(rootJct, root); err != nil {
+	if err := pathstest.MakeJunction(rootJct, root); err != nil {
 		t.Skipf("the system refused to make a second junction here: %v", err)
 	}
 	const want = "it is a junction or other redirect, not a plain folder"

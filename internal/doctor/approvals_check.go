@@ -53,11 +53,18 @@ func runApprovalsCheck(ctx context.Context, adapters []harness.HarnessAdapter, t
 	if why != "" {
 		res.Details["reason"] = why
 	}
+	phones, phoneSummary := credentialDetails(t)
+	if t.Present && err == nil {
+		res.Details["credentials"] = phones
+	}
 	msg := "phone approval is " + string(state)
 	if state == approvals.StateAbsent {
 		msg += ": not set up on this machine (nothing can be approved by phone)"
 	} else if why != "" {
 		msg += ": " + why
+	}
+	if phoneSummary != "" {
+		msg += "; " + phoneSummary
 	}
 	if len(notInstalled) > 0 {
 		msg += fmt.Sprintf("; absent for %s (opskit's PreToolUse hook is not installed)", strings.Join(notInstalled, ", "))
@@ -71,4 +78,45 @@ func runApprovalsCheck(ctx context.Context, adapters []harness.HarnessAdapter, t
 		res.Hint = "fix or remove " + approvals.TrustPath(dataDir) + "; while it cannot be read, nothing is offered for phone approval"
 	}
 	return res
+}
+
+// credentialDetails lists the enrolled passkeys for the details (label, short id, algorithm, when, revoked or not)
+// and says in a few words how many there are.
+func credentialDetails(t approvals.Trust) ([]map[string]any, string) {
+	var out []map[string]any
+	active, revoked, unreadable, duplicate := 0, 0, 0, 0
+	for _, e := range t.CredentialEntries() {
+		if e.Err != nil {
+			unreadable++
+			out = append(out, map[string]any{"error": e.Err.Error()})
+			continue
+		}
+		c := e.Credential
+		switch {
+		case e.Duplicate:
+			duplicate++ // an id in more than one entry approves nothing
+		case c.Revoked():
+			revoked++
+		default:
+			active++
+		}
+		out = append(out, map[string]any{
+			"label": c.Label, "id": c.ShortID(), "algorithm": approvals.AlgName(c.Alg), "enrolled_at": c.EnrolledAt,
+			"revoked": c.Revoked(), "revoked_at": c.RevokedAt, "backup_eligible": c.Flags.BackupEligible, "duplicate": e.Duplicate,
+		})
+	}
+	if !t.Present || len(out) == 0 {
+		return out, ""
+	}
+	parts := []string{fmt.Sprintf("%d phone(s) enrolled", active)}
+	if revoked > 0 {
+		parts = append(parts, fmt.Sprintf("%d revoked", revoked))
+	}
+	if unreadable > 0 {
+		parts = append(parts, fmt.Sprintf("%d unreadable", unreadable))
+	}
+	if duplicate > 0 {
+		parts = append(parts, fmt.Sprintf("%d duplicate", duplicate))
+	}
+	return out, strings.Join(parts, ", ")
 }

@@ -1,0 +1,27 @@
+{
+ "about": "Enrolment code and key fingerprint vectors for opskit phone approval (ADR-0008). code = lower-case hex of the first 4 bytes of SHA-256( LP(domain) || LP(reg_challenge, 32 raw bytes) || LP(spki, DER as delivered) ), LP = 4-byte big-endian length then the bytes. fingerprint = SHA-256(spki) in lower-case hex, groups of 4 separated by one space.",
+ "domain": "opskit-approval-enrol-code/v1",
+ "vectors": [
+  {
+   "alg": "ES256",
+   "reg_challenge_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "spki_hex": "3059301306072a8648ce3d020106082a8648ce3d03010703420004515c3d6eb9e396b904d3feca7f54fdcd0cc1e997bf375dca515ad0a6c3b4035f4536be3a50f318fbf9a5475902a221502bef0d57e08c53b2cc0a56f17d9f9354",
+   "code": "6202b371",
+   "fingerprint": "f1d5 9449 b727 165d e732 bf28 3338 122b 9962 8a61 5918 fedc 67d8 78ff fcf4 7da7"
+  },
+  {
+   "alg": "EdDSA",
+   "reg_challenge_hex": "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+   "spki_hex": "302a300506032b65700321002543b92ff1095511476adc8369db6ddc933665a11978dda1404ee1066ca9559d",
+   "code": "ecdc3314",
+   "fingerprint": "788d e509 6f8b 530e ef97 a401 5cff b7cf eb26 0c23 795b 846b f811 2682 a93b 1101"
+  },
+  {
+   "alg": "RS256",
+   "reg_challenge_hex": "c7f5394dd62ce6b7370aee9ca7995ad7178315bdad008370a6fad71ea6b4efc3",
+   "spki_hex": "30820122300d06092a864886f70d01010105000382010f003082010a0282010100cbb39283f89a3b3b5c36ea7bccf280ef1d055415e0c542181516063ecd1fb84dbb5a8e3857346c59306f8e6277a4dac51103bd3487a521cf79bc2bddc05368c395c92b4d2ab409857dbad0f8cbabd34597a6634db2bfe2d3478b17b543c90c1c6e237b5324eb6cb28950671510f1e03a6b5fd28063f01f74073c692e4d5cfa99bdb795ace9a96d5d1e0ab7278b9b17f7abb6ab5c86289db6144d19dc8558af43cc01bceed8b6fd64e1a9ceaa2ab3c0b858fb9d219d291c6d0d4ef605389ce2e40ccfcd22a27274d83601b51da40e8cc476157bbf2d2e30ac9921d6c0653fca5f7f844993fbf935cb4884ace0cc9c10498656b605b001c518eea3cce78549c5610203010001",
+   "code": "85582f80",
+   "fingerprint": "20b7 3c5b 368d ed2b 5742 2898 0506 eb40 5631 5357 5b6b 67ae 1539 6900 d1d4 88f8"
+  }
+ ]
+}
