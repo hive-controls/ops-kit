@@ -85,6 +85,77 @@ func TestRenderTaskSchedulerXMLGolden(t *testing.T) {
 	}
 }
 
+// TestTaskSchedulerStartsDaemonWithoutWindow pins the Windows login task to the
+// headless console host. A task that names opskit.exe as its command opens a
+// console window, and closing that window stops the daemon.
+func TestTaskSchedulerStartsDaemonWithoutWindow(t *testing.T) {
+	t.Parallel()
+
+	const bin = `C:\Program Files\ops kit\opskit.exe`
+	const dataDir = `C:\Users\example\AppData\Local\ops-kit`
+	out, err := RenderTaskSchedulerXML(ServiceSpec{BinaryPath: bin, DataDir: dataDir, PollSeconds: 20})
+	if err != nil {
+		t.Fatalf("RenderTaskSchedulerXML: %v", err)
+	}
+	var doc taskDocument
+	if err := xml.Unmarshal(decodeTaskSchedulerXMLBytes([]byte(out)), &doc); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if got, want := doc.Actions.Exec.Command, `%SystemRoot%\System32\conhost.exe`; got != want {
+		t.Fatalf("Command = %q, want %q (opskit.exe as the command opens a console window)", got, want)
+	}
+	if got, want := doc.Actions.Exec.Arguments, `--headless "C:\Program Files\ops kit\opskit.exe" daemon run --poll-seconds 20`; got != want {
+		t.Fatalf("Arguments = %q, want %q", got, want)
+	}
+
+	if _, err := RenderTaskSchedulerXML(ServiceSpec{BinaryPath: `C:\bin\a"b.exe`}); err == nil {
+		t.Fatal("expected an error for a double quote in BinaryPath")
+	}
+
+	// InspectManifest reads the binary from the console host's arguments, and
+	// marks a task in the old form (opskit.exe as the command) as opening a window.
+	oldDoc := doc
+	oldDoc.Actions.Exec.Command = bin
+	oldDoc.Actions.Exec.Arguments = "daemon run --poll-seconds 15"
+	oldBody, err := xml.MarshalIndent(oldDoc, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name        string
+		content     string
+		opensWindow bool
+	}{
+		{"headless", out, false},
+		{"old_form", taskXMLHeader + string(oldBody) + "\n", true},
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, WindowsTaskName+".xml"), encodeTaskSchedulerXMLBytes(tc.content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		info, err := InspectManifest(Options{TargetOS: "windows", ManifestDir: dir})
+		if err != nil || !info.Installed || info.BinaryPath != bin || info.DataDir != dataDir || info.OpensConsoleWindow != tc.opensWindow {
+			t.Fatalf("%s: InspectManifest = %+v, %v; want binary %q, data dir %q, OpensConsoleWindow=%t", tc.name, info, err, bin, dataDir, tc.opensWindow)
+		}
+	}
+
+	for _, tc := range []struct {
+		command, args, wantBin string
+		wantHeadless           bool
+	}{
+		{`C:\Windows\System32\CONHOST.EXE`, `--headless C:\bin\opskit.exe daemon run`, `C:\bin\opskit.exe`, true},
+		{`%SystemRoot%\System32\conhost.exe`, `"C:\bin\opskit.exe" daemon run`, `%SystemRoot%\System32\conhost.exe`, false},
+		{`%SystemRoot%\System32\conhost.exe`, `--headless "C:\bin\opskit.exe daemon run`, `%SystemRoot%\System32\conhost.exe`, false},
+		{`%SystemRoot%\System32\conhost.exe`, `--headless`, `%SystemRoot%\System32\conhost.exe`, false},
+		{`C:\bin\opskit.exe`, `daemon run`, `C:\bin\opskit.exe`, false},
+	} {
+		bin, headless := taskExecBinary(taskExec{Command: tc.command, Arguments: tc.args})
+		if bin != tc.wantBin || headless != tc.wantHeadless {
+			t.Fatalf("taskExecBinary(%q, %q) = (%q, %t), want (%q, %t)", tc.command, tc.args, bin, headless, tc.wantBin, tc.wantHeadless)
+		}
+	}
+}
+
 func TestRenderXMLEscapingAndRoundTrip(t *testing.T) {
 	t.Parallel()
 
@@ -133,7 +204,7 @@ func TestRenderXMLEscapingAndRoundTrip(t *testing.T) {
 	}
 
 	winSpec := ServiceSpec{
-		BinaryPath: `C:\Users\example\A&B <Tools>\opskit "v2".exe`,
+		BinaryPath: `C:\Users\example\A&B <Tools>\opskit v2.exe`,
 		DataDir:    `C:\Users\example\AppData\Local\ops&kit <1>`,
 	}
 	winOut, err := RenderTaskSchedulerXML(winSpec)
@@ -144,8 +215,8 @@ func TestRenderXMLEscapingAndRoundTrip(t *testing.T) {
 	if err := xml.Unmarshal(decodeTaskSchedulerXMLBytes([]byte(winOut)), &parsedTask); err != nil {
 		t.Fatalf("task xml.Unmarshal round-trip failed: %v\n%s", err, winOut)
 	}
-	if parsedTask.Actions.Exec.Command != winSpec.BinaryPath {
-		t.Fatalf("round-trip Command=%q, want %q", parsedTask.Actions.Exec.Command, winSpec.BinaryPath)
+	if bin, headless := taskExecBinary(parsedTask.Actions.Exec); bin != winSpec.BinaryPath || !headless {
+		t.Fatalf("round-trip binary=%q headless=%t, want %q headless", bin, headless, winSpec.BinaryPath)
 	}
 	if parsedTask.Actions.Exec.WorkingDirectory != winSpec.DataDir {
 		t.Fatalf("round-trip WorkingDirectory=%q, want %q", parsedTask.Actions.Exec.WorkingDirectory, winSpec.DataDir)

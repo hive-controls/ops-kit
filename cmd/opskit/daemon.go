@@ -164,6 +164,8 @@ func runDaemonRun(args []string, stdout, stderr io.Writer) (code int) {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	ctx, stopFollowing := daemon.FollowConsoleHost(ctx)
+	defer stopFollowing()
 
 	if err := d.Run(ctx, *once); err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintf(stderr, "opskit daemon: %v\n", err)

@@ -41,6 +41,13 @@ const (
 	plistDoctype  = "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
 	taskXMLNS     = "http://schemas.microsoft.com/windows/2004/02/mit/task"
 	taskXMLHeader = "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n"
+
+	// windowsConsoleHost starts the daemon on Windows. Started with --headless,
+	// the system console host gives the daemon a console that has no window, so
+	// there is nothing for the user to close by accident. The login task names
+	// it, not opskit.exe: a console program started directly by Task Scheduler
+	// gets a visible console window, and closing that window stops it.
+	windowsConsoleHost = `%SystemRoot%\System32\conhost.exe`
 )
 
 // ErrServiceNotInstalled indicates the daemon service manifest or scheduled task is not installed.
@@ -241,6 +248,10 @@ type ManifestInfo struct {
 	// DataDir is the data directory the unit names, or "" when it names none.
 	DataDir   string
 	Installed bool
+	// OpensConsoleWindow is true for a Windows login task that starts opskit.exe
+	// directly, as opskit did before it used the headless console host: that task
+	// opens a console window, and closing the window stops the daemon.
+	OpensConsoleWindow bool
 }
 
 // InspectManifest reads the installed service manifest directly from disk (with
@@ -277,12 +288,15 @@ func InspectManifest(opts Options) (ManifestInfo, error) {
 		info.DataDir = parseSystemdDataDir(raw)
 		return info, nil
 	case "windows":
-		var perr error
-		info.BinaryPath, perr = parseTaskSchedulerBinaryPath(raw)
-		if perr == nil {
-			info.DataDir, perr = parseTaskSchedulerDataDir(raw)
+		var doc taskDocument
+		if err := xml.Unmarshal(decodeTaskSchedulerXMLBytes(raw), &doc); err != nil {
+			return info, fmt.Errorf("parse task scheduler xml: %w", err)
 		}
-		return info, perr
+		var headless bool
+		info.BinaryPath, headless = taskExecBinary(doc.Actions.Exec)
+		info.OpensConsoleWindow = !headless
+		info.DataDir = strings.TrimSpace(doc.Actions.Exec.WorkingDirectory)
+		return info, nil
 	default:
 		return info, fmt.Errorf("service: unsupported target OS %q", mgr.TargetOS())
 	}
@@ -521,20 +535,33 @@ func parseSystemdBinaryPath(raw []byte) (string, error) {
 	return bin, nil
 }
 
-func parseTaskSchedulerBinaryPath(raw []byte) (string, error) {
-	var doc taskDocument
-	if err := xml.Unmarshal(decodeTaskSchedulerXMLBytes(raw), &doc); err != nil {
-		return "", fmt.Errorf("parse task scheduler xml: %w", err)
+// taskExecBinary returns the opskit binary a login task starts, and whether the
+// task starts it through the headless console host. A task written before opskit
+// used the console host names the binary as its command.
+func taskExecBinary(e taskExec) (binary string, headless bool) {
+	command := strings.TrimSpace(e.Command)
+	if !strings.EqualFold(path.Base(strings.ReplaceAll(command, `\`, "/")), "conhost.exe") {
+		return command, false
 	}
-	return strings.TrimSpace(doc.Actions.Exec.Command), nil
-}
-
-func parseTaskSchedulerDataDir(raw []byte) (string, error) {
-	var doc taskDocument
-	if err := xml.Unmarshal(decodeTaskSchedulerXMLBytes(raw), &doc); err != nil {
-		return "", fmt.Errorf("parse task scheduler xml: %w", err)
+	rest, ok := strings.CutPrefix(strings.TrimSpace(e.Arguments), "--headless")
+	if !ok {
+		return command, false
 	}
-	return strings.TrimSpace(doc.Actions.Exec.WorkingDirectory), nil
+	rest = strings.TrimLeft(rest, " \t")
+	if quoted, ok := strings.CutPrefix(rest, `"`); ok {
+		end := strings.IndexByte(quoted, '"')
+		if end < 0 {
+			return command, false
+		}
+		return quoted[:end], true
+	}
+	if end := strings.IndexAny(rest, " \t"); end >= 0 {
+		rest = rest[:end]
+	}
+	if rest == "" {
+		return command, false
+	}
+	return rest, true
 }
 
 func resolveManager(targetOS string) (Manager, error) {
@@ -989,6 +1016,11 @@ func RenderTaskSchedulerXML(spec ServiceSpec) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// The binary path is quoted in the console host's arguments. A Windows file
+	// name cannot contain a double quote, so one here is an error, not a path.
+	if strings.Contains(norm.BinaryPath, `"`) {
+		return "", fmt.Errorf("service: BinaryPath must not contain a double quote: %q", norm.BinaryPath)
+	}
 
 	doc := taskDocument{
 		Version: "1.4",
@@ -1018,8 +1050,8 @@ func RenderTaskSchedulerXML(spec ServiceSpec) (string, error) {
 		Actions: taskActions{
 			Context: "Author",
 			Exec: taskExec{
-				Command:          norm.BinaryPath,
-				Arguments:        fmt.Sprintf("daemon run --poll-seconds %d", poll),
+				Command:          windowsConsoleHost,
+				Arguments:        fmt.Sprintf(`--headless "%s" daemon run --poll-seconds %d`, norm.BinaryPath, poll),
 				WorkingDirectory: norm.DataDir,
 			},
 		},

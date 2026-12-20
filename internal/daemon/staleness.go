@@ -20,6 +20,9 @@ const (
 	opskitModulePath = "github.com/hive-controls/ops-kit"
 	// ReasonDaemonStopped is the canonical StalenessReport reason for an installed but stopped OS service.
 	ReasonDaemonStopped = "installed daemon service is not running"
+	// ReasonServiceOpensWindow is the StalenessReport reason for a Windows login
+	// task written by an older opskit, which starts the daemon in a console window.
+	ReasonServiceOpensWindow = "the Windows login task opens a console window, and closing it stops the daemon (an older opskit wrote it); after 'opskit daemon install', run 'opskit daemon restart'"
 )
 
 // StalenessInput describes the current CLI binary, running daemon state,
@@ -39,6 +42,10 @@ type StalenessInput struct {
 	FullHeadSHA        string
 	TargetOS           string // defaults to runtime.GOOS when empty
 	LookPath           func(string) (string, error)
+
+	// ManifestOpensWindow is true when the installed service manifest is a Windows
+	// login task that starts the daemon in a console window.
+	ManifestOpensWindow bool
 }
 
 // InspectStalenessOptions configures the single shared staleness inspection pipeline
@@ -98,6 +105,7 @@ func InspectStaleness(ctx context.Context, opts InspectStalenessOptions) Stalene
 		svcOpts = *opts.ServiceOptions
 	}
 	var manifestBinPath string
+	var manifestOpensWindow bool
 	var serviceInstalled bool
 	if haveServiceOpts || strings.TrimSpace(opts.HomeDir) != "" || strings.TrimSpace(opts.ConfigDir) != "" || strings.TrimSpace(opts.DataDir) != "" {
 		if info, err := service.InspectManifest(svcOpts); err == nil && info.Installed {
@@ -112,6 +120,7 @@ func InspectStaleness(ctx context.Context, opts InspectStalenessOptions) Stalene
 			if service.RelateDataDir(info.DataDir, thisDir, osName) != service.DataDirOther {
 				serviceInstalled = true
 				manifestBinPath = info.BinaryPath
+				manifestOpensWindow = info.OpensConsoleWindow
 			}
 		}
 	}
@@ -154,6 +163,8 @@ func InspectStaleness(ctx context.Context, opts InspectStalenessOptions) Stalene
 		FullHeadSHA:        fullHeadSHA,
 		TargetOS:           targetOS,
 		LookPath:           opts.LookPath,
+
+		ManifestOpensWindow: manifestOpensWindow,
 	})
 }
 
@@ -163,6 +174,7 @@ type StalenessReport struct {
 	DaemonStopped      bool     `json:"daemon_stopped,omitempty"`
 	DaemonBinaryDrift  bool     `json:"daemon_binary_drift,omitempty"`
 	PathShadowed       bool     `json:"path_shadowed,omitempty"`
+	ServiceOpensWindow bool     `json:"service_opens_window,omitempty"`
 	DevRepoBehind      bool     `json:"dev_repo_behind,omitempty"`
 	ManifestBinaryPath string   `json:"manifest_binary_path,omitempty"`
 	Reasons            []string `json:"reasons,omitempty"`
@@ -184,6 +196,7 @@ func (r StalenessReport) NonStoppedReasons() []string {
 //   - (a0) installed OS daemon service stopped (!LockHeld && !ServiceRunning)
 //   - (a) running daemon binary/commit mismatch vs current CLI (only when LockHeld && provenance recorded)
 //   - (b) opskit on PATH or running CLI executable shadowing the installed service manifest BinaryPath
+//   - (b2) installed Windows login task that starts the daemon in a console window
 //   - (c) ops-kit dev-repo HEAD lag (only when commit/version are non-dev and repo go.mod is ops-kit)
 func EvaluateStaleness(in StalenessInput) StalenessReport {
 	rep := StalenessReport{
@@ -244,6 +257,14 @@ func EvaluateStaleness(in StalenessInput) StalenessReport {
 		}
 	}
 
+	// (b2) A login task from an older opskit opens a console window; closing it
+	// stops the daemon. Installing again writes the headless task.
+	if in.ServiceInstalled && in.ManifestOpensWindow {
+		rep.ServiceOpensWindow = true
+		rep.Reasons = append(rep.Reasons, ReasonServiceOpensWindow)
+		hints = append(hints, "opskit daemon install")
+	}
+
 	// (c) Dev-repo HEAD lag inside github.com/hive-controls/ops-kit.
 	cliCommit := strings.TrimSpace(in.CLICommit)
 	cliVersion := strings.TrimSpace(in.CLIVersion)
@@ -258,7 +279,7 @@ func EvaluateStaleness(in StalenessInput) StalenessReport {
 		}
 	}
 
-	rep.Stale = rep.DaemonStopped || rep.DaemonBinaryDrift || rep.PathShadowed || rep.DevRepoBehind
+	rep.Stale = rep.DaemonStopped || rep.DaemonBinaryDrift || rep.PathShadowed || rep.ServiceOpensWindow || rep.DevRepoBehind
 	if len(hints) > 0 {
 		rep.Hint = "run '" + strings.Join(dedupeStrings(hints), "' or '") + "'"
 	}

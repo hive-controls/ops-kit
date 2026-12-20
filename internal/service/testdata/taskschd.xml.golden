@@ -25,8 +25,8 @@
   </Settings>
   <Actions Context="Author">
     <Exec>
-      <Command>C:\Users\example\bin\opskit.exe</Command>
-      <Arguments>daemon run --poll-seconds 15</Arguments>
+      <Command>%SystemRoot%\System32\conhost.exe</Command>
+      <Arguments>--headless &#34;C:\Users\example\bin\opskit.exe&#34; daemon run --poll-seconds 15</Arguments>
       <WorkingDirectory>C:\Users\example\AppData\Local\ops-kit</WorkingDirectory>
     </Exec>
   </Actions>
