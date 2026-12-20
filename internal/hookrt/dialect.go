@@ -29,15 +29,31 @@ var shellDialects = []ShellDialect{
 
 // DialectFor returns the dialect of a tool call's command text.
 func DialectFor(harnessName, tool, goos string) policy.Dialect {
+	if r, ok := DialectRow(harnessName, tool, goos); ok {
+		return r.Dialect
+	}
+	return policy.DialectBash
+}
+
+// DialectRow returns the table row for a tool call, and false when no row matches (the call is then read as bash,
+// which is a default, not knowledge).
+func DialectRow(harnessName, tool, goos string) (ShellDialect, bool) {
 	if goos == "" {
 		goos = runtime.GOOS
 	}
 	for _, r := range shellDialects {
 		if r.Harness == harnessName && r.Tool == tool && (r.GOOS == "" || r.GOOS == goos) {
-			return r.Dialect
+			return r, true
 		}
 	}
-	return policy.DialectBash
+	return ShellDialect{}, false
+}
+
+// ShellMeasured reports whether the shell that runs a tool call's text is known for certain: its row in the table
+// was measured, not documented or assumed. Phone approval offers nothing else (approvals.Input.ShellMeasured).
+func ShellMeasured(harnessName, tool, goos string) bool {
+	r, ok := DialectRow(harnessName, tool, goos)
+	return ok && r.Evidence == "measured"
 }
 
 // ShellDialects returns the table's rows for one harness on one operating system, for opskit doctor.

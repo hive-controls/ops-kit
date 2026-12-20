@@ -34,6 +34,34 @@ func notPlain(format string, a ...any) error {
 	return fmt.Errorf("%w: %s", ErrNotPlain, fmt.Sprintf(format, a...))
 }
 
+// plainQuotedText reports whether s, the content of one quoted part of a word, holds only letters, digits, the
+// characters ". _ - / : @ + = , ( ) #", a space between two other characters, and a backslash between two other
+// characters (a Windows path in quotes needs one; never two in a row, never first or last). Everything else is
+// refused, the quote characters above all: Windows PowerShell 5.1 passes a '"' inside an argument to a native
+// program unescaped, so one quoted word would reach git as several.
+func plainQuotedText(s string) bool {
+	other := func(i int) bool {
+		if i < 0 || i >= len(s) {
+			return false
+		}
+		c := s[i]
+		return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("._-/:@+=,()#", c) >= 0
+	}
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case ' ', '\\':
+			if !other(i-1) || !other(i+1) {
+				return false
+			}
+		default:
+			if !other(i) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // NotPhoneCommandError is the gate's refusal of a command name outside its allowlist (plainBashCommands,
 // plainPSCommands). It wraps ErrNotPlain, and names the command so a caller can say which one a phone may not approve.
 type NotPhoneCommandError struct{ Name string }
@@ -59,6 +87,9 @@ func IsPrintableASCII(s string) bool {
 // command a person on a small screen needs to see.
 const MaxPlainWordBytes = 128
 
+// MaxPlainCommands is the most simple commands one plain text may join: more can hide the one that matters.
+const MaxPlainCommands = 3
+
 // PlainTextGate is the plain-text gate. It returns the text's commands when all of these hold, else an error that
 // wraps ErrNotPlain and says which part failed:
 //
@@ -70,11 +101,19 @@ const MaxPlainWordBytes = 128
 //   - PowerShell: the same shape, read the same way by the PowerShell front-end and by a second, stricter reading
 //     of a smaller character set, with no part the front-end reads by name only;
 //   - every word, quotes removed, is non-empty, at most MaxPlainWordBytes, and does not start or end with a space;
+//   - what a quote holds is only letters, digits, a single space between other characters, ". _ - / : @ + = , ( ) #",
+//     and a backslash between two of those (plainQuotedText): never a quote, a backtick, "$", "!" or a wildcard, so
+//     no shell can split a quoted word into words the person did not see;
+//   - no word holds a wildcard or brace ("* ? [ ] { }", which PowerShell paths and git pathspecs expand even when
+//     quoted), and no word starts with "~", ":" (git pathspec magic, a deleting refspec) or "+" (a forced refspec);
+//   - at most MaxPlainCommands commands;
 //   - every command is on a short allowlist (plainCommand): git, and the file and folder removal commands, whose
-//     whole effect a person can judge from one line on a phone. git takes no global option, only a subcommand from a fixed list, and none of the options of
-//     that subcommand that run a program or open an editor or an interactive prompt.
+//     whole effect a person can judge from one line on a phone. git takes no global option, only a subcommand from
+//     a fixed list, none of the options of that subcommand that run a program or open an editor or a prompt, and
+//     none of plainGitRefusedEverywhere; git commit needs a message in the text, and git push a remote name.
 //
-// Any other dialect is refused.
+// Any other dialect is refused. The gate is not final: a stricter grammar per allowed command is planned before
+// phone approval can be armed.
 func PlainTextGate(d Dialect, text string) ([]PlainCommand, error) {
 	if strings.TrimSpace(text) == "" {
 		return nil, notPlain("the command is empty")
@@ -107,6 +146,9 @@ func PlainTextGate(d Dialect, text string) ([]PlainCommand, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(cmds) > MaxPlainCommands {
+		return nil, notPlain("the text joins more than %d commands", MaxPlainCommands)
+	}
 	for _, c := range cmds {
 		for _, w := range c.Words {
 			switch {
@@ -116,6 +158,10 @@ func PlainTextGate(d Dialect, text string) ([]PlainCommand, error) {
 				return nil, notPlain("a word is longer than %d bytes", MaxPlainWordBytes)
 			case strings.TrimSpace(w) != w:
 				return nil, notPlain("a quoted word starts or ends with a space")
+			case strings.ContainsAny(w, "*?[]{}"):
+				return nil, notPlain("the word %q holds a wildcard or a brace", w)
+			case w[0] == '~' || w[0] == ':' || w[0] == '+':
+				return nil, notPlain("the word %q starts with %q", w, string(w[0]))
 			}
 		}
 		if err := plainCommand(d, c.Words); err != nil {
@@ -256,6 +302,9 @@ func plainBashWord(w *syntax.Word) (string, error) {
 			if p.Dollar {
 				return "", notPlain("a word is quoted with $'...'")
 			}
+			if !plainQuotedText(p.Value) {
+				return "", notPlain("a quoted word holds a character phone approval does not allow in quotes")
+			}
 			b.WriteString(p.Value)
 		case *syntax.DblQuoted:
 			if p.Dollar {
@@ -265,6 +314,9 @@ func plainBashWord(w *syntax.Word) (string, error) {
 				lit, ok := inner.(*syntax.Lit)
 				if !ok || strings.ContainsAny(lit.Value, "\\$`\"!") {
 					return "", notPlain("a double-quoted word holds an escape or an expansion")
+				}
+				if !plainQuotedText(lit.Value) {
+					return "", notPlain("a quoted word holds a character phone approval does not allow in quotes")
 				}
 				b.WriteString(lit.Value)
 			}
@@ -437,6 +489,9 @@ func psStrictRead(text string) ([]PlainCommand, error) {
 			if len(cur.Words) == 0 {
 				return nil, notPlain("a PowerShell statement starts with a quoted string")
 			}
+			if !plainQuotedText(text[i+1 : end]) {
+				return nil, notPlain("a quoted word holds a character phone approval does not allow in quotes")
+			}
 			cur.Words = append(cur.Words, text[i+1:end])
 			i = end
 		case psPlainBare(c):
@@ -507,6 +562,25 @@ var plainGitOptions = map[string]struct{ long, short, value string }{
 	"worktree": {value: "bB"},
 }
 
+// plainGitRefusedEverywhere are long options refused on every listed subcommand (also by any prefix git accepts, with
+// "=" or a separate value): paths read from a file the screen does not show, another repository, a commit that opens
+// an editor (fixup, squash), a signature that runs gpg.program from config, and submodules, which reach into other
+// repositories. Short -S (sign) is refused too.
+const plainGitRefusedEverywhere = "pathspec-from-file pathspec-file-nul repo fixup squash gpg-sign signed recurse-submodules"
+
+// plainGitRemote is the shape of a git push remote word: a remote's name (a letter or digit, then letters, digits
+// and ". _ -"), never a URL, a path or a transport.
+func plainGitRemote(w string) bool {
+	for i := 0; i < len(w); i++ {
+		c := w[i]
+		alnum := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+		if !alnum && (i == 0 || strings.IndexByte("._-", c) < 0) {
+			return false
+		}
+	}
+	return w != ""
+}
+
 // plainCommand refuses a command that is not on the allowlist, or a git command outside its fixed shape.
 func plainCommand(d Dialect, words []string) error {
 	name := words[0]
@@ -525,7 +599,9 @@ func plainCommand(d Dialect, words []string) error {
 }
 
 // plainGit refuses any global option (they change which repository, config, hooks or git programs apply), a
-// subcommand outside plainGitOptions, and the options plainGitOptions lists for it. Words after "--" are paths.
+// subcommand outside plainGitOptions, the options plainGitOptions lists for it and plainGitRefusedEverywhere, a
+// commit without -m or --message, and a push whose remote word is missing or not a remote name. Words after "--" are
+// paths (for push, the first is the remote).
 func plainGit(args []string) error {
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
 		return notPlain("git takes no option before its subcommand here")
@@ -535,27 +611,67 @@ func plainGit(args []string) error {
 	if !ok {
 		return notPlain("git %s is not a subcommand phone approval allows", sub)
 	}
-	for _, a := range args[1:] {
+	hasMessage, remote, skipNext := false, "", false
+	for i := 1; i < len(args); i++ {
+		a := args[i]
+		if skipNext {
+			skipNext = false
+			continue
+		}
 		if a == "--" {
+			if sub == "push" && remote == "" && i+1 < len(args) {
+				remote = args[i+1]
+			}
 			break
 		}
 		if long, ok := strings.CutPrefix(a, "--"); ok {
-			long, value, _ := strings.Cut(long, "=")
+			long, _, hasValue := strings.Cut(long, "=")
 			for _, refused := range strings.Fields(opts.long) {
 				if long != "" && strings.HasPrefix(refused, long) {
 					return notPlain("git %s --%s runs a program or opens an editor or a prompt", sub, refused)
 				}
 			}
-			if sub == "commit" && long == "fixup" && (strings.HasPrefix(value, "amend:") || strings.HasPrefix(value, "reword:")) {
-				return notPlain("git commit --fixup=%s opens an editor", value)
+			for _, refused := range strings.Fields(plainGitRefusedEverywhere) {
+				if long != "" && strings.HasPrefix(refused, long) {
+					return notPlain("git --%s is not allowed by phone approval", refused)
+				}
+			}
+			if sub == "commit" && long == "message" {
+				hasMessage = hasValue || i+1 < len(args)
+				skipNext = !hasValue
+			}
+			if sub == "push" && !hasValue && len(long) >= 3 && strings.HasPrefix("push-option", long) {
+				skipNext = true
 			}
 			continue
 		}
-		for i := 0; i < len(opts.short); i++ {
-			if shortFlagClusterHas(a, opts.short[i], opts.value) {
-				return notPlain("git %s -%c runs a program or opens an editor or a prompt", sub, opts.short[i])
+		if !strings.HasPrefix(a, "-") || a == "-" {
+			if sub == "push" && remote == "" {
+				remote = a
+			}
+			continue
+		}
+		for _, letter := range []byte("S" + opts.short) {
+			if shortFlagClusterHas(a, letter, opts.value) {
+				return notPlain("git %s -%c runs a program or opens an editor or a prompt", sub, letter)
 			}
 		}
+		// A value letter takes the rest of the word, or the next word when it ends the cluster.
+		if at := strings.IndexAny(a[1:], opts.value); at >= 0 {
+			if sub == "commit" && a[1+at] == 'm' {
+				hasMessage = at+2 < len(a) || i+1 < len(args)
+			}
+			skipNext = at+2 == len(a)
+		}
+	}
+	if sub == "commit" && !hasMessage {
+		return notPlain("git commit without -m opens an editor")
+	}
+	if sub == "push" && !plainGitRemote(remote) {
+		if remote == "" {
+			return notPlain("git push names no remote, so the screen does not show where it goes")
+		}
+		return notPlain("git push %q is not a remote name (a URL, a path or a transport is not allowed)", remote)
 	}
 	return nil
 }

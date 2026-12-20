@@ -258,7 +258,6 @@ func overrideHint(ruleID, actionKey, scopeRoot string) (string, bool) {
 	return fmt.Sprintf(`opskit override --rule %s --action "%s" --cwd "%s" --reason "<why>"`, ruleID, actionKey, scopeRoot), true
 }
 
-// unsafeHintParts names the parts of f's override command that fail hintSafe.
 // OverridePrintable reports whether a refusal prints a complete override command for this finding: the rule id,
 // action key and repository path are all safe to paste into a shell. A finding the terminal cannot release this way
 // must not be released by any other route (phone approval is never offered for it).
@@ -266,6 +265,7 @@ func OverridePrintable(ruleID, actionKey, scopeRoot string) bool {
 	return len(unsafeHintParts(ruleID, actionKey, scopeRoot)) == 0
 }
 
+// unsafeHintParts names the parts of f's override command that fail hintSafe.
 func unsafeHintParts(ruleID, actionKey, scopeRoot string) []string {
 	var parts []string
 	if !hintSafe(ruleID, false) {

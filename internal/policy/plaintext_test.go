@@ -386,6 +386,34 @@ func TestPlainTextGateRefusesReviewCases(t *testing.T) {
 		"git commit --interactive", "git commit -p", "git commit -ap", "git commit --fixup=amend:HEAD", "git commit --fixup=reword:HEAD",
 		"git add -i", "git add -p", "git add -e", "git add --patch", "git reset -p", "git clean -i", "git clean -fi",
 		"git checkout -p", "git restore -p", "git stash -p", "git stash push --patch", "git branch --edit-description",
+		// Round 3, M1a: a quoted word holds only the safe class.
+		`git push --force origin 'main" "--receive-pack=evil'`, `git push --force origin 'feature" ":main'`,
+		`git push --force origin 'feature" "--mirror'`, `git push --force origin "main' '--mirror"`, `rm -rf 'a"b'`,
+		`rm -rf 'a\'`, `rm -rf '\a'`, `rm -rf 'a\\b'`, `rm -rf 'a$b'`, `rm -rf 'a!b'`, `rm -rf 'a%b'`, `rm -rf 'a^b'`,
+		`rm -rf 'a&b'`, `rm -rf 'a|b'`, `rm -rf 'a;b'`, `rm -rf 'a<b'`, `rm -rf 'a>b'`, `rm -rf 'a~b'`, `rm -rf 'a b\ c'`,
+		"rm -rf 'a`b'", `git commit -m "it's" --no-verify`,
+		// c: wildcards, braces and pathspec magic, quoted or not.
+		`Remove-Item -Recurse -Force 'C:\*'`, `Remove-Item -Recurse -Force 'C:\proj\build[1]'`, "git checkout -- '*'",
+		"git restore '*'", "git restore :/", "git clean -fdx :/", "git clean -fd ':(exclude)keep'", "rm -rf build?",
+		"rm -rf 'x{a,b}'", "git push --force origin :main", "git push origin +main:main", "git push origin '+main'",
+		// d: options refused wherever they appear; commit needs a message in the text.
+		"git restore --pathspec-from-file=list", "git commit --no-verify --pathspec-from-file=list -m x",
+		"git add --pathspec-from-file=list --pathspec-file-nul", "git restore --pathspec-f list",
+		"git push --force --repo=/tmp/evil main", "git push --force --repo evil main", "git push --force --rep=x main",
+		"git commit --no-verify --fixup amend:HEAD -m x", "git commit --no-verify --fix=amend:HEAD -m x",
+		"git commit --fixup=abc123 -m x", "git commit --squash=HEAD -m x", "git commit --no-verify -S -m x",
+		"git commit -Skey -m x", "git commit --gpg-sign -m x", "git commit --gpg-sign=key -m x",
+		"git push --force --signed origin main", "git push --force --signed=yes origin main",
+		"git push --force --recurse-submodules=on-demand origin main", "git checkout --recurse-submodules -f main",
+		"git commit --no-verify", "git commit --no-verify --amend", "git commit --no-edit --amend", "git commit -C HEAD",
+		"git commit -F msg.txt", "git commit -am", "git commit --message",
+		// e: git push needs a remote name.
+		"git push --force", "git push --force ext::sh main", "git push --force file:///tmp/evil main",
+		"git push --force /tmp/evil main", "git push --force ../evil main", "git push --force https://example.invalid/x.git main",
+		"git push --force . main", "git push --force 'C:\\evil' main", "git push --force x:y main", "git push --force -- ext::sh main",
+		"git push -o x", "git push --push-option x",
+		// f: at most three commands.
+		"git add .; git add .; git add .; git add .", "rm -rf a && rm -rf b && rm -rf c && rm -rf d",
 	}
 	psOnly := []string{
 		"Set-Alias git notepad; git push --force origin main", "sal git x; git push --force origin main",
@@ -427,25 +455,28 @@ func TestPlainTextGatePasses(t *testing.T) {
 		want []PlainCommand
 	}{
 		{DialectBash, "git push --force origin feature", []PlainCommand{{"", []string{"git", "push", "--force", "origin", "feature"}}}},
-		{DialectBash, "git push -f origin HEAD:main && git add .; rm -rf build || git stash", []PlainCommand{
+		{DialectBash, "git push -f origin HEAD:main && git add .; rm -rf build", []PlainCommand{
 			{"", []string{"git", "push", "-f", "origin", "HEAD:main"}}, {"&&", []string{"git", "add", "."}},
-			{";", []string{"rm", "-rf", "build"}}, {"||", []string{"git", "stash"}},
+			{";", []string{"rm", "-rf", "build"}},
 		}},
-		{DialectBash, `git commit --no-verify -m 'fix: a "thing"' -m "it's"`, []PlainCommand{{"", []string{"git", "commit", "--no-verify", "-m", `fix: a "thing"`, "-m", "it's"}}}},
-		{DialectBash, "git push origin +main:main", []PlainCommand{{"", []string{"git", "push", "origin", "+main:main"}}}},
+		{DialectBash, `git commit --no-verify -m 'fix: a thing (#12)' -m "see notes, v1.2"`, []PlainCommand{{"", []string{"git", "commit", "--no-verify", "-m", "fix: a thing (#12)", "-m", "see notes, v1.2"}}}},
+		{DialectBash, `rm -rf 'C:\work\build'`, []PlainCommand{{"", []string{"rm", "-rf", `C:\work\build`}}}},
 		{DialectPowerShell, "git push --force origin feature", []PlainCommand{{"", []string{"git", "push", "--force", "origin", "feature"}}}},
 		{DialectPowerShell, "Remove-Item -Recurse -Force build\\out; git add .", []PlainCommand{
 			{"", []string{"Remove-Item", "-Recurse", "-Force", "build\\out"}}, {";", []string{"git", "add", "."}},
 		}},
-		{DialectPowerShell, "git commit -m 'fix: a thing' && git push", []PlainCommand{
-			{"", []string{"git", "commit", "-m", "fix: a thing"}}, {"&&", []string{"git", "push"}},
+		{DialectPowerShell, "git commit -m 'fix: a thing' && git push origin feature", []PlainCommand{
+			{"", []string{"git", "commit", "-m", "fix: a thing"}}, {"&&", []string{"git", "push", "origin", "feature"}},
 		}},
+		{DialectPowerShell, `Remove-Item -Recurse -Force 'C:\My Files\build'`, []PlainCommand{{"", []string{"Remove-Item", "-Recurse", "-Force", `C:\My Files\build`}}}},
 		{DialectPowerShell, "Remove-Item -Path:C:\\work\\build -Recurse", []PlainCommand{{"", []string{"Remove-Item", "-Path:C:\\work\\build", "-Recurse"}}}},
 	}
 	// Every allowed command, and the git subcommands and options that stay allowed.
 	for _, text := range []string{
-		"git commit -am x", "git commit --no-verify -m x", "git commit --no-edit --amend", "git commit -C HEAD",
-		"git commit --template=t.txt -m x", "git commit --fixup=abc123", "git commit -m patch",
+		"git commit -am x", "git commit --no-verify -m x", "git commit --no-edit --amend -m x", "git commit -mx",
+		"git commit --template=t.txt -m x", "git commit --message=x", "git commit --message x", "git commit -m patch",
+		"git commit -s -m x", "git commit --signoff -m x", "git push origin main:main", "git push -- origin main",
+		"git push --force-with-lease=main origin main", "git push --push-option x origin main", "git push -fo x origin main",
 		"git push --force-with-lease origin feature", "git push -o ci.skip origin feature", "git push --no-verify origin main",
 		"git reset --hard HEAD", "git clean -fdx", "git checkout -b feat", "git checkout -- src", "git restore --staged x",
 		"git switch -c feat", "git branch -D old", "git stash drop", "git stash push -m wip", "git worktree remove --force wt",

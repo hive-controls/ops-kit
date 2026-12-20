@@ -129,6 +129,7 @@ func approvalsCLIRequest(t *testing.T, data string, now time.Time) *approvals.Re
 		Findings: []policy.Finding{{RuleID: "git-force-push", ActionKey: "git:push:force", ActionDigest: "aa", ScopeRoot: "/work/repo"}},
 		Dialect:  policy.DialectBash, Tool: "Bash", Command: "git push --force origin feature",
 		Cwd: "/work/repo", RepoRoot: "/work/repo", Harness: "claude", SessionID: "s-1", MachineID: "m-1", Now: now,
+		ShellMeasured: true, // a test record; the CLI reads records whatever shell made them
 	})
 	if !out.Offered {
 		t.Fatal(out.Reason)

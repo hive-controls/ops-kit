@@ -23,6 +23,7 @@ func armedInput() Input {
 		Findings: []policy.Finding{{RuleID: "git-force-push", ActionKey: "git:push:force", ActionDigest: "aa", ScopeRoot: "/work/repo"}},
 		Dialect:  policy.DialectBash, Tool: "Bash", Command: "git push --force origin feature",
 		Cwd: "/work/repo", RepoRoot: "/work/repo", Harness: "claude", SessionID: "s-1", MachineID: "m-1", Now: testNow,
+		ShellMeasured: true,
 	}
 }
 
@@ -56,6 +57,7 @@ func TestCheckEveryReason(t *testing.T) {
 		}, Local{}, "destructive-fs is not listed"},
 		{"more commands", func(in *Input) { in.MoreCommands = true }, Local{}, "more than one command"},
 		{"not plain", func(in *Input) { in.Command = "git push --force origin $BRANCH" }, Local{}, "not plain text"},
+		{"shell not measured", func(in *Input) { in.ShellMeasured = false }, Local{}, "shell that runs this call is not known"},
 		{"command not on the phone list", func(in *Input) { in.Command = "dd if=/dev/zero of=/dev/sda" }, Local{}, `"dd" is not a command a phone may approve`},
 		{"no session", func(in *Input) { in.SessionID = "  " }, Local{}, "session"},
 		{"no machine id", func(in *Input) { in.MachineID = "" }, Local{}, "machine id"},

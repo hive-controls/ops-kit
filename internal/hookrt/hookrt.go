@@ -667,6 +667,7 @@ func phoneApprovalLine(opts Options, res paths.Resolver, cache *hookConfigCache,
 		State: state, StateReason: why, Trust: trust, Findings: decision.Findings(), Dialect: dialect,
 		Tool: payload.ToolName, Command: payload.Command, Paths: payload.Paths, Cwd: cwd, RepoRoot: repoRoot,
 		Harness: harnessName, SessionID: payload.SessionID, Now: now(),
+		ShellMeasured: ShellMeasured(harnessName, payload.ToolName, res.GOOS),
 	}
 	if state == approvals.StateArmed || state == approvals.StateLive || opts.ApprovalsInput != nil {
 		in.MachineID, in.DaemonSessions = machineFacts(res, cache)

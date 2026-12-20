@@ -52,8 +52,12 @@ type Input struct {
 
 	Findings []policy.Finding
 	Dialect  policy.Dialect
-	Tool     string
-	Command  string
+	// ShellMeasured is set when the shell that runs the text is known for certain: a measured row of the hook's
+	// dialect table (hookrt.ShellMeasured). A text read under a documented, assumed or default dialect may run
+	// differently from how the gate read it, so it is never offered.
+	ShellMeasured bool
+	Tool          string
+	Command       string
 	// MoreCommands is set when the call carries more than one command text: such a call is never offered.
 	MoreCommands bool
 	Paths        []string
@@ -124,6 +128,9 @@ func Check(in Input, local Local) (reason string, ok bool) {
 	}
 	if in.MoreCommands {
 		return "the call carries more than one command", false
+	}
+	if !in.ShellMeasured {
+		return "the shell that runs this call is not known for certain (no measured row in the dialect table)", false
 	}
 	if _, err := policy.PlainTextGate(in.Dialect, in.Command); err != nil {
 		var nc *policy.NotPhoneCommandError

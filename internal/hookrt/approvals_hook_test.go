@@ -72,6 +72,13 @@ func forceArmed(in *approvals.Input) {
 	in.State, in.StateReason, in.MachineID, in.DaemonSessions = approvals.StateArmed, "", "machine-test", ""
 }
 
+// forceArmedAnyShell is forceArmed that also pretends the shell is measured, to test the checks after that one on
+// harnesses whose rows are not measured. TestPhoneApprovalNeedsAMeasuredShell uses the real table.
+func forceArmedAnyShell(in *approvals.Input) {
+	forceArmed(in)
+	in.ShellMeasured = true
+}
+
 var approvalsModes = []approvalsMode{
 	{name: "trust file, phone approval off", setup: func(t *testing.T, e denyEnv) {
 		if err := os.WriteFile(approvals.TrustPath(e.data), []byte(`{"version":1}`), 0o600); err != nil {
@@ -195,7 +202,7 @@ func TestForcedArmedOffersOnlyEligibleCalls(t *testing.T) {
 		}
 		e := newDenyEnv(t)
 		writeTrustFile(t, e.data, "git-force-push", "destructive-fs")
-		_, stdout := runDenyCase(t, e, c, forceArmed, e.payload(t, c))
+		_, stdout := runDenyCase(t, e, c, forceArmedAnyShell, e.payload(t, c))
 		reason, _ := reasonOf(t, c.harness, stdout)
 		if !strings.Contains(reason, w) {
 			t.Errorf("%s: %q does not contain %q", c.name, reason, w)
@@ -233,7 +240,7 @@ func TestPhoneApprovalSessionBinding(t *testing.T) {
 				}
 				payload = strings.Replace(payload, tc.old, tc.new, 1)
 			}
-			_, stdout := runDenyCase(t, e, c, forceArmed, payload)
+			_, stdout := runDenyCase(t, e, c, forceArmedAnyShell, payload)
 			reason, _ := reasonOf(t, c.harness, stdout)
 			files, _ := filepath.Glob(filepath.Join(approvals.InboxDir(e.data), "*.json"))
 			if tc.wantSession == "" {
@@ -257,7 +264,12 @@ func TestPhoneApprovalSessionBinding(t *testing.T) {
 // A forced-armed machine whose profile lets the daemon start sessions, or that has a Cockpit (relay turns), offers
 // nothing: a session the daemon launched is never offered, and this slice cannot tell those sessions apart (O4).
 func TestPhoneApprovalRefusedWhenTheDaemonRunsSessions(t *testing.T) {
-	c := denyCases[0]
+	var c denyCase
+	for _, dc := range denyCases {
+		if dc.name == "antigravity-powershell-force-push" { // the one measured shell, so the control can be offered
+			c = dc
+		}
+	}
 	for name, profile := range map[string]string{
 		"start_sessions": "version: 1\ndaemon:\n  start_sessions: true\ncockpit:\n  machine_id: m-1\n",
 		"cockpit":        "version: 1\ncockpit:\n  machine_id: m-1\n  api_url: https://cockpit.example.invalid\n",
@@ -292,6 +304,40 @@ func TestPhoneApprovalRefusedWhenTheDaemonRunsSessions(t *testing.T) {
 	}
 }
 
+// Nothing is offered unless the shell that runs the text is known for certain: only a measured row of the dialect
+// table (today Antigravity run_command on Windows, PowerShell 7) may offer. The review's quote-splitting text is
+// refused on that row by the quoted-word class, and on the others the shell is not known.
+func TestPhoneApprovalNeedsAMeasuredShell(t *testing.T) {
+	const quoteSplit = `git push --force origin 'main\" \"--receive-pack=evil'`
+	for _, c := range []struct {
+		harness, event, goos, payload, want string
+	}{
+		{"gemini", "BeforeTool", "windows", `{"hook_event_name":"BeforeTool","session_id":"s-gemini","tool_name":"run_shell_command","tool_input":{"command":"` + quoteSplit + `"},"cwd":{{CWD}}}`, "the shell that runs this call is not known"},
+		{"gemini", "BeforeTool", "windows", `{"hook_event_name":"BeforeTool","session_id":"s-gemini","tool_name":"run_shell_command","tool_input":{"command":"git push --force origin main"},"cwd":{{CWD}}}`, "the shell that runs this call is not known"},
+		{"gemini", "BeforeTool", "linux", `{"hook_event_name":"BeforeTool","session_id":"s-gemini","tool_name":"run_shell_command","tool_input":{"command":"git push --force origin main"},"cwd":{{CWD}}}`, "the shell that runs this call is not known"},
+		{"claude", "PreToolUse", "windows", `{"hook_event_name":"PreToolUse","session_id":"s-claude","tool_name":"PowerShell","tool_input":{"command":"` + quoteSplit + `"},"cwd":{{CWD}}}`, "the shell that runs this call is not known"},
+		{"claude", "PreToolUse", "windows", `{"hook_event_name":"PreToolUse","session_id":"s-claude","tool_name":"Bash","tool_input":{"command":"git push --force origin main"},"cwd":{{CWD}}}`, "the shell that runs this call is not known"},
+		{"claude", "PreToolUse", "linux", `{"hook_event_name":"PreToolUse","session_id":"s-claude","tool_name":"Bash","tool_input":{"command":"git push --force origin main"},"cwd":{{CWD}}}`, "the shell that runs this call is not known"},
+		{"antigravity", "PreToolUse", "darwin", `{"hookEventName":"PreToolUse","conversationId":"c-agy","cwd":{{CWD}},"toolCall":{"id":"tc1","name":"run_command","args":{"CommandLine":"git push --force origin main"}}}`, "the shell that runs this call is not known"},
+		{"antigravity", "PreToolUse", "linux", `{"hookEventName":"PreToolUse","conversationId":"c-agy","cwd":{{CWD}},"toolCall":{"id":"tc1","name":"run_command","args":{"CommandLine":"git push --force origin main"}}}`, "the shell that runs this call is not known"},
+		{"antigravity", "PreToolUse", "windows", `{"hookEventName":"PreToolUse","conversationId":"c-agy","cwd":{{CWD}},"toolCall":{"id":"tc1","name":"run_command","args":{"CommandLine":"` + quoteSplit + `"}}}`, "a quoted word holds a character phone approval does not allow"},
+		{"antigravity", "PreToolUse", "windows", `{"hookEventName":"PreToolUse","conversationId":"c-agy","cwd":{{CWD}},"toolCall":{"id":"tc1","name":"run_command","args":{"CommandLine":"git push --force origin main"}}}`, "phone approval: request "},
+	} {
+		dc := denyCase{c.harness + "-" + c.goos, c.harness, c.event, c.goos, c.payload}
+		e := newDenyEnv(t)
+		writeTrustFile(t, e.data, approvals.PhoneRules()...)
+		code, stdout := runDenyCase(t, e, dc, forceArmed, e.payload(t, dc))
+		reason, _ := reasonOf(t, dc.harness, stdout)
+		if code != 2 && c.harness != "antigravity" || !strings.Contains(reason, c.want) {
+			t.Errorf("%s/%s %.60s: exit %d, %q", c.harness, c.goos, c.payload, code, reason)
+		}
+		_, err := os.Stat(approvals.InboxDir(e.data))
+		if offered := c.want == "phone approval: request "; offered == os.IsNotExist(err) {
+			t.Errorf("%s/%s %.60s: inbox made = %v, want %v", c.harness, c.goos, c.payload, !os.IsNotExist(err), offered)
+		}
+	}
+}
+
 // What the terminal cannot release, a phone may not release: a refusal whose action key cannot be pasted as an
 // override command is never offered, whatever the trust file lists (review finding 2).
 // TestPhoneApprovalOnlyForListedCommands: a refusal whose command is off the phone allowlist is not offered, with a
@@ -312,7 +358,7 @@ func TestPhoneApprovalOnlyForListedCommands(t *testing.T) {
 			`{"hook_event_name":"PreToolUse","session_id":"s-claude","tool_name":"` + c.tool + `","tool_input":{"command":"` + c.command + `"},"cwd":{{CWD}}}`}
 		e := newDenyEnv(t)
 		writeTrustFile(t, e.data, approvals.PhoneRules()...)
-		code, stdout := runDenyCase(t, e, dc, forceArmed, e.payload(t, dc))
+		code, stdout := runDenyCase(t, e, dc, forceArmedAnyShell, e.payload(t, dc))
 		reason, _ := reasonOf(t, dc.harness, stdout)
 		if code != 2 || !strings.Contains(reason, "destructive-fs") || !strings.Contains(reason, "opskit override") ||
 			!strings.Contains(reason, `phone approval: not offered ("`+c.name+`" is not a command a phone may approve)`) {
