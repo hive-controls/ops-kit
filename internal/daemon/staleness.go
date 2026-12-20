@@ -198,7 +198,9 @@ func (r StalenessReport) NonStoppedReasons() []string {
 //   - (a) running daemon binary/commit mismatch vs current CLI (only when LockHeld && provenance recorded)
 //   - (b) opskit on PATH or running CLI executable shadowing the installed service manifest BinaryPath
 //   - (b2) installed Windows login task that starts the daemon in a console window
-//   - (c) ops-kit dev-repo HEAD lag (only when commit/version are non-dev and repo go.mod is ops-kit)
+//   - (c) ops-kit dev-repo HEAD lag (only for a build made from source: commit/version are non-dev, the version is
+//     not a release stamp (upgrade.IsReleaseBuild), and repo go.mod is ops-kit). A release build is never behind a
+//     clone's HEAD in a way any command fixes, so it gets no reason and no hint for this.
 func EvaluateStaleness(in StalenessInput) StalenessReport {
 	rep := StalenessReport{
 		ManifestBinaryPath: strings.TrimSpace(in.ManifestBinaryPath),
@@ -270,12 +272,12 @@ func EvaluateStaleness(in StalenessInput) StalenessReport {
 	cliCommit := strings.TrimSpace(in.CLICommit)
 	cliVersion := strings.TrimSpace(in.CLIVersion)
 	fullHead := strings.TrimSpace(in.FullHeadSHA)
-	if cliCommit != "" && cliCommit != "none" && cliVersion != "" && cliVersion != "dev" && strings.TrimSpace(in.RepoRoot) != "" && fullHead != "" {
+	if cliCommit != "" && cliCommit != "none" && cliVersion != "" && cliVersion != "dev" && !upgrade.IsReleaseBuild(cliVersion) && strings.TrimSpace(in.RepoRoot) != "" && fullHead != "" {
 		if IsOpskitRepoRoot(in.RepoRoot) {
 			if len(cliCommit) > len(fullHead) || !strings.HasPrefix(strings.ToLower(fullHead), strings.ToLower(cliCommit)) {
 				rep.DevRepoBehind = true
 				rep.Reasons = append(rep.Reasons, fmt.Sprintf("installed opskit CLI (%s) lags ops-kit HEAD (%s)", cliCommit, shortDigest(fullHead)))
-				hints = append(hints, devRepoBehindHint(cliVersion, in.CLIExecutablePath))
+				hints = append(hints, "make install")
 			}
 		}
 	}
@@ -285,20 +287,6 @@ func EvaluateStaleness(in StalenessInput) StalenessReport {
 		rep.Hint = "run '" + strings.Join(dedupeStrings(hints), "' or '") + "'"
 	}
 	return rep
-}
-
-// devRepoBehindHint is the command that brings the installed CLI up to date. A release build
-// (a tagged release the installer or a package manager put there) has no source tree to build
-// from, so it is told to upgrade, with its package manager's own command when it has one. Only a
-// build made from source (a git-describe, dirty or bare-commit stamp) is told `make install`.
-func devRepoBehindHint(cliVersion string, exePaths ...string) string {
-	if !upgrade.IsReleaseBuild(cliVersion) {
-		return "make install"
-	}
-	if _, advice := upgrade.DetectPackageManagerForPaths(exePaths...); advice != "" {
-		return advice
-	}
-	return "opskit upgrade"
 }
 
 // IsOpskitRepoRoot reports whether repoRoot/go.mod declares module github.com/hive-controls/ops-kit.
@@ -339,12 +327,12 @@ func CurrentBinarySHA256() string {
 	return sum
 }
 
-// ReadOpskitDevHeadSHA returns git HEAD full SHA for repoRoot ONLY when running a
-// non-dev/non-none build inside a repository whose go.mod declares github.com/hive-controls/ops-kit.
+// ReadOpskitDevHeadSHA returns git HEAD full SHA for repoRoot ONLY when running a build made from source
+// (not dev/none, not a release stamp) inside a repository whose go.mod declares github.com/hive-controls/ops-kit.
 func ReadOpskitDevHeadSHA(ctx context.Context, repoRoot, cliVersion, cliCommit string) string {
 	ver := strings.TrimSpace(cliVersion)
 	commit := strings.TrimSpace(cliCommit)
-	if ver == "" || ver == "dev" || commit == "" || commit == "none" || strings.TrimSpace(repoRoot) == "" {
+	if ver == "" || ver == "dev" || upgrade.IsReleaseBuild(ver) || commit == "" || commit == "none" || strings.TrimSpace(repoRoot) == "" {
 		return ""
 	}
 	if !IsOpskitRepoRoot(repoRoot) {

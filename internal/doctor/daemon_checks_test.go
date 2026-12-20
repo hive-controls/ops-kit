@@ -612,7 +612,7 @@ func TestDaemonHealthCheckStaleness(t *testing.T) {
 			t.Fatalf("expected warn with make install hint, got %+v", got)
 		}
 
-		// A release install (what a stranger has) is never told to run `make install`.
+		// A release install (what a stranger has) inside a clone whose HEAD differs gets no lag warning at all.
 		chkRelease := doctor.NewDaemonHealthCheckWithConfig(res, cfgDir, dataDir, home, doctor.DaemonHealthConfig{
 			Version:     "0.1.0-rc1",
 			Commit:      "952dee7",
@@ -625,9 +625,9 @@ func TestDaemonHealthCheckStaleness(t *testing.T) {
 			}},
 		})
 		gotRelease := chkRelease.Run(ctx)
-		if gotRelease.Status != doctor.StatusWarn || !strings.Contains(gotRelease.Hint, "opskit upgrade") ||
+		if gotRelease.Status == doctor.StatusWarn || strings.Contains(gotRelease.Message, "lags") ||
 			strings.Contains(gotRelease.Message, "make install") || strings.Contains(gotRelease.Hint, "make install") {
-			t.Fatalf("expected warn with an 'opskit upgrade' hint and no 'make install', got %+v", gotRelease)
+			t.Fatalf("a release build must not warn about the clone's HEAD, got %+v", gotRelease)
 		}
 
 		// dev/none suppresses Check (c) cleanly.
