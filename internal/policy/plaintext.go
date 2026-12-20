@@ -34,6 +34,16 @@ func notPlain(format string, a ...any) error {
 	return fmt.Errorf("%w: %s", ErrNotPlain, fmt.Sprintf(format, a...))
 }
 
+// NotPhoneCommandError is the gate's refusal of a command name outside its allowlist (plainBashCommands,
+// plainPSCommands). It wraps ErrNotPlain, and names the command so a caller can say which one a phone may not approve.
+type NotPhoneCommandError struct{ Name string }
+
+func (e *NotPhoneCommandError) Error() string {
+	return fmt.Sprintf("%s: %q is not a command phone approval allows", ErrNotPlain, e.Name)
+}
+
+func (e *NotPhoneCommandError) Unwrap() error { return ErrNotPlain }
+
 // IsPrintableASCII reports whether s holds only the bytes 0x20 to 0x7E: no tab, line break, control, format,
 // bidirectional or look-alike character.
 func IsPrintableASCII(s string) bool {
@@ -60,8 +70,8 @@ const MaxPlainWordBytes = 128
 //   - PowerShell: the same shape, read the same way by the PowerShell front-end and by a second, stricter reading
 //     of a smaller character set, with no part the front-end reads by name only;
 //   - every word, quotes removed, is non-empty, at most MaxPlainWordBytes, and does not start or end with a space;
-//   - every command is on an allowlist (plainCommand): the commands the rules a phone may approve judge, and
-//     nothing else. git takes no global option, only a subcommand from a fixed list, and none of the options of
+//   - every command is on a short allowlist (plainCommand): git, and the file and folder removal commands, whose
+//     whole effect a person can judge from one line on a phone. git takes no global option, only a subcommand from a fixed list, and none of the options of
 //     that subcommand that run a program or open an editor or an interactive prompt.
 //
 // Any other dialect is refused.
@@ -463,20 +473,20 @@ func equalWords(a, b []string) bool {
 	return true
 }
 
-// plainBashCommands and plainPSCommands are the only command names a plain text may use. They are the commands the
-// rules a phone may approve (PhoneRules in internal/approvals) judge: git for the four git rules; for destructive-fs
-// the removal, permission, raw-write and format commands evaluateDestructiveFS and psFormatCommands look at. find is
-// judged by destructive-fs too but is left out: -exec and -ok run a program. Nothing else is allowed, so a
+// plainBashCommands and plainPSCommands are the only command names a plain text may use: the short list of commands
+// whose whole effect a person can judge from one line on a phone. git serves the four git rules a phone may approve
+// (PhoneRules in internal/approvals); for destructive-fs only the removal commands are here: bash rm and rmdir, and
+// PowerShell Remove-Item with the aliases PowerShell defines for it (psAliasCanon). destructive-fs also judges
+// commands left out on purpose: dd, chmod, chown, mkfs, format, Format-Volume and Clear-Disk (rare, the widest damage,
+// and arguments such as of=, a drive letter or a mode that are easy to misread on a small screen), bash del and rd
+// (cmd.exe names, not bash's), and find (-exec and -ok run a program). A refusal of one of those is not offered; its
+// terminal override is unchanged. A name is added here one at a time, with a reason. Nothing else is allowed, so a
 // command that runs other text, changes folder or changes how later commands run is refused by construction. A bash
-// name matches exactly (no path, no other case); a PowerShell name matches in any case, aliases included.
-var plainBashCommands = map[string]bool{
-	"git": true, "rm": true, "rmdir": true, "del": true, "rd": true, "dd": true, "chmod": true, "chown": true,
-	"mkfs": true, "mkfs.ext4": true, "mkfs.xfs": true, "mkfs.vfat": true, "format": true,
-}
+// name matches exactly (no path, no other case); a PowerShell name matches in any case.
+var plainBashCommands = map[string]bool{"git": true, "rm": true, "rmdir": true}
 
 var plainPSCommands = map[string]bool{
 	"git": true, "remove-item": true, "rm": true, "del": true, "erase": true, "rd": true, "rmdir": true, "ri": true,
-	"format-volume": true, "clear-disk": true,
 }
 
 // plainGitOptions lists, for each git subcommand a plain text may use, the options it may not carry: those that run
@@ -502,21 +512,14 @@ func plainCommand(d Dialect, words []string) error {
 	name := words[0]
 	if d == DialectPowerShell {
 		if !plainPSCommands[strings.ToLower(name)] {
-			return notPlain("%q is not a command phone approval allows", name)
+			return &NotPhoneCommandError{Name: name}
 		}
 		name = strings.ToLower(name)
 	} else if !plainBashCommands[name] {
-		return notPlain("%q is not a command phone approval allows", name)
+		return &NotPhoneCommandError{Name: name}
 	}
-	switch name {
-	case "git":
+	if name == "git" {
 		return plainGit(words[1:])
-	case "mkfs":
-		for _, a := range words[1:] {
-			if a == "-t" || strings.HasPrefix(a, "--type") || shortFlagClusterHas(a, 't', "") {
-				return notPlain("mkfs -t runs the program its value names")
-			}
-		}
 	}
 	return nil
 }

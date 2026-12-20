@@ -11,7 +11,8 @@ import (
 )
 
 // A FIFO in place of the trust file, a request file or the audit log is refused at once; nothing blocks on it.
-// (Not run on Windows, which has no FIFO in a folder.)
+// (Not run on Windows, which has no FIFO in a folder.) It never skips: CI runs go test without -v, so a passing
+// package on Linux and macOS is the proof that this test ran.
 func TestApprovalsFilesRefuseAFIFO(t *testing.T) {
 	within := func(name string, f func() error) {
 		t.Helper()
@@ -28,7 +29,7 @@ func TestApprovalsFilesRefuseAFIFO(t *testing.T) {
 	}
 	dir := t.TempDir()
 	if err := syscall.Mkfifo(TrustPath(dir), 0o600); err != nil {
-		t.Skip("cannot make a FIFO here:", err)
+		t.Fatal("cannot make a FIFO here:", err)
 	}
 	within("trust file", func() error { _, err := LoadTrust(dir); return err })
 

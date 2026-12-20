@@ -181,7 +181,7 @@ func TestForcedArmedOffersOnlyEligibleCalls(t *testing.T) {
 		"claude-bash-pipe-to-shell":         "never approved",
 		"claude-bash-eval":                  "never approved",
 		"claude-bash-unparsed":              "never approved",
-		"claude-bash-env-bash-c":            "not plain text",
+		"claude-bash-env-bash-c":            `"env" is not a command a phone may approve`,
 		"claude-bash-rm-rf":                 "phone approval: request ",
 		// Plain text in PowerShell, but its action key ends in a backslash, so the terminal prints no override
 		// command for it: a phone may not approve it either.
@@ -294,6 +294,36 @@ func TestPhoneApprovalRefusedWhenTheDaemonRunsSessions(t *testing.T) {
 
 // What the terminal cannot release, a phone may not release: a refusal whose action key cannot be pasted as an
 // override command is never offered, whatever the trust file lists (review finding 2).
+// TestPhoneApprovalOnlyForListedCommands: a refusal whose command is off the phone allowlist is not offered, with a
+// reason that names the command; the terminal override is printed as before. cmd.exe's del and rd in a bash payload
+// are refused by destructive-fs and are not on the bash list either.
+func TestPhoneApprovalOnlyForListedCommands(t *testing.T) {
+	for _, c := range []struct{ tool, command, name string }{
+		{"Bash", "dd if=/dev/zero of=/dev/sda", "dd"},
+		{"Bash", "chmod -R 777 /", "chmod"},
+		{"Bash", "chown -R u:g /", "chown"},
+		{"Bash", "mkfs.ext4 /dev/sda1", "mkfs.ext4"},
+		{"Bash", "del /s /q /", "del"},
+		{"Bash", "rd /s /q /", "rd"},
+		{"PowerShell", "Format-Volume -DriveLetter C", "Format-Volume"},
+		{"PowerShell", "Clear-Disk -Number 0", "Clear-Disk"},
+	} {
+		dc := denyCase{"off-list-" + c.name, "claude", "PreToolUse", "linux",
+			`{"hook_event_name":"PreToolUse","session_id":"s-claude","tool_name":"` + c.tool + `","tool_input":{"command":"` + c.command + `"},"cwd":{{CWD}}}`}
+		e := newDenyEnv(t)
+		writeTrustFile(t, e.data, approvals.PhoneRules()...)
+		code, stdout := runDenyCase(t, e, dc, forceArmed, e.payload(t, dc))
+		reason, _ := reasonOf(t, dc.harness, stdout)
+		if code != 2 || !strings.Contains(reason, "destructive-fs") || !strings.Contains(reason, "opskit override") ||
+			!strings.Contains(reason, `phone approval: not offered ("`+c.name+`" is not a command a phone may approve)`) {
+			t.Errorf("%s: exit %d, %q", c.command, code, reason)
+		}
+		if _, err := os.Stat(approvals.InboxDir(e.data)); !os.IsNotExist(err) {
+			t.Errorf("%s: an inbox was made", c.command)
+		}
+	}
+}
+
 func TestPhoneApprovalNeedsAPrintableOverride(t *testing.T) {
 	for _, command := range []string{`Remove-Item -Recurse -Force C:\\`, `rm -r -fo C:\\`, `Remove-Item -Recurse -Force \\`} {
 		c := denyCase{"ps-" + command, "claude", "PreToolUse", "windows",

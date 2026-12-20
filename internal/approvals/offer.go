@@ -1,6 +1,7 @@
 package approvals
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -125,6 +126,10 @@ func Check(in Input, local Local) (reason string, ok bool) {
 		return "the call carries more than one command", false
 	}
 	if _, err := policy.PlainTextGate(in.Dialect, in.Command); err != nil {
+		var nc *policy.NotPhoneCommandError
+		if errors.As(err, &nc) {
+			return fmt.Sprintf("%q is not a command a phone may approve", nc.Name), false
+		}
 		return "the command is not plain text (" + strings.TrimPrefix(err.Error(), policy.ErrNotPlain.Error()+": ") + ")", false
 	}
 	if strings.TrimSpace(in.SessionID) == "" {

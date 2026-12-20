@@ -56,6 +56,7 @@ func TestCheckEveryReason(t *testing.T) {
 		}, Local{}, "destructive-fs is not listed"},
 		{"more commands", func(in *Input) { in.MoreCommands = true }, Local{}, "more than one command"},
 		{"not plain", func(in *Input) { in.Command = "git push --force origin $BRANCH" }, Local{}, "not plain text"},
+		{"command not on the phone list", func(in *Input) { in.Command = "dd if=/dev/zero of=/dev/sda" }, Local{}, `"dd" is not a command a phone may approve`},
 		{"no session", func(in *Input) { in.SessionID = "  " }, Local{}, "session"},
 		{"no machine id", func(in *Input) { in.MachineID = "" }, Local{}, "machine id"},
 		{"daemon sessions", func(in *Input) { in.DaemonSessions = "this machine takes relay turns from a Cockpit" }, Local{}, "relay turns"},

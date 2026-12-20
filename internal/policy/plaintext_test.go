@@ -366,6 +366,10 @@ func TestPlainTextGateRefusesReviewCases(t *testing.T) {
 		// Arguments that run text.
 		"sed 'e ls' f", "tar --to-command=sh -xf a.tar", "rsync -e ssh a b", "find . -delete", "find . -exec rm x",
 		"mkfs -t ext4 /dev/sdb1", "mkfs --type=ext4 /dev/sdb1",
+		// Narrowed by ruling: destructive-fs judges these, but a phone may not approve them.
+		"dd if=a.img of=b.img", "dd if=/dev/zero of=/dev/sda", "chmod -R 755 build", "chown -R u:g build",
+		"mkfs /dev/sdb1", "mkfs.ext4 /dev/sdb1", "mkfs.xfs /dev/sdb1", "mkfs.vfat /dev/sdb1", "format C:",
+		"Format-Volume -DriveLetter D", "Clear-Disk -Number 1", "rm -rf build && chmod -R 777 /",
 		// Builtins that run code or change later commands.
 		"mapfile -C cb arr", "readarray -C cb arr", "compgen -C cmd", "complete -C cmd x", "bind -x x",
 		"printf -v PATH x", "read PATH", "getopts a b", "cd build", "echo hi", "true",
@@ -392,6 +396,13 @@ func TestPlainTextGateRefusesReviewCases(t *testing.T) {
 	}
 	if _, err := PlainTextGate(DialectBash, "RM -rf build"); err == nil {
 		t.Error("bash: a command name in another case passed")
+	}
+	// cmd.exe's del and rd are not bash's: in a bash payload they are not allowed names, though PowerShell's are.
+	for _, text := range []string{"del build", "rd build", "del /s /q build", "rd /s /q build", "erase build", "ri build"} {
+		var nc *NotPhoneCommandError
+		if _, err := PlainTextGate(DialectBash, text); !errors.As(err, &nc) || !errors.Is(err, ErrNotPlain) {
+			t.Errorf("bash: %q: want a NotPhoneCommandError, got %v", text, err)
+		}
 	}
 	for _, d := range []Dialect{DialectBash, DialectPowerShell} {
 		for _, text := range append(append([]string(nil), both...), psOnly...) {
@@ -438,8 +449,7 @@ func TestPlainTextGatePasses(t *testing.T) {
 		"git push --force-with-lease origin feature", "git push -o ci.skip origin feature", "git push --no-verify origin main",
 		"git reset --hard HEAD", "git clean -fdx", "git checkout -b feat", "git checkout -- src", "git restore --staged x",
 		"git switch -c feat", "git branch -D old", "git stash drop", "git stash push -m wip", "git worktree remove --force wt",
-		"git add -A", "git add -- -p", "rm -rf build", "rmdir build", "chmod -R 755 build", "chown -R u:g build",
-		"dd if=a.img of=b.img", "mkfs.ext4 /dev/sdb1", "mkfs /dev/sdb1",
+		"git add -A", "git add -- -p", "rm -rf build", "rmdir build",
 	} {
 		if _, err := PlainTextGate(DialectBash, text); err != nil {
 			t.Errorf("bash: %q refused: %v", text, err)
@@ -447,7 +457,7 @@ func TestPlainTextGatePasses(t *testing.T) {
 	}
 	for _, text := range []string{
 		"Remove-Item -Recurse -Force build", "remove-item build", "ri build", "rm build", "del build", "erase build",
-		"rd build", "rmdir build", "Format-Volume -DriveLetter D", "Clear-Disk -Number 1", "GIT push --force origin x",
+		"rd build", "rmdir build", "GIT push --force origin x",
 	} {
 		if _, err := PlainTextGate(DialectPowerShell, text); err != nil {
 			t.Errorf("powershell: %q refused: %v", text, err)
