@@ -1227,3 +1227,13 @@ func TestOnceFetchesTheHandshakeOnlyOnce(t *testing.T) {
 		t.Fatalf("%d pushes, want the start-up push", push)
 	}
 }
+
+// TestProbeRepoSlugBreaksTheNameRule: the slug of the `opskit cockpit connect`
+// probe must break the contract's inventory name rule, which the kit applies as
+// safeInventoryName, so that a server following the contract refuses the probe
+// with 400 and stores nothing.
+func TestProbeRepoSlugBreaksTheNameRule(t *testing.T) {
+	if safeInventoryName(cockpit.ProbeRepoSlug) {
+		t.Fatalf("%q follows the name rule, so a server may store the probe", cockpit.ProbeRepoSlug)
+	}
+}

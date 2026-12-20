@@ -254,7 +254,7 @@ func NewNodePushCheck(opts CockpitCheckOptions) Check {
 			if !client.MachineCredentialAvailable(ctx) {
 				res.Status, res.Mechanism = StatusWarn, MechPresentInert
 				res.Message = "no machine credential resolves (" + cockpit.MachineTokenSetting + "); the node inventory is not pushed"
-				res.Hint = cockpit.CredentialHint(0, cfg.MachineID, "")
+				res.Hint = cockpit.CredentialHint(cfg, 0, "")
 				return res
 			}
 
@@ -295,7 +295,7 @@ func NewNodePushCheck(opts CockpitCheckOptions) Check {
 			case cockpit.PushRefusedAuth:
 				res.Status, res.Mechanism = StatusWarn, MechPresentInert
 				res.Message = fmt.Sprintf("Cockpit did not accept this machine's credential (%s)", lastAttempt)
-				res.Hint = st.Refusal.Hint(cfg.MachineID)
+				res.Hint = st.Refusal.Hint(cfg)
 			case cockpit.PushRefused:
 				res.Status, res.Mechanism = StatusWarn, MechPresentInert
 				res.Message = fmt.Sprintf("Cockpit refused the node inventory document (%s)", lastAttempt)
@@ -393,7 +393,7 @@ func NewStreamCheck(opts CockpitCheckOptions) Check {
 			res.Status, res.Mechanism = StatusWarn, MechPresentInert
 			if have && st.Outcome == cockpit.StreamRefusedAuth {
 				res.Message = fmt.Sprintf("Cockpit refused the stream credential (%s); the daemon stopped streaming and polls", cockpit.StreamCredentialLabel(st.Credential))
-				res.Hint = st.Refusal.Hint(cfg.MachineID)
+				res.Hint = st.Refusal.Hint(cfg)
 				return res
 			}
 			if have && st.Outcome == cockpit.StreamNotServed {
@@ -404,7 +404,7 @@ func NewStreamCheck(opts CockpitCheckOptions) Check {
 			kind, usable := cockpit.StreamCredential(ctx, client)
 			if !usable && !(have && st.Credential != "") {
 				res.Message = "no machine credential resolves (" + cockpit.MachineTokenSetting + "); the daemon polls instead of streaming"
-				res.Hint = cockpit.CredentialHint(0, cfg.MachineID, "")
+				res.Hint = cockpit.CredentialHint(cfg, 0, "")
 				return res
 			}
 
@@ -511,7 +511,7 @@ func NewDeliveryCheck(opts CockpitCheckOptions) Check {
 					stops = append(stops, fmt.Sprintf("%s %s since %s ago", q.name, q.st.StopClass, formatAge(now.Sub(q.st.StopSince))))
 					h := stopClassHints[q.st.StopClass]
 					if q.st.StopClass == cockpit.StopCredential {
-						h = q.st.Refusal.Hint(cfg.MachineID)
+						h = q.st.Refusal.Hint(cfg)
 					}
 					if h != "" && !slices.Contains(stopHints, h) {
 						stopHints = append(stopHints, h)
