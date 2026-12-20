@@ -238,6 +238,7 @@ var typedEvents = map[string]bool{
 	cockpitapi.StreamEventFleetNodes: true,
 	cockpitapi.StreamEventBus:        true,
 	cockpitapi.StreamEventRooms:      true,
+	cockpitapi.StreamEventApprovals:  true,
 }
 
 // wakeOnly checks the wake-only rule on one event (ADR-0007 Decision 5.1): a

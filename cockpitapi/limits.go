@@ -159,6 +159,103 @@ const (
 	RoomDiscussionAwayMinutes = 15
 )
 
+// Approval limits (contract 1.9, CapabilityApprovals; the rules are in
+// approvals.go). They differ from the limits above in one way: a server does
+// not accept more. A value over a *Bytes or count limit, or a field that breaks
+// its shape rule, is 400 in the ErrorBody shape, and the server stores nothing
+// of the request; a value exactly at a limit is accepted. The *Bytes limits of
+// base64url fields count decoded bytes, and those of text fields count bytes,
+// which for plain text (PlainASCII) are also its characters.
+const (
+	// ApprovalMaxCommandBytes is the size of ApprovalUpload.CommandText, which
+	// is printable ASCII only (ApprovalCommandTextOK).
+	ApprovalMaxCommandBytes = 1024
+	// ApprovalMaxPendingPerMachine is the number of requests of one machine a
+	// server keeps pending at once: the upload of one more is 409. It counts
+	// only requests with the Uploader the new upload would get, so admin
+	// uploads for an id never count against that id's machine uploads, and the
+	// reverse. No conformance case holds the per-uploader count: the suite's
+	// one machine holds a token from the start, so the admin tier never uploads
+	// for it. The machine's own limit is lower (one), and that is not part of
+	// the contract.
+	ApprovalMaxPendingPerMachine = 3
+	// ApprovalMaxPerHour is the number of requests of one machine a server
+	// accepts in any 3600 seconds by its ReceivedAt: the upload of one more is
+	// 429 with Retry-After. It counts per Uploader, as
+	// ApprovalMaxPendingPerMachine does, and for the same reason no
+	// conformance case holds that.
+	ApprovalMaxPerHour = 10
+	// ApprovalMaxTTLSeconds is the longest ApprovalUpload.ExpiresAt may be after
+	// its CreatedAt, and after the server's clock when the upload arrives (an
+	// ExpiresAt later than that is 400). It also bounds how long a request reads
+	// pending by the server's clock: no longer than ReceivedAt plus this.
+	ApprovalMaxTTLSeconds = 900
+	// EnrolmentMaxTTLSeconds is the longest EnrolmentIntent.ExpiresAt may be
+	// after its CreatedAt, and after the server's clock when the intent arrives
+	// (an ExpiresAt later than that is 400); an enrolment reads open no longer
+	// than ReceivedAt plus this.
+	EnrolmentMaxTTLSeconds = 600
+	// EnrolmentMaxOpenPerMachine is the number of enrolments of one machine a
+	// server keeps open at once: the intent of one more is 409. A terminal asks
+	// for one passkey at a time.
+	EnrolmentMaxOpenPerMachine = 1
+	// EnrolmentMaxPerHour is the number of enrolments of one machine a server
+	// accepts in any 3600 seconds by their ReceivedAt: one more is 429 with
+	// Retry-After, as for an upload. This limit is not held by a conformance
+	// case: only a machine token creates an enrolment and the suite has one
+	// machine.
+	EnrolmentMaxPerHour = 5
+	// ApprovalMaxClientDataBytes is the size of client_data_json, in an
+	// assertion and in an enrolment completion.
+	ApprovalMaxClientDataBytes = 2 << 10
+	// ApprovalMaxAuthenticatorDataBytes is the size of authenticator_data.
+	ApprovalMaxAuthenticatorDataBytes = 1 << 10
+	// ApprovalMaxSignatureBytes is the size of signature.
+	ApprovalMaxSignatureBytes = 1 << 10
+	// ApprovalMaxCredentialIDBytes is the size of credential_id (the WebAuthn
+	// maximum).
+	ApprovalMaxCredentialIDBytes = 1023
+	// ApprovalMaxUserHandleBytes is the size of user_handle (the WebAuthn
+	// maximum).
+	ApprovalMaxUserHandleBytes = 64
+	// ApprovalMaxPublicKeyBytes is the size of EnrolmentCompletion.PublicKeySPKI.
+	ApprovalMaxPublicKeyBytes = 1 << 10
+	// ApprovalMaxLabelBytes is the size of EnrolmentIntent.Label, as the
+	// machine label everywhere (at most 40 characters).
+	ApprovalMaxLabelBytes = 40
+	// ApprovalChallengeBytes is the decoded size of ApprovalUpload.Challenge and
+	// of the two enrolment challenges: exactly this many bytes.
+	ApprovalChallengeBytes = 32
+	// ApprovalSessionHintBytes is the size of ApprovalUpload.SessionHint:
+	// exactly this many characters.
+	ApprovalSessionHintBytes = 8
+	// ApprovalMaxRules is the number of ApprovalUpload.Rules.
+	ApprovalMaxRules = 8
+	// ApprovalMaxRuleIDBytes and ApprovalMaxRuleWordsBytes are the sizes of
+	// ApprovalRule.RuleID and Words.
+	ApprovalMaxRuleIDBytes    = 64
+	ApprovalMaxRuleWordsBytes = 128
+	// ApprovalMaxRepoNameBytes is the size of ApprovalUpload.RepoName.
+	ApprovalMaxRepoNameBytes = 128
+	// ApprovalMaxFolderBytes is the size of ApprovalUpload.Folder.
+	ApprovalMaxFolderBytes = 512
+	// ApprovalMaxHarnessBytes is the size of ApprovalUpload.Harness.
+	ApprovalMaxHarnessBytes = 32
+	// ApprovalMaxReasonBytes is the size of ApprovalDenyRequest.Reason.
+	ApprovalMaxReasonBytes = 512
+	// ApprovalMaxRPIDBytes is the size of EnrolmentIntent.RPID (the longest DNS
+	// name).
+	ApprovalMaxRPIDBytes = 253
+	// ApprovalMaxTransports and ApprovalMaxTransportBytes bound
+	// EnrolmentCompletion.Transports: the number of entries and the size of each.
+	ApprovalMaxTransports     = 8
+	ApprovalMaxTransportBytes = 32
+	// ApprovalListMaxLimit is the largest QueryLimit of GET RouteApprovals, and
+	// ApprovalListDefaultLimit the number it returns when QueryLimit is absent.
+	ApprovalListMaxLimit     = 100
+	ApprovalListDefaultLimit = 50
+)
+
 // NodePushMaxBodyBytes is the largest request body, in bytes on the wire, of
 // one POST RouteFleetNodes (a NodePushRequest): 96 KiB, which is 98304 bytes.
 //

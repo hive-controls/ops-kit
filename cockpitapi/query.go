@@ -11,7 +11,8 @@ const (
 	// QueryToAgent filters bus messages by recipient agent.
 	QueryToAgent = "to_agent"
 	// QueryLimit bounds the number of results on RouteBusMessages,
-	// RouteMemorySearch and the room messages route (RoomMessagesResponse).
+	// RouteMemorySearch, the room messages route (RoomMessagesResponse) and
+	// GET RouteApprovals.
 	QueryLimit = "limit"
 	// QuerySeat filters RouteRooms and RouteRoomsRequests by seat handle.
 	QuerySeat = "seat"
@@ -37,6 +38,13 @@ const (
 	// the messages with a seq above, or below, the value (RoomMessagesResponse).
 	QuerySinceSeq  = "since_seq"
 	QueryBeforeSeq = "before_seq"
+
+	// QueryMachineID filters GET RouteApprovals by the requests' machine_id
+	// (contract 1.9).
+	QueryMachineID = "machine_id"
+	// QueryState filters GET RouteApprovals by state: ApprovalListPending,
+	// ApprovalListDecided or ApprovalListAll (contract 1.9).
+	QueryState = "state"
 
 	// QueryTrue is the value sent for boolean parameters such as QueryIncludeRead.
 	QueryTrue = "true"

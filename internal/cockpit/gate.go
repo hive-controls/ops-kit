@@ -80,6 +80,9 @@ func capabilityOfRoute(route string) string {
 		return cockpitapi.CapabilityFleetNodes
 	case p == cockpitapi.RouteFleetIndex:
 		return cockpitapi.CapabilityFleetIndex
+	case p == cockpitapi.RouteApprovals || strings.HasPrefix(p, cockpitapi.RouteApprovals+"/"),
+		p == cockpitapi.RouteApprovalEnrolments || strings.HasPrefix(p, cockpitapi.RouteApprovalEnrolments+"/"):
+		return cockpitapi.CapabilityApprovals
 	}
 	return ""
 }

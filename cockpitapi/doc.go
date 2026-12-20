@@ -34,6 +34,11 @@
 //     reply (rooms_owner.go); invites, the room lead and daemon starts
 //     (rooms_invites.go); timed discussions (rooms_discussion.go), the owner's
 //     @all and the alias rule (rooms_state.go).
+//   - Phone approval (approvals.go, contract 1.9): the request, its states and
+//     the moves between them (ApprovalMoveAllowed), the passkey assertion, the
+//     machine's status reports and passkey enrolment, with the person tier,
+//     the shape rule of each body (the Validate methods and
+//     ApprovalCommandTextOK) and the approval limits (limits.go).
 //   - The human sign-in request body, SessionRequest (session.go), with the
 //     fixed responses of POST and DELETE RouteSession. The session cookie's
 //     name and attributes are deliberately not part of the contract.
@@ -83,6 +88,10 @@
 //     every tier that may write, the admin tier included, with a permanent 4xx
 //     (400 or 403) in the ErrorBody shape, and stores nothing of it. A machine
 //     token bound to a machine_id is refused (403) for a write naming another.
+//     Machine ids are compared byte for byte, case-sensitive, and are never
+//     folded or normalised, wherever a server compares them (the binding, the
+//     admin check of RouteApprovals, the limits, a list filter): "M1" and "m1"
+//     are two machines.
 //   - Failure and retry. DELETE RouteSession can answer 403 (the cross-origin
 //     rule of its route), any write can answer 503 with a Retry-After header
 //     when the server's store is busy, and a memory search can answer 503 with
@@ -153,6 +162,38 @@ import "time"
 // 1.3 adds the shared size limits (limits.go), CapabilityRooms and the optional
 // FleetMemoryHit.Truncated flag, and corrects comments; no 1.2 request or type
 // changed its JSON.
+//
+// 1.9 adds phone approval behind CapabilityApprovals (approvals.go,
+// docs/adr/0008-remote-approval-queue.md): the routes RouteApprovals (upload,
+// list, read, approve, deny, status) and RouteApprovalEnrolments (create, read,
+// complete); their bodies and replies (ApprovalUpload, Approval,
+// ApprovalListResponse, ApprovalAssertion, ApprovalDenyRequest, ApprovalStatus,
+// EnrolmentIntent, EnrolmentCompletion, Enrolment); the person tier, which no
+// bearer token satisfies and which alone may approve, deny or complete an
+// enrolment; the states of a request and the moves between them
+// (ApprovalMoveAllowed); the shape rules (the Validate methods,
+// ApprovalCommandTextOK, PlainASCII); the approval limits (limits.go); the
+// query names QueryMachineID and QueryState; and the wake event
+// StreamEventApprovals. Every addition is new: no 1.8 request, reply, route or
+// type changed, and a server that does not advertise the capability answers
+// every 1.8 request as before. A server that advertises it differs to a 1.8
+// client in two places only, and neither changes what a 1.8 client does:
+//   - Meta.Capabilities holds "approvals", which a 1.8 client does not know
+//     and ignores (it gates only on the capabilities it knows).
+//   - The wake stream may carry StreamEventApprovals, including as one of the
+//     synthetic wakes for a stale Last-Event-ID (stream.go). A 1.8 daemon
+//     ignores it, as it ignores every type it does not own.
+//
+// A 1.8 conformance suite fails against a server that advertises approvals, as
+// it fails for every capability it has no cases for; a server is tested with
+// the suite of the kit version it pins.
+//
+// 1.9 also fixes, for every server with CapabilityFleetNodes, the order in
+// which a node push is checked (RouteFleetNodes): the credential and the
+// machine binding before the document, so a push naming another machine is
+// 403 even when its document is invalid. 1.8 gave the same statuses but not
+// their order. No JSON changes, and no client changes. A server that read the
+// document first gave 400 there; it does not conform to 1.9.
 //
 // 1.8 adds three capabilities that a server may advertise one by one:
 // CapabilityRoomsDiscussion, timed discussions (rooms_discussion.go:
@@ -254,7 +295,7 @@ import "time"
 //     hold (RouteMemory, RouteFleetNodes).
 //   - the wake stream's line ends: LF from a server, LF or CRLF accepted by a
 //     consumer, a lone CR is not a line end (stream.go).
-const ContractVersion = "1.8"
+const ContractVersion = "1.9"
 
 // Mode values reported in Meta.Mode.
 const (
@@ -266,11 +307,10 @@ const (
 )
 
 // Capability strings reported in Meta.Capabilities. A client gates a feature
-// on the capability, never on the MINOR number. Only the capabilities of the
-// first server slice (ADR-0007 delivery step 3 and earlier) are defined here.
+// on the capability, never on the MINOR number.
 //
 // Capabilities assigned to later steps are not constants yet and are added with
-// their consumer: "approvals" (step 7) and "artifacts.architecture" (step 6).
+// their consumer: "artifacts.architecture" (step 6).
 const (
 	// CapabilityBus: the bus routes.
 	CapabilityBus = "bus"
@@ -308,6 +348,12 @@ const (
 	// A server that advertises any of the three also advertises CapabilityRooms
 	// and CapabilityRoomsOwner; a 1.7 server advertises none of them.
 	CapabilityRoomsAll = "rooms.all"
+	// CapabilityApprovals (contract 1.9): phone approval, RouteApprovals and
+	// RouteApprovalEnrolments with every method they list, and
+	// StreamEventApprovals (approvals.go). A server that advertises it serves
+	// all of them; one that does not answers 404 on them and is still a
+	// conforming 1.9 server.
+	CapabilityApprovals = "approvals"
 )
 
 // Meta describes a running Cockpit server and the contract it implements,
