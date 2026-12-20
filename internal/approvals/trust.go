@@ -246,7 +246,8 @@ type TrustEdit struct {
 // WriteTrust sets enabled and rules in the trust file by compare-and-swap: it keeps every other key, never lowers
 // the version, refuses a symbolic link on the way, and fails with atomicfile.ErrConcurrentModification when the
 // file changed since expectedSHA256 was read ("" for a file that did not exist). A file this opskit cannot read is
-// not rewritten. Only the human-gated `opskit approvals trust` calls it.
+// not rewritten. It holds the trust file's lock (LockTrust) from the read to the rename. Only the human-gated
+// `opskit approvals trust` calls it.
 func WriteTrust(dataDir string, edit TrustEdit, expectedSHA256 string, now time.Time) (Trust, error) {
 	if strings.TrimSpace(dataDir) == "" {
 		return Trust{}, fmt.Errorf("no data directory")
@@ -254,6 +255,11 @@ func WriteTrust(dataDir string, edit TrustEdit, expectedSHA256 string, now time.
 	if err := ValidateRules(edit.Rules); err != nil {
 		return Trust{}, err
 	}
+	release, err := LockTrust(dataDir)
+	if err != nil {
+		return Trust{}, err
+	}
+	defer release()
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return Trust{}, err
 	}

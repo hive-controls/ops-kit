@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -135,13 +136,24 @@ func dialectName(d policy.Dialect) string {
 
 // ensureDir makes dir (0700) under the data directory and refuses a symbolic link anywhere on the way.
 func ensureDir(dataDir, dir string) error {
+	name := filepath.Base(dir)
+	if rel, err := filepath.Rel(dataDir, dir); err == nil {
+		name = filepath.ToSlash(rel)
+	}
 	if err := paths.RejectSymlinks(dataDir, dir); err != nil {
-		return err
+		return errLinkOnTheWay(name)
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+		var pe *fs.PathError
+		if errors.As(err, &pe) {
+			err = pe.Err
+		}
+		return fmt.Errorf("%s: cannot be made (%v)", name, err)
 	}
-	return paths.RejectSymlinks(dataDir, dir)
+	if err := paths.RejectSymlinks(dataDir, dir); err != nil {
+		return errLinkOnTheWay(name)
+	}
+	return nil
 }
 
 // writeInbox writes r to the inbox: atomically, 0600, never over an existing file.

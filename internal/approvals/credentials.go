@@ -156,6 +156,11 @@ func PinCredential(dataDir string, c Credential, expectedSHA256 string, now time
 	if !ok || len(id) == 0 {
 		return Trust{}, errors.New("the credential id is not base64url")
 	}
+	release, err := LockTrust(dataDir)
+	if err != nil {
+		return Trust{}, err
+	}
+	defer release()
 	raw, version, err := readTrustForWrite(dataDir)
 	if err != nil {
 		return Trust{}, err
@@ -186,8 +191,18 @@ func PinCredential(dataDir string, c Credential, expectedSHA256 string, now time
 // RevokeCredentials marks every credential that match selects as revoked at now, by compare-and-swap with a
 // backup. An entry already revoked keeps its first revocation time, and no entry is ever removed. It returns the
 // credentials it revoked now (none when nothing matched or all were already revoked; the file is then not
-// written). It needs no human gate: it only lowers what can be approved.
+// written). It needs no human gate: it only lowers what can be approved. It holds the trust file's lock.
 func RevokeCredentials(dataDir string, match func(Credential) bool, expectedSHA256 string, now time.Time) ([]Credential, error) {
+	release, err := LockTrust(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return revokeCredentialsLocked(dataDir, match, expectedSHA256, now)
+}
+
+// revokeCredentialsLocked is RevokeCredentials for a caller that holds the trust file's lock.
+func revokeCredentialsLocked(dataDir string, match func(Credential) bool, expectedSHA256 string, now time.Time) ([]Credential, error) {
 	raw, version, err := readTrustForWrite(dataDir)
 	if err != nil {
 		return nil, err
@@ -236,7 +251,25 @@ var ErrNoCredential = errors.New("no such passkey in the trust file")
 // Revoke revokes the passkey that selector names (its short id or its full credential id), or every passkey when
 // all is set, and writes a "revoked" audit line for each. A short id that names more than one passkey is refused.
 // It returns the passkeys revoked now; one already revoked is reported as unchanged (an empty list, no error).
+// It holds the trust file's lock from its read to a second read after the write, and reports a passkey revoked only
+// when that second read shows its revoked_at.
 func Revoke(dataDir, selector string, all bool, now time.Time) ([]Credential, error) {
+	release, err := LockTrust(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	revoked, err := revokeLocked(dataDir, selector, all, now)
+	release()
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range revoked {
+		_ = appendAudit(dataDir, AuditEvent{At: c.RevokedAt, Event: "revoked", Credential: c.ShortID(), Source: "cli"})
+	}
+	return revoked, nil
+}
+
+func revokeLocked(dataDir, selector string, all bool, now time.Time) ([]Credential, error) {
 	t, err := LoadTrust(dataDir)
 	if err != nil {
 		return nil, fmt.Errorf("%w; it was not changed (fix or remove it first)", err)
@@ -255,12 +288,19 @@ func Revoke(dataDir, selector string, all bool, now time.Time) ([]Credential, er
 	case n > 1 && !all:
 		return nil, fmt.Errorf("%q names more than one passkey; give the full credential id", selector)
 	}
-	revoked, err := RevokeCredentials(dataDir, matches, t.SHA256, now)
+	revoked, err := revokeCredentialsLocked(dataDir, matches, t.SHA256, now)
 	if err != nil {
 		return nil, err
 	}
+	after, err := LoadTrust(dataDir)
+	if err != nil {
+		return nil, fmt.Errorf("the trust file cannot be read back after the revoke: %w", err)
+	}
 	for _, c := range revoked {
-		_ = appendAudit(dataDir, AuditEvent{At: c.RevokedAt, Event: "revoked", Credential: c.ShortID(), Source: "cli"})
+		id, _ := decodeB64(c.ID)
+		if got, ok := after.findCredential(id); !ok || !got.Revoked() {
+			return nil, fmt.Errorf("passkey %s is not marked revoked in the trust file after the write; run revoke again", c.ShortID())
+		}
 	}
 	return revoked, nil
 }
