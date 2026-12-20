@@ -64,6 +64,12 @@ type ServiceSpec struct {
 	HomeDir     string
 	PollSeconds int
 	EnvFile     string // optional, e.g. %h/.config/ops-kit/daemon.env or absolute path
+
+	// WindowsUserID is the SID of the account whose logon starts the Windows task
+	// and that the task runs as. Install fills it with the current user's SID. A
+	// logon trigger that names no user fires at the logon of any user, and only
+	// an administrator may register that.
+	WindowsUserID string
 }
 
 // Options configures Manager Install, Uninstall, Restart, and Status operations.
@@ -246,12 +252,20 @@ type ManifestInfo struct {
 	Path       string
 	BinaryPath string
 	// DataDir is the data directory the unit names, or "" when it names none.
-	DataDir   string
+	DataDir string
+	// ConfigDir is the config directory the unit names, or "" when it names none
+	// (the daemon then uses the default one).
+	ConfigDir string
 	Installed bool
 	// OpensConsoleWindow is true for a Windows login task that starts opskit.exe
 	// directly, as opskit did before it used the headless console host: that task
 	// opens a console window, and closing the window stops the daemon.
 	OpensConsoleWindow bool
+	// TaskForAnyUser is true for a Windows task file whose logon trigger names no
+	// user, as opskit 0.1.0 wrote them. Only an administrator could register
+	// it, so for anyone else the file may describe a task that was never
+	// registered.
+	TaskForAnyUser bool
 }
 
 // InspectManifest reads the installed service manifest directly from disk (with
@@ -280,22 +294,26 @@ func InspectManifest(opts Options) (ManifestInfo, error) {
 		var perr error
 		info.BinaryPath, perr = parseLaunchdBinaryPath(raw)
 		if perr == nil {
-			info.DataDir, perr = parseLaunchdDataDir(raw)
+			info.DataDir, info.ConfigDir, perr = parseLaunchdDirs(raw)
 		}
 		return info, perr
 	case "linux":
 		info.BinaryPath, _ = parseSystemdBinaryPath(raw)
-		info.DataDir = parseSystemdDataDir(raw)
+		info.DataDir, info.ConfigDir = parseSystemdDirs(raw)
 		return info, nil
 	case "windows":
 		var doc taskDocument
 		if err := xml.Unmarshal(decodeTaskSchedulerXMLBytes(raw), &doc); err != nil {
 			return info, fmt.Errorf("parse task scheduler xml: %w", err)
 		}
-		var headless bool
-		info.BinaryPath, headless = taskExecBinary(doc.Actions.Exec)
-		info.OpensConsoleWindow = !headless
-		info.DataDir = strings.TrimSpace(doc.Actions.Exec.WorkingDirectory)
+		action := parseTaskExec(doc.Actions.Exec)
+		info.BinaryPath = action.Binary
+		info.OpensConsoleWindow = !action.Headless
+		info.TaskForAnyUser = strings.TrimSpace(doc.Triggers.LogonTrigger.UserID) == ""
+		// Only the --data-dir argument decides which data directory the daemon
+		// serves; a task without it serves the default one of the user it runs as,
+		// which cannot be told from here, so it names none.
+		info.DataDir, info.ConfigDir = action.DataDir, action.ConfigDir
 		return info, nil
 	default:
 		return info, fmt.Errorf("service: unsupported target OS %q", mgr.TargetOS())
@@ -399,10 +417,10 @@ func parseLaunchdBinaryPath(raw []byte) (string, error) {
 	return "", nil
 }
 
-// parseLaunchdDataDir returns the unit's OPSKIT_DATA_DIR environment entry, else its
-// WorkingDirectory. Keys are unique across the plist, so a flat key -> string map
-// is enough.
-func parseLaunchdDataDir(raw []byte) (string, error) {
+// parseLaunchdDirs returns the unit's OPSKIT_DATA_DIR environment entry (else its
+// WorkingDirectory) and its OPSKIT_CONFIG_DIR entry. Keys are unique across the
+// plist, so a flat key -> string map is enough.
+func parseLaunchdDirs(raw []byte) (dataDir, configDir string, err error) {
 	dec := xml.NewDecoder(bytes.NewReader(raw))
 	vals := map[string]string{}
 	lastKey := ""
@@ -412,7 +430,7 @@ func parseLaunchdDataDir(raw []byte) (string, error) {
 			if errors.Is(err, io.EOF) {
 				break
 			}
-			return "", fmt.Errorf("parse launchd plist: %w", err)
+			return "", "", fmt.Errorf("parse launchd plist: %w", err)
 		}
 		start, ok := tok.(xml.StartElement)
 		if !ok {
@@ -422,13 +440,13 @@ func parseLaunchdDataDir(raw []byte) (string, error) {
 		case "key":
 			var k string
 			if err := dec.DecodeElement(&k, &start); err != nil {
-				return "", fmt.Errorf("parse launchd plist key: %w", err)
+				return "", "", fmt.Errorf("parse launchd plist key: %w", err)
 			}
 			lastKey = strings.TrimSpace(k)
 		case "string":
 			var v string
 			if err := dec.DecodeElement(&v, &start); err != nil {
-				return "", fmt.Errorf("parse launchd plist value: %w", err)
+				return "", "", fmt.Errorf("parse launchd plist value: %w", err)
 			}
 			if lastKey != "" {
 				vals[lastKey] = strings.TrimSpace(v)
@@ -438,15 +456,16 @@ func parseLaunchdDataDir(raw []byte) (string, error) {
 			lastKey = ""
 		}
 	}
-	if v := vals["OPSKIT_DATA_DIR"]; v != "" {
-		return v, nil
+	dataDir = vals["OPSKIT_DATA_DIR"]
+	if dataDir == "" {
+		dataDir = vals["WorkingDirectory"]
 	}
-	return vals["WorkingDirectory"], nil
+	return dataDir, vals["OPSKIT_CONFIG_DIR"], nil
 }
 
-// parseSystemdDataDir returns the unit's OPSKIT_DATA_DIR environment entry, else
-// its WorkingDirectory ("" when it has neither).
-func parseSystemdDataDir(raw []byte) string {
+// parseSystemdDirs returns the unit's OPSKIT_DATA_DIR environment entry, else its
+// WorkingDirectory ("" when it has neither), and its OPSKIT_CONFIG_DIR entry.
+func parseSystemdDirs(raw []byte) (dataDir, configDir string) {
 	var envDir, workDir string
 	for _, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
 		trimmed := strings.TrimSpace(line)
@@ -458,12 +477,15 @@ func parseSystemdDataDir(raw []byte) string {
 			if v, ok := strings.CutPrefix(kv, "OPSKIT_DATA_DIR="); ok {
 				envDir = strings.TrimSpace(v)
 			}
+			if v, ok := strings.CutPrefix(kv, "OPSKIT_CONFIG_DIR="); ok {
+				configDir = strings.TrimSpace(v)
+			}
 		}
 	}
 	if envDir != "" {
-		return envDir
+		return envDir, configDir
 	}
-	return workDir
+	return workDir, configDir
 }
 
 // unquoteSystemd undoes quoteSystemdDouble when s is double-quoted and returns s otherwise.
@@ -535,33 +557,98 @@ func parseSystemdBinaryPath(raw []byte) (string, error) {
 	return bin, nil
 }
 
-// taskExecBinary returns the opskit binary a login task starts, and whether the
-// task starts it through the headless console host. A task written before opskit
-// used the console host names the binary as its command.
-func taskExecBinary(e taskExec) (binary string, headless bool) {
+// taskAction is what a login task's action says about the daemon it starts.
+type taskAction struct {
+	Binary   string
+	Headless bool // started through the headless console host
+	DataDir  string
+	// ConfigDir is "" when the task names none.
+	ConfigDir string
+}
+
+// parseTaskExec reads a login task's action. A task written before opskit used
+// the console host names the binary as its command; one written before opskit
+// passed the folders names no --data-dir or --config-dir.
+func parseTaskExec(e taskExec) taskAction {
 	command := strings.TrimSpace(e.Command)
-	if !strings.EqualFold(path.Base(strings.ReplaceAll(command, `\`, "/")), "conhost.exe") {
-		return command, false
-	}
-	rest, ok := strings.CutPrefix(strings.TrimSpace(e.Arguments), "--headless")
-	if !ok {
-		return command, false
-	}
-	rest = strings.TrimLeft(rest, " \t")
-	if quoted, ok := strings.CutPrefix(rest, `"`); ok {
-		end := strings.IndexByte(quoted, '"')
-		if end < 0 {
-			return command, false
+	args := splitWindowsArgs(e.Arguments)
+	out := taskAction{Binary: command}
+	if strings.EqualFold(path.Base(strings.ReplaceAll(command, `\`, "/")), "conhost.exe") {
+		if len(args) < 2 || args[0] != "--headless" || args[1] == "" {
+			return out
 		}
-		return quoted[:end], true
+		out.Binary, out.Headless, args = args[1], true, args[2:]
 	}
-	if end := strings.IndexAny(rest, " \t"); end >= 0 {
-		rest = rest[:end]
+	for i := 0; i < len(args); i++ {
+		name, value, hasValue := strings.Cut(strings.TrimLeft(args[i], "-"), "=")
+		if !strings.HasPrefix(args[i], "-") || (name != "data-dir" && name != "config-dir") {
+			continue
+		}
+		if !hasValue && i+1 < len(args) {
+			i++
+			value = args[i]
+		}
+		if name == "data-dir" {
+			out.DataDir = value
+		} else {
+			out.ConfigDir = value
+		}
 	}
-	if rest == "" {
-		return command, false
+	return out
+}
+
+// quoteWindowsArg quotes s (which holds no double quote) so that a Windows
+// program reads it back as one argument: backslashes before the closing quote
+// are doubled, all others are literal.
+func quoteWindowsArg(s string) string {
+	trailing := len(s) - len(strings.TrimRight(s, `\`))
+	return `"` + s + strings.Repeat(`\`, trailing) + `"`
+}
+
+// splitWindowsArgs splits a command line the way Windows programs (and Go's
+// os.Args) do: spaces separate arguments outside quotes, quotes group, and 2n
+// backslashes before a quote are n backslashes, 2n+1 are n and a literal quote.
+func splitWindowsArgs(line string) []string {
+	var args []string
+	var cur strings.Builder
+	inQuotes, inArg := false, false
+	for i := 0; i < len(line); i++ {
+		switch c := line[i]; {
+		case c == '\\':
+			n := 1
+			for i+n < len(line) && line[i+n] == '\\' {
+				n++
+			}
+			if i+n < len(line) && line[i+n] == '"' {
+				cur.WriteString(strings.Repeat(`\`, n/2))
+				if n%2 == 1 {
+					cur.WriteByte('"')
+					i += n
+				} else {
+					i += n - 1
+				}
+			} else {
+				cur.WriteString(strings.Repeat(`\`, n))
+				i += n - 1
+			}
+			inArg = true
+		case c == '"':
+			inQuotes, inArg = !inQuotes, true
+		case (c == ' ' || c == '\t') && !inQuotes:
+			if inArg {
+				args = append(args, cur.String())
+				cur.Reset()
+				inArg = false
+			}
+		default:
+			cur.WriteByte(c)
+			inArg = true
+		}
 	}
-	return rest, true
+	if inArg {
+		args = append(args, cur.String())
+	}
+	return args
 }
 
 func resolveManager(targetOS string) (Manager, error) {
@@ -971,7 +1058,8 @@ type taskTriggers struct {
 }
 
 type taskLogonTrigger struct {
-	Enabled bool `xml:"Enabled"`
+	Enabled bool   `xml:"Enabled"`
+	UserID  string `xml:"UserId,omitempty"`
 }
 
 type taskPrincipals struct {
@@ -980,6 +1068,7 @@ type taskPrincipals struct {
 
 type taskPrincipal struct {
 	ID        string `xml:"id,attr"`
+	UserID    string `xml:"UserId,omitempty"`
 	LogonType string `xml:"LogonType"`
 	RunLevel  string `xml:"RunLevel"`
 }
@@ -1016,21 +1105,34 @@ func RenderTaskSchedulerXML(spec ServiceSpec) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// The binary path is quoted in the console host's arguments. A Windows file
+	// The paths are quoted in the console host's arguments. A Windows file
 	// name cannot contain a double quote, so one here is an error, not a path.
-	if strings.Contains(norm.BinaryPath, `"`) {
-		return "", fmt.Errorf("service: BinaryPath must not contain a double quote: %q", norm.BinaryPath)
+	for _, kv := range [][2]string{{"BinaryPath", norm.BinaryPath}, {"DataDir", norm.DataDir}, {"ConfigDir", norm.ConfigDir}} {
+		if strings.Contains(kv[1], `"`) {
+			return "", fmt.Errorf("service: %s must not contain a double quote: %q", kv[0], kv[1])
+		}
+	}
+	// A task has no environment of its own, so it names the folders as
+	// arguments; `daemon run` puts them in its environment, as the launchd and
+	// systemd units do.
+	args := fmt.Sprintf(`--headless %s daemon run --poll-seconds %d`, quoteWindowsArg(norm.BinaryPath), poll)
+	if norm.DataDir != "" {
+		args += " --data-dir " + quoteWindowsArg(norm.DataDir)
+	}
+	if norm.ConfigDir != "" {
+		args += " --config-dir " + quoteWindowsArg(norm.ConfigDir)
 	}
 
 	doc := taskDocument{
 		Version: "1.4",
 		Xmlns:   taskXMLNS,
 		Triggers: taskTriggers{
-			LogonTrigger: taskLogonTrigger{Enabled: true},
+			LogonTrigger: taskLogonTrigger{Enabled: true, UserID: norm.WindowsUserID},
 		},
 		Principals: taskPrincipals{
 			Principal: taskPrincipal{
 				ID:        "Author",
+				UserID:    norm.WindowsUserID,
 				LogonType: "InteractiveToken",
 				RunLevel:  "LeastPrivilege",
 			},
@@ -1051,7 +1153,7 @@ func RenderTaskSchedulerXML(spec ServiceSpec) (string, error) {
 			Context: "Author",
 			Exec: taskExec{
 				Command:          windowsConsoleHost,
-				Arguments:        fmt.Sprintf(`--headless "%s" daemon run --poll-seconds %d`, norm.BinaryPath, poll),
+				Arguments:        args,
 				WorkingDirectory: norm.DataDir,
 			},
 		},
@@ -1695,6 +1797,11 @@ func (m *taskSchedulerManager) Install(ctx context.Context, opts Options) (Actio
 	if err != nil {
 		return ActionReport{}, err
 	}
+	if strings.TrimSpace(spec.WindowsUserID) == "" {
+		if spec.WindowsUserID, err = currentUserSID(); err != nil {
+			return ActionReport{}, fmt.Errorf("service: read the current user's SID for the login task: %w", err)
+		}
+	}
 	content, err := RenderTaskSchedulerXML(spec)
 	if err != nil {
 		return ActionReport{}, err
@@ -1713,17 +1820,30 @@ func (m *taskSchedulerManager) Install(ctx context.Context, opts Options) (Actio
 		return report, nil
 	}
 
-	changed, err := writeManifestBytesIfChanged(manifestPath, encodeTaskSchedulerXMLBytes(content), 0o600, opts)
-	if err != nil {
+	// The file in the data directory is a copy of the registered task, and
+	// status, doctor and the staleness check read it. It is replaced only after
+	// Task Scheduler accepted the new task; before that, the task is created
+	// from a file beside it, which is removed either way.
+	body := encodeTaskSchedulerXMLBytes(content)
+	pending := manifestPath + ".new"
+	if err := os.MkdirAll(filepath.Dir(manifestPath), 0o700); err != nil {
 		return report, err
 	}
-	report.Changed = changed
-
-	rec, err := runExec(ctx, opts.Exec, "schtasks.exe", "/Create", "/TN", WindowsTaskName, "/XML", manifestPath, "/F")
+	if err := os.WriteFile(pending, body, 0o600); err != nil {
+		return report, err
+	}
+	defer func() { _ = os.Remove(pending) }()
+	rec, err := runExec(ctx, opts.Exec, "schtasks.exe", "/Create", "/TN", WindowsTaskName, "/XML", pending, "/F")
 	report.Commands = append(report.Commands, rec)
 	if err != nil {
-		return report, err
+		return report, fmt.Errorf("%w; the registered task and %s are unchanged. If Task Scheduler refuses to replace a task created from an administrator terminal, delete it from an administrator terminal (`schtasks /Delete /TN %s /F`), then run `opskit daemon install` again", err, manifestPath, WindowsTaskName)
 	}
+
+	changed, err := writeManifestBytesIfChanged(manifestPath, body, 0o600, opts)
+	if err != nil {
+		return report, fmt.Errorf("the task is registered, but its copy %s could not be written: %w", manifestPath, err)
+	}
+	report.Changed = changed
 
 	rec, err = runExec(ctx, opts.Exec, "schtasks.exe", "/Run", "/TN", WindowsTaskName)
 	report.Commands = append(report.Commands, rec)

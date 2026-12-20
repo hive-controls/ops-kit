@@ -3,10 +3,12 @@
   <Triggers>
     <LogonTrigger>
       <Enabled>true</Enabled>
+      <UserId>S-1-5-21-1000000001-1000000002-1000000003-1001</UserId>
     </LogonTrigger>
   </Triggers>
   <Principals>
     <Principal id="Author">
+      <UserId>S-1-5-21-1000000001-1000000002-1000000003-1001</UserId>
       <LogonType>InteractiveToken</LogonType>
       <RunLevel>LeastPrivilege</RunLevel>
     </Principal>
@@ -26,7 +28,7 @@
   <Actions Context="Author">
     <Exec>
       <Command>%SystemRoot%\System32\conhost.exe</Command>
-      <Arguments>--headless &#34;C:\Users\example\bin\opskit.exe&#34; daemon run --poll-seconds 15</Arguments>
+      <Arguments>--headless &#34;C:\Users\example\bin\opskit.exe&#34; daemon run --poll-seconds 15 --data-dir &#34;C:\Users\example\AppData\Local\ops-kit&#34; --config-dir &#34;C:\Users\example\AppData\Roaming\ops-kit&#34;</Arguments>
       <WorkingDirectory>C:\Users\example\AppData\Local\ops-kit</WorkingDirectory>
     </Exec>
   </Actions>

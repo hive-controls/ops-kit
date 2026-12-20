@@ -49,7 +49,7 @@
 
 **The downloads are not signed.** The release files are not code-signed or notarized. The installers check the archive's SHA-256 against `checksums.txt` from the same release, which catches a damaged or incomplete download; it does not prove who published the file. If you download an archive with a browser instead, macOS or Windows may warn that it comes from an unidentified publisher; the installers do not go through the browser.
 
-Set `OPSKIT_VERSION` to a release tag to install that version instead of the latest. Set `GITHUB_TOKEN` or `GH_TOKEN` (the macOS/Linux installer also tries `gh auth token`) if GitHub rate-limits anonymous requests from your network; the installers do not need a token otherwise. The archives are also on the [releases page](https://github.com/hive-controls/ops-kit/releases).
+Set `OPSKIT_VERSION` to a release tag to install that version instead of the latest. Set `GITHUB_TOKEN` or `GH_TOKEN` (both installers also try `gh auth token` when the GitHub CLI is installed) if GitHub rate-limits anonymous requests from your network; the installers do not need a token otherwise. The archives are also on the [releases page](https://github.com/hive-controls/ops-kit/releases).
 
 Or install from source, with Go `1.26.12` or newer:
 
@@ -88,7 +88,7 @@ There is no `opskit uninstall`. Do these steps in this order. The hooks that ops
      enabled: false
    ```
 
-2. **Take opskit's hooks out of each repository where you ran `opskit git-gate install`.** From the repository root, remove the three scripts `.githooks/pre-commit`, `.githooks/commit-msg` and `.githooks/pre-push` and run `git config --unset core.hooksPath`. If `opskit git-gate install` set one of your own hooks aside as `.githooks/<name>.legacy`, rename it back. You can also delete `.opskit.yaml` and the `.opskit/` folder, which holds `kit.lock`, the list of files opskit generated in that repository.
+2. **Take opskit's hooks out of each repository where you ran `opskit git-gate install`.** From the repository root, remove the three scripts `.githooks/pre-commit`, `.githooks/commit-msg` and `.githooks/pre-push` and run `git config --unset core.hooksPath`. If `opskit git-gate install` set one of your own hooks aside as `.githooks/<name>.legacy`, rename it back. Then `rmdir .githooks` deletes the folder if nothing is left in it (it refuses if there are still files). If you committed the scripts, commit their removal. You can also delete `.opskit.yaml` and the `.opskit/` folder, which holds `kit.lock`, the list of files opskit generated in that repository.
 3. **Stop the background service,** if you ever ran `opskit daemon install`: `opskit daemon uninstall`. `opskit daemon status` shows whether one is installed.
 4. **Delete the program, then the folders.**
 
@@ -160,7 +160,7 @@ On Windows the program sits inside the data folder, so deleting `%LOCALAPPDATA%\
 | `opskit upgrade` | Check for or apply checksum-verified self-upgrades from published releases (`--check`, `--dry-run`, `--pre`, `--version`, `--yes`, `--json`) |
 | `opskit doctor` | Run budget, schema, denylist, canary, harness, hook, git-gate, docs, and drift checks (`--board`, `--ci`, `--json`) |
 
-**The background service on Windows.** `opskit daemon install` adds a login task for the current user (no administrator rights). The task starts the daemon through the system console host in headless mode (`conhost.exe --headless`), so no window opens and there is nothing to close by accident. Stopping the task stops the daemon, and the log goes to `daemon.log` in the data directory. A task installed by an older opskit starts `opskit.exe` directly: it opens a console window, and closing that window stops the daemon. `opskit doctor` and `opskit daemon status` say so; replace it with `opskit daemon install`, then `opskit daemon restart`.
+**The background service on Windows.** `opskit daemon install` adds a login task for the current user, named by its SID, so no administrator rights are needed. If Task Scheduler refuses the task, install exits non-zero and changes nothing; its copy in the data directory is replaced only after the task is registered. The task starts the daemon through the system console host in headless mode (`conhost.exe --headless`), so no window opens and there is nothing to close by accident. Stopping the task stops the daemon, and the log goes to `daemon.log` in the data directory. A task has no environment of its own, so it names the data and config folders it was installed with as `daemon run --data-dir DIR --config-dir DIR`, where macOS and Linux set `OPSKIT_DATA_DIR` and `OPSKIT_CONFIG_DIR`. A task that names no data folder serves the default one, and `opskit daemon status` says its data directory is unknown. A task installed by an older opskit starts `opskit.exe` directly: it opens a console window, and closing that window stops the daemon. `opskit doctor` and `opskit daemon status` say so; replace it with `opskit daemon install`, then `opskit daemon restart`. The same goes for a task file from opskit 0.1.0, whose logon trigger names no user: only an administrator could register it, so without one the registered task may be an older one.
 
 ### `--json` envelope
 

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -263,5 +264,25 @@ func TestDaemonStatusServiceText(t *testing.T) {
 		if got != want {
 			t.Errorf("relation %q: got %q want %q", rel, got, want)
 		}
+	}
+}
+
+// TestDaemonRunFolderFlags: the Windows login task names the folders as flags;
+// `daemon run` must serve them, not the folders of its environment, and hand
+// them to what it starts the way the launchd and systemd units do.
+func TestDaemonRunFolderFlags(t *testing.T) {
+	tmp := t.TempDir()
+	_, _, envDataDir := isolateEnv(t, tmp)
+	flagData := filepath.Join(tmp, "task data")
+	flagCfg := filepath.Join(tmp, "task cfg")
+	var out, errBuf bytes.Buffer
+	if code := run([]string{"daemon", "run", "--check", "--json", "--data-dir", flagData, "--config-dir", flagCfg}, &out, &errBuf); code != 0 {
+		t.Fatalf("daemon run --check with folder flags: code=%d stderr=%s", code, errBuf.String())
+	}
+	if got := os.Getenv("OPSKIT_DATA_DIR"); got != flagData {
+		t.Fatalf("OPSKIT_DATA_DIR = %q, want the --data-dir value %q (not %q)", got, flagData, envDataDir)
+	}
+	if got := os.Getenv("OPSKIT_CONFIG_DIR"); got != flagCfg {
+		t.Fatalf("OPSKIT_CONFIG_DIR = %q, want the --config-dir value %q", got, flagCfg)
 	}
 }
