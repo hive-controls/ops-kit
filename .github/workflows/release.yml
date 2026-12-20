@@ -31,7 +31,10 @@ jobs:
       - name: Run GoReleaser (tag release)
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
-          version: "~> 2"
+          # Pinned to the version the v0.1.0-rc1 release run used. The release job can write to
+          # the repository, so its tool is not left to "newest 2.x at run time". Dependabot only
+          # updates the action above, not this line: a person raises it, in release.yml and ci.yml together.
+          version: "v2.20.6"
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -55,7 +58,10 @@ jobs:
       - name: Run GoReleaser (manual snapshot dry-run)
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
-          version: "~> 2"
+          # Pinned to the version the v0.1.0-rc1 release run used. The release job can write to
+          # the repository, so its tool is not left to "newest 2.x at run time". Dependabot only
+          # updates the action above, not this line: a person raises it, in release.yml and ci.yml together.
+          version: "v2.20.6"
           args: release --snapshot --clean
 
       - name: Upload snapshot artifacts

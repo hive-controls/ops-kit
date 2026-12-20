@@ -132,7 +132,7 @@ func TestProfileEquipHelpStandaloneAndEnrollV6Warning(t *testing.T) {
 	if code := run([]string{"enroll", "--repo", repoDir}, &out, &errBuf); code != 0 {
 		t.Fatalf("enroll failed: code=%d stdout=%q stderr=%q", code, out.String(), errBuf.String())
 	}
-	if !strings.Contains(out.String(), "opskit adopt --scope repo") || !strings.Contains(out.String(), "opskit sync") {
+	if !strings.Contains(out.String(), "opskit adopt --scope repo") || !strings.Contains(out.String(), "opskit adopt --apply --sync") {
 		t.Fatalf("expected generic adopt notice and next steps in enroll output, got:\n%s", out.String())
 	}
 }

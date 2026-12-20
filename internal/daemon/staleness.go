@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/hive-controls/ops-kit/internal/service"
+	"github.com/hive-controls/ops-kit/internal/upgrade"
 )
 
 const (
@@ -197,7 +198,9 @@ func (r StalenessReport) NonStoppedReasons() []string {
 //   - (a) running daemon binary/commit mismatch vs current CLI (only when LockHeld && provenance recorded)
 //   - (b) opskit on PATH or running CLI executable shadowing the installed service manifest BinaryPath
 //   - (b2) installed Windows login task that starts the daemon in a console window
-//   - (c) ops-kit dev-repo HEAD lag (only when commit/version are non-dev and repo go.mod is ops-kit)
+//   - (c) ops-kit dev-repo HEAD lag (only for a build made from source: commit/version are non-dev, the version is
+//     not a release stamp (upgrade.IsReleaseBuild), and repo go.mod is ops-kit). A release build is never behind a
+//     clone's HEAD in a way any command fixes, so it gets no reason and no hint for this.
 func EvaluateStaleness(in StalenessInput) StalenessReport {
 	rep := StalenessReport{
 		ManifestBinaryPath: strings.TrimSpace(in.ManifestBinaryPath),
@@ -269,7 +272,7 @@ func EvaluateStaleness(in StalenessInput) StalenessReport {
 	cliCommit := strings.TrimSpace(in.CLICommit)
 	cliVersion := strings.TrimSpace(in.CLIVersion)
 	fullHead := strings.TrimSpace(in.FullHeadSHA)
-	if cliCommit != "" && cliCommit != "none" && cliVersion != "" && cliVersion != "dev" && strings.TrimSpace(in.RepoRoot) != "" && fullHead != "" {
+	if cliCommit != "" && cliCommit != "none" && cliVersion != "" && cliVersion != "dev" && !upgrade.IsReleaseBuild(cliVersion) && strings.TrimSpace(in.RepoRoot) != "" && fullHead != "" {
 		if IsOpskitRepoRoot(in.RepoRoot) {
 			if len(cliCommit) > len(fullHead) || !strings.HasPrefix(strings.ToLower(fullHead), strings.ToLower(cliCommit)) {
 				rep.DevRepoBehind = true
@@ -324,12 +327,12 @@ func CurrentBinarySHA256() string {
 	return sum
 }
 
-// ReadOpskitDevHeadSHA returns git HEAD full SHA for repoRoot ONLY when running a
-// non-dev/non-none build inside a repository whose go.mod declares github.com/hive-controls/ops-kit.
+// ReadOpskitDevHeadSHA returns git HEAD full SHA for repoRoot ONLY when running a build made from source
+// (not dev/none, not a release stamp) inside a repository whose go.mod declares github.com/hive-controls/ops-kit.
 func ReadOpskitDevHeadSHA(ctx context.Context, repoRoot, cliVersion, cliCommit string) string {
 	ver := strings.TrimSpace(cliVersion)
 	commit := strings.TrimSpace(cliCommit)
-	if ver == "" || ver == "dev" || commit == "" || commit == "none" || strings.TrimSpace(repoRoot) == "" {
+	if ver == "" || ver == "dev" || upgrade.IsReleaseBuild(ver) || commit == "" || commit == "none" || strings.TrimSpace(repoRoot) == "" {
 		return ""
 	}
 	if !IsOpskitRepoRoot(repoRoot) {

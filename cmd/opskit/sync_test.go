@@ -597,3 +597,35 @@ func TestSyncDiffSummaryFlagsSingleRepoAndAll(t *testing.T) {
 		t.Fatalf("unexpected sync --all --name-only output:\n%s", out.String())
 	}
 }
+
+// The line `opskit enroll` ends with names the same steps, in the same order, as the README Quickstart:
+// adopt first when there is something to adopt, plain sync when there is not, then the git gate and doctor.
+func TestEnrollNextStepFollowsTheQuickstart(t *testing.T) {
+	adoptFirst := enrollNextStep(3)
+	for _, want := range []string{"opskit adopt --apply --sync", "opskit git-gate install", "opskit doctor --board"} {
+		if !strings.Contains(adoptFirst, want) {
+			t.Errorf("with strata found, %q missing from %q", want, adoptFirst)
+		}
+	}
+	plain := enrollNextStep(0)
+	for _, want := range []string{"opskit sync`", "opskit git-gate install", "opskit doctor --board"} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("with nothing to adopt, %q missing from %q", want, plain)
+		}
+	}
+	// The old line named `sync --repo-only`, which the README never tells anyone to run.
+	for _, line := range []string{adoptFirst, plain} {
+		if strings.Contains(line, "--repo-only") {
+			t.Errorf("next step still names --repo-only: %q", line)
+		}
+	}
+	readme, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
+	if err != nil {
+		t.Skipf("README not readable from the test directory: %v", err)
+	}
+	for _, step := range []string{"opskit adopt --apply --sync", "opskit git-gate install", "opskit doctor --board"} {
+		if !strings.Contains(string(readme), step) {
+			t.Errorf("README Quickstart no longer names %q, which enroll's next step does", step)
+		}
+	}
+}

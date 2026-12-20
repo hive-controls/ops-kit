@@ -597,7 +597,7 @@ func TestDaemonHealthCheckStaleness(t *testing.T) {
 		res := testResolver(home, cfgDir, dataDir)
 
 		chkLag := doctor.NewDaemonHealthCheckWithConfig(res, cfgDir, dataDir, home, doctor.DaemonHealthConfig{
-			Version:     "0.1.0",
+			Version:     "0.1.0-4-g952dee7",
 			Commit:      "952dee7",
 			RepoRoot:    repo,
 			FullHeadSHA: "c019697a1b2c3d4e5f60718293a4b5c6d7e8f901",
@@ -610,6 +610,24 @@ func TestDaemonHealthCheckStaleness(t *testing.T) {
 		got := chkLag.Run(ctx)
 		if got.Status != doctor.StatusWarn || !strings.Contains(got.Message, "make install") && !strings.Contains(got.Hint, "make install") {
 			t.Fatalf("expected warn with make install hint, got %+v", got)
+		}
+
+		// A release install (what a stranger has) inside a clone whose HEAD differs gets no lag warning at all.
+		chkRelease := doctor.NewDaemonHealthCheckWithConfig(res, cfgDir, dataDir, home, doctor.DaemonHealthConfig{
+			Version:     "0.1.0-rc1",
+			Commit:      "952dee7",
+			RepoRoot:    repo,
+			FullHeadSHA: "c019697a1b2c3d4e5f60718293a4b5c6d7e8f901",
+			ServiceOpts: []service.Options{{
+				TargetOS:    "linux",
+				ManifestDir: filepath.Join(root, "manifests"),
+				Exec:        func(context.Context, string, ...string) ([]byte, error) { return nil, os.ErrNotExist },
+			}},
+		})
+		gotRelease := chkRelease.Run(ctx)
+		if gotRelease.Status == doctor.StatusWarn || strings.Contains(gotRelease.Message, "lags") ||
+			strings.Contains(gotRelease.Message, "make install") || strings.Contains(gotRelease.Hint, "make install") {
+			t.Fatalf("a release build must not warn about the clone's HEAD, got %+v", gotRelease)
 		}
 
 		// dev/none suppresses Check (c) cleanly.

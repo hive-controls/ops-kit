@@ -278,7 +278,7 @@ func TestContextBundleStalenessWarnings(t *testing.T) {
 
 	// Build with mismatched CLI commit inside ops-kit repo -> staleness warning emitted cleanly.
 	b, err := contextbundle.Build(ctx, contextbundle.Options{
-		Version:  "0.1.0",
+		Version:  "0.1.0-4-g0000000",
 		Commit:   "0000000",
 		RepoRoot: repoDir,
 		Resolver: res,
@@ -289,6 +289,20 @@ func TestContextBundleStalenessWarnings(t *testing.T) {
 	text := b.FormatText()
 	if !strings.Contains(text, "lags ops-kit HEAD") || !strings.Contains(text, "make install") {
 		t.Fatalf("expected staleness warning in contextbundle output:\n%s", text)
+	}
+
+	// A release build in the same clone, with the same mismatched commit, says nothing about HEAD.
+	bRelease, err := contextbundle.Build(ctx, contextbundle.Options{
+		Version:  "0.1.0",
+		Commit:   "0000000",
+		RepoRoot: repoDir,
+		Resolver: res,
+	})
+	if err != nil {
+		t.Fatalf("Build release failed: %v", err)
+	}
+	if strings.Contains(bRelease.FormatText(), "lags ops-kit HEAD") || strings.Contains(bRelease.FormatText(), "make install") {
+		t.Fatalf("a release build must not report the clone's HEAD:\n%s", bRelease.FormatText())
 	}
 
 	// Non-ops-kit repo with same mismatched commit -> zero staleness warning.

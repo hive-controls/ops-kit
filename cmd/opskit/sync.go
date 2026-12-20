@@ -574,6 +574,15 @@ func renderSyncAllText(w io.Writer, report syncAllReport, preview syncDiffPrevie
 	}
 }
 
+// enrollNextStep is the line `opskit enroll` ends with. It follows the README Quickstart: a repository
+// with existing AI files is adopted first (which also syncs); one with nothing to adopt is just synced.
+func enrollNextStep(strataFound int) string {
+	if strataFound > 0 {
+		return "next: run `opskit adopt --apply --sync` (after reviewing the plan), then `opskit git-gate install` and `opskit doctor --board`"
+	}
+	return "next: run `opskit sync`, then `opskit git-gate install` and `opskit doctor --board`"
+}
+
 func runEnroll(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("enroll", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -657,14 +666,16 @@ func runEnroll(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	fmt.Fprintf(stdout, "enrolled %s\n", outPath)
+	strata := 0
 	if plan, aerr := adopt.Scan(context.Background(), adopt.ScanOptions{
 		RepoRoot: root,
 		Scope:    adopt.ScopeRepo,
 		Resolver: paths.Default(),
 		Adapters: defaultAdapters(),
 	}); aerr == nil && len(plan.Items) > 0 {
-		fmt.Fprintf(stdout, "note: detected %d existing repo strata/conflict item(s); run `opskit adopt --scope repo` to review and consolidate before syncing\n", len(plan.Items))
+		strata = len(plan.Items)
+		fmt.Fprintf(stdout, "note: detected %d existing repo strata/conflict item(s); run `opskit adopt --scope repo` to review and consolidate before syncing\n", strata)
 	}
-	fmt.Fprintln(stdout, "next: run `opskit sync --repo-only` and `opskit git-gate install` (then `opskit doctor --board`)")
+	fmt.Fprintln(stdout, enrollNextStep(strata))
 	return 0
 }

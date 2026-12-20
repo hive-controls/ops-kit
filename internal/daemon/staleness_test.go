@@ -191,15 +191,44 @@ func TestEvaluateStaleness(t *testing.T) {
 			t.Fatalf("expected non-ops-kit repo not to trigger DevRepoBehind, got %+v", repOther)
 		}
 
-		// Mismatched commit inside ops-kit repo triggers DevRepoBehind + `make install` hint.
+		// Mismatched commit inside ops-kit repo triggers DevRepoBehind. A build made from source
+		// (a git-describe stamp) is told `make install`.
 		repBehind := EvaluateStaleness(StalenessInput{
-			CLIVersion:  "0.1.0",
+			CLIVersion:  "0.1.0-4-g952dee7",
 			CLICommit:   "952dee7",
 			RepoRoot:    opskitRepo,
 			FullHeadSHA: fullSHA,
 		})
 		if !repBehind.DevRepoBehind || !repBehind.Stale || !strings.Contains(repBehind.Hint, "make install") {
 			t.Fatalf("expected DevRepoBehind warning, got %+v", repBehind)
+		}
+
+		// A release build is never behind a clone's HEAD in a way a command fixes (a clone is normally
+		// ahead of the newest release), so check (c) reports nothing for it: no reason, no hint, not stale.
+		for _, v := range []string{"0.1.0", "v0.1.0", "v0.1.0-rc1", "1.2.3-rc.1+meta"} {
+			rep := EvaluateStaleness(StalenessInput{
+				CLIVersion:  v,
+				CLICommit:   "952dee7",
+				RepoRoot:    opskitRepo,
+				FullHeadSHA: fullSHA,
+			})
+			if rep.DevRepoBehind || rep.Stale || len(rep.Reasons) != 0 || rep.Hint != "" {
+				t.Fatalf("release build %q inside a clone whose HEAD differs: want nothing for (c), got %+v", v, rep)
+			}
+		}
+
+		// Negative control for the loop above: every source-build stamp in the same clone, with the same
+		// differing HEAD, still gets the warning and the developer hint.
+		for _, v := range []string{"0.1.0-4-g952dee7", "v0.1.0-rc1-4-g952dee7", "0.1.0-dirty", "952dee7", "0.1.0-SNAPSHOT-952dee7"} {
+			rep := EvaluateStaleness(StalenessInput{
+				CLIVersion:  v,
+				CLICommit:   "952dee7",
+				RepoRoot:    opskitRepo,
+				FullHeadSHA: fullSHA,
+			})
+			if !rep.DevRepoBehind || !rep.Stale || !strings.Contains(rep.Hint, "make install") {
+				t.Fatalf("source build %q: hint = %q, want 'make install'", v, rep.Hint)
+			}
 		}
 	})
 
