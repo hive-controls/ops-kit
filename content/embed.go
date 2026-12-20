@@ -515,7 +515,7 @@ func LoadPackDir(name, dir string) (Pack, error) {
 		return Pack{}, fmt.Errorf("resolve pack dir %s: %w", dir, err)
 	}
 	if parent := filepath.Dir(absDir); parent != absDir {
-		if err := paths.RejectSymlinks(parent, absDir); err != nil {
+		if err := paths.RejectSymlinksOnly(parent, absDir); err != nil {
 			return Pack{}, fmt.Errorf("inspect pack dir %s: %w", dir, err)
 		}
 	}

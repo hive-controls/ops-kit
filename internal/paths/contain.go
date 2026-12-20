@@ -286,8 +286,23 @@ func secretVerdict(res Resolution) bool {
 }
 
 // RejectSymlinks verifies that target is contained within root and that neither target
-// nor any intermediate path component between root and target is a symbolic link.
+// nor any intermediate path component between root and target is a symbolic link or, on
+// Windows, a junction, a mount point or any other entry Go reports as irregular. The root
+// itself is refused only when it is a symbolic link: the caller chose it, and an owner
+// may have moved it with a junction on purpose.
 func RejectSymlinks(root, target string) error {
+	return rejectLinks(root, target, true)
+}
+
+// RejectSymlinksOnly is RejectSymlinks without the Windows junction and mount point check:
+// it refuses symbolic links only. Use it where target is a folder the user pointed at
+// (a repository or a pack directory) and may be a junction on purpose, such as a package
+// manager's "current" folder.
+func RejectSymlinksOnly(root, target string) error {
+	return rejectLinks(root, target, false)
+}
+
+func rejectLinks(root, target string, redirects bool) error {
 	cleanRoot, err := filepath.Abs(strings.TrimSpace(root))
 	if err != nil {
 		return fmt.Errorf("resolve root %q: %w", root, err)
@@ -329,6 +344,9 @@ func RejectSymlinks(root, target string) error {
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
 			return fmt.Errorf("refusing symlink path component %s", cur)
+		}
+		if redirects && isOtherRedirect(info.Mode()) {
+			return fmt.Errorf("refusing path component %s: it is a junction or other redirect, not a plain folder", cur)
 		}
 	}
 	return nil

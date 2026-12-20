@@ -1244,7 +1244,7 @@ func ResolveConfiguredExtras(resolver paths.Resolver, profileCfg formats.Profile
 			if absHome, err1 := filepath.Abs(homeDir); err1 == nil {
 				if absSrc, err2 := filepath.Abs(srcPath); err2 == nil {
 					if rel, err3 := filepath.Rel(absHome, absSrc); err3 == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-						if rerr := paths.RejectSymlinks(absHome, absSrc); rerr != nil {
+						if rerr := paths.RejectSymlinksOnly(absHome, absSrc); rerr != nil {
 							return ConfiguredExtras{}, fmt.Errorf("external_skill %q (%s): %w", name, srcPath, rerr)
 						}
 					}
