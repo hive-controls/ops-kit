@@ -4,7 +4,8 @@ name: Privacy
 # message and trailers, every new file name and file, tag objects, ref names, and the pull
 # request's title and body. Universal scrubs always run. The private terms list is a secret
 # (OPSKIT_PRIVATE_TERMS); a pull request from a fork has no secrets, so there only the
-# universal scrubs run and the log says so. It is a separate workflow so that editing a PR
+# universal scrubs run and the log says so. A push (to main or a tag) always has the secret, so
+# there a missing list fails the run: the scan must not pass without having run. It is a separate workflow so that editing a PR
 # description reruns this and not the test suite.
 #
 # Pull request text and ref names reach the scan through env variables only, never
@@ -41,12 +42,18 @@ jobs:
       - name: Private terms
         env:
           PRIVATE_TERMS: ${{ secrets.OPSKIT_PRIVATE_TERMS }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           if [ -n "$PRIVATE_TERMS" ]; then
             umask 077
             printf '%s\n' "$PRIVATE_TERMS" > "$RUNNER_TEMP/private-terms.txt"
             echo "OPSKIT_DENYLIST_LITERALS=$RUNNER_TEMP/private-terms.txt" >> "$GITHUB_ENV"
             echo "private terms list loaded"
+          elif [ "$EVENT_NAME" = "push" ]; then
+            # Only branches main and tags trigger a push run here; pull requests (forks and
+            # Dependabot, which get no Actions secrets) take the notice branch below.
+            echo "::error::OPSKIT_PRIVATE_TERMS is missing or empty on a push, so the private terms scan would not run. Add the repository secret and re-run this workflow."
+            exit 1
           else
             echo "::notice::OPSKIT_PRIVATE_TERMS is not available to this run (a fork pull request has no secrets, or none is configured): only the universal scrubs run"
           fi
