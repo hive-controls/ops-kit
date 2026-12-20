@@ -10,6 +10,17 @@ on:
 permissions:
   contents: read
 
+# One run at a time per pull request: a new push or a new label cancels the run
+# it replaces and starts a full one, so several labels added together (Dependabot
+# does that) end as one run. Every run on a pull request runs every job: a run
+# whose jobs were skipped for an unrelated label would report "skipped" for the
+# required checks, and GitHub counts that as passing, which could hide a failure.
+# Runs on main and runs started by hand are never cancelled: each has its own
+# group, named by the run id.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test-linux:
     name: Test (ubuntu-latest + cross-compile)

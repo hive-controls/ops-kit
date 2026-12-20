@@ -21,6 +21,12 @@ on:
 permissions:
   contents: read
 
+# One run per pull request at a time: a new push or edit cancels the run it replaces.
+# Pushes to main and tags are never cancelled (each has its own group, named by the run id).
+concurrency:
+  group: privacy-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   privacy:
     name: Privacy scan

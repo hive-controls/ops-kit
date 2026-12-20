@@ -13,7 +13,7 @@ package cockpitapi
 // server checks a discuss in this order and answers the first that fails:
 //  1. The tier, as for every owner action: no credential or an unknown one is
 //     401, the read and the machine tier are 403.
-//  2. A Room that does not exist is 404.
+//  2. Room is required (400 without it), and a Room that does not exist is 404.
 //  3. Minutes is required (400 without it) and is 0 to RoomMaxDiscussionMinutes
 //     (400 below 0 or above it). 0 turns the discussion off.
 //  4. A closed room is 409, whatever Minutes is.
@@ -21,7 +21,11 @@ package cockpitapi
 //     discussion starts in the browser: Minutes above 0 counts only from a
 //     human session (a session cookie with the server's Origin), because every
 //     bearer token on the owner's machine can be reached by its agents
-//     (ADR-0008, F12). Minutes 0 is allowed from either owner tier.
+//     (ADR-0008, F12). Minutes 0 is allowed from either owner tier. A session
+//     shows only that the caller holds the login secret or a signed-in browser:
+//     the Origin check stops other web pages, not a program. So a client never
+//     sends a discuss or an owner send without a person's action: no timer, no
+//     keep-alive, no automatic extension.
 //  6. A paused room is 409 for Minutes above 0. Minutes 0 there is in effect
 //     (pausing ended the discussion).
 //
@@ -58,8 +62,11 @@ package cockpitapi
 // next write that touches the room stores the end and writes its line, before
 // that write's own rules apply (so a post after the end reaches no one by the
 // discussion). When 2 and 3 both hold, the reason is the one whose time came
-// first; at the same instant it is DiscussionEndedTime. An end by 4 is stored by
-// the write that queues the turn that reaches the limit. Every end writes
+// first; at the same instant it is DiscussionEndedTime. Such an end is stored at
+// the instant it came (Until or AwayAt): the stored end, the turns it cancels
+// and its line carry that time, not the time of the write that stores them. An
+// end by 4 is stored by the write that queues the turn that reaches the limit.
+// Every end writes
 // exactly one system line, which says why it ended and how many seat turns are
 // left of the budget, except an end by closing the room: that end writes no
 // line of its own, and whatever the close writes is its only record.
@@ -83,9 +90,17 @@ package cockpitapi
 //     into a turn already queued queues nothing and counts nothing. The turns
 //     the owner causes (the mentions of a RoomOwnerSend, its AllMention,
 //     RoomOwnerForceTurn) count nowhere, as before: they never spend budget.
-//     One write queues its mention turns first, as today, then the lead's
-//     turn, then its discussion turns. The turn that brings TurnsUsed to
-//     RoomMaxDiscussionTurns ends the discussion (DiscussionEndedTurns); every
+//     In a discussion one write queues its mention turns, then the lead's
+//     turn, then its discussion turns (outside one, the order of a 1.7 server
+//     is kept: the lead's turn first). An ask that lead rule 1 (rooms_state.go)
+//     sends to the lead is judged with the lead's turn of the same write: lead
+//     rule 3 never takes it from the lead before that turn is queued, and when
+//     that turn can be neither queued nor folded, the ask goes to the owner.
+//     The turn that brings
+//     TurnsUsed to RoomMaxDiscussionTurns ends the discussion
+//     (DiscussionEndedTurns). When that turn is a plain discussion turn, the
+//     end cancels it with the others; a mention or lead turn that reaches the
+//     limit stays, and the end's line comes before that turn's line. Every
 //     later turn of the same write follows the rules without a discussion: no
 //     discussion turn is queued, and a seat's mention spends budget as in 1.5.
 //   - The room's budget count does not move for any of these turns; the 1.5
@@ -102,7 +117,10 @@ package cockpitapi
 //   - A mention that folds into a queued discussion turn makes it a mention
 //     turn, which it stays: it gets the wake text of a mention, it is not
 //     cancelled when the discussion ends, and nothing more is charged for it
-//     (it was counted in TurnsUsed when it was queued). The mention turns and
+//     (it was counted in TurnsUsed when it was queued). Only a mention does
+//     this: a turn the owner causes otherwise (the turn of
+//     RoomOwnerConfirmRequest) that folds into one leaves it a plain discussion
+//     turn. The mention turns and
 //     lead turns the discussion made free stay too, with nothing charged for
 //     them. This is bounded: a seat has at most one queued turn in a room, so
 //     at most one such turn per member outlives the discussion.
@@ -115,7 +133,9 @@ package cockpitapi
 // RoomDetailResponse.Room alike) is the room's latest discussion, from the
 // first start on, an ended one included; ReadRoomResponse.Discussion is the
 // discussion while it is active, in every read of every member, a peek and a
-// read with nothing new included. A server without CapabilityRoomsDiscussion
+// read with nothing new included. PostRoomResponse.Started lists the mention
+// turns and the lead's turn that a post queued, never its discussion turns. A
+// server without CapabilityRoomsDiscussion
 // sends neither and answers RoomOwnerDiscuss as an action it does not define
 // (404), so a client offers and sends it only to one that advertises the
 // capability.

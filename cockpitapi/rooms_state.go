@@ -116,11 +116,15 @@ var reservedHandles = []string{OwnerMention, AllMention, HereMention, "you"}
 // has a session to wake (SeatInfo.State would not be SeatStateEmpty), folded
 // into a turn already queued there, as a mention by the owner does: no budget
 // is spent, none in a paused room. RoomMaxMentions does not apply to it
-// (RoomMaxMembers bounds it), and the message's other mentions add nothing
-// beyond it but the notes they make today. RoomMessageRecord.Mentions holds the
-// handles of the members it reached, never AllMention or HereMention. Instead
-// of one system line per queued turn it writes one line that counts them and
-// names, once, the members that have no session.
+// (RoomMaxMembers bounds it). A member that the message both mentions by handle
+// and reaches with it gets one turn; a mentioned member that it does not reach
+// (muted, or with no session) gets the line such a mention makes today. It
+// answers no ask: only a mention of the asker by handle does (the Ask* states
+// below). RoomMessageRecord.Mentions holds the handles of the members it
+// reached, never AllMention or HereMention. Instead of one system line per
+// queued turn it writes one line that counts the turns it queued, says how many
+// members already had a turn waiting when there are any, and names, once, the
+// members that have no session (a muted member is not named).
 //
 // A seat's post that mentions either starts no turn by it and is not refused:
 // its other mentions work as before, and PostRoomResponse.Notes holds one note
@@ -183,15 +187,18 @@ func AliasPassesFor(alias string, handles []string) string {
 //     unreachable or empty, it is silent as TakeSeatRequest says, the room is
 //     paused, or the budget is spent and the lead has no turn queued there.
 //     Those go to the owner; sending one past the lead records no PromptBudget
-//     against it. PostRoomResponse.Notes says when an ask went to the lead, and
+//     against it. While a discussion is active (rooms_discussion.go) a spent
+//     budget still sends an ask to the owner. PostRoomResponse.Notes says when an ask went to the lead, and
 //     when it went to the owner because the lead cannot answer.
 //  2. An ask to the lead is no prompt. It starts a turn for the lead as a
 //     mention would (the same rules, the same budget).
 //  3. Nobody left to act. An open ask to the lead becomes the owner's (AskTo
-//     empty) as soon as no turn is running in the room and no turn queued
-//     there was requested in the last 20 minutes (RequestedAt; the limit a
-//     running turn has), and at once when the lead is muted or stops being the
-//     lead; until then it waits. An older queued turn holds no ask: a lead
+//     empty) as soon as no turn is running in the room and no queued turn
+//     there that has not lapsed was requested in the last 20 minutes
+//     (RequestedAt; the limit a running turn has). A plain discussion turn
+//     whose discussion ended has lapsed; until a write stores that end, a read
+//     may still count it. The ask moves at once when the lead is muted or
+//     stops being the lead; until then it waits. An older queued turn holds no ask: a lead
 //     whose session ended leaves one that nobody starts. The change is stored
 //     with the write that ends the last turn; when time alone ends the wait, a
 //     read already shows the ask as the owner's. An ask that is the owner's
