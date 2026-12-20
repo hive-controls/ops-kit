@@ -80,6 +80,14 @@ var opskitDirVars = map[string]*string{
 
 func ptr(s string) *string { return &s }
 
+// spellsDirVar reports a value that is not known but starts with a variable of opskitDirVars ("$OPSKIT_DATA_DIR",
+// "${LOCALAPPDATA}/ops-kit"): a variable set to it keeps that spelling, so the guard reads it as it reads the variable.
+func spellsDirVar(v string) bool {
+	name, _, ok := unresolvedVar(strings.TrimSpace(v))
+	_, known := opskitDirVars[name]
+	return ok && known
+}
+
 // cwdCommands change the working directory, after which a relative path of the same command line has no known place.
 var cwdCommands = map[string]bool{"cd": true, "pushd": true, "popd": true, "chdir": true, "set-location": true, "sl": true, "push-location": true, "pop-location": true}
 
@@ -96,6 +104,9 @@ type written struct {
 	path    string
 	creates bool // it creates or replaces the name, not only deletes or moves it away
 	into    bool // it writes names not known in advance into the directory path (archive extraction)
+	// makes: it only makes a directory where nothing is (mkdir): it cannot replace the data directory or a folder
+	// above it, so only a guard file's own path or the approvals folder counts.
+	makes bool
 }
 
 // isOverrideTokenPath reports whether p names the override token directory, in any position.
@@ -298,6 +309,9 @@ func (s *scan) placeKnown(p string) bool {
 	if strings.ContainsAny(p, "$%") {
 		return false
 	}
+	if s.at != nil { // judged in one folder of the cd chain (atGuardPlaces)
+		return !s.at.lost || isAbsAnyOS(p)
+	}
 	return !s.cwdMoved || isAbsAnyOS(p)
 }
 
@@ -338,7 +352,11 @@ func (s *scan) judgeWrite(baseDir string, w written) (string, bool) {
 	}
 	dataDir := s.dataDirCanon(baseDir)
 	if !s.placeKnown(p) || dataDir == "" {
-		if s.namesDataDir(p) {
+		if s.namesDataDir(p) && !w.makes {
+			return "data directory", true
+		}
+		// The working folder itself after a cd into the data directory whose place is not known ("cd $D && rm -rf .").
+		if s.cwdInDataDir && !w.makes && !isAbsAnyOS(p) && path.Clean(strings.ReplaceAll(p, `\`, "/")) == "." {
 			return "data directory", true
 		}
 		if what, ok := guardNameOf(guardBase(p)); ok && !w.into {
@@ -353,7 +371,7 @@ func (s *scan) judgeWrite(baseDir string, w written) (string, bool) {
 	}
 	r, dd := foldPath(s.resolved(baseDir, p)), foldPath(dataDir)
 	switch {
-	case r == dd:
+	case r == dd && !w.makes:
 		return "data directory", true
 	case inApprovals(r, dd):
 		return "protected approvals folder", true
@@ -366,7 +384,7 @@ func (s *scan) judgeWrite(baseDir string, w written) (string, bool) {
 		if what, ok := guardFileNames[guardBase(r)]; ok {
 			return "protected " + what, true
 		}
-	case w.creates && strings.HasPrefix(dd, r+"/"):
+	case w.creates && !w.makes && strings.HasPrefix(dd, r+"/"):
 		return "data directory's place", true
 	}
 	return "", false
@@ -569,9 +587,14 @@ func (s *scan) writes(norm string, args []string, baseDir string) []written {
 		for _, op := range ops {
 			out = append(out, written{path: op})
 		}
-	case "tee", "touch", "truncate", "set-content", "sc", "add-content", "ac", "out-file", "new-item", "ni":
+	case "tee", "touch", "truncate", "set-content", "sc", "add-content", "ac", "out-file", "new-item", "ni",
+		"mkfifo", "mknod": // a FIFO or a device node at a guard file's path is a write to it
 		for _, op := range ops {
 			out = append(out, written{path: op, creates: true})
+		}
+	case "mkdir", "md":
+		for _, op := range ops {
+			out = append(out, written{path: op, creates: true, makes: true})
 		}
 	case "sed", "perl":
 		for _, a := range args {

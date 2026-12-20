@@ -48,7 +48,12 @@ type scan struct {
 	dataDir   string // machine data directory, for guardFile
 	dataDirC  string // its comparable form, once resolved
 	canons    map[string]*paths.Canonicalizer
-	cwdMoved  bool // a cd or pushd ran earlier in the call: later relative paths have no known place
+	cwdMoved  bool // a cd or pushd ran earlier in the call: later relative paths have no known place by their text
+	// cwd is the folders the current command may run in once a cd moved it (cwd.go), nil before; cwdOK is where
+	// the last command led when it was a cd and succeeded; cwdSeen is every folder the chain was in; at is the
+	// folder a guard check is judging in (nil: as the call's text says).
+	cwd, cwdOK, cwdSeen *cwdSet
+	at                  *cwdPlace
 	// cwdInApprovals: a cd earlier in the call went into the approvals folder (or may have): every later write whose
 	// place is not known is refused.
 	cwdInApprovals bool
@@ -159,6 +164,12 @@ func (s *scan) walkStmt(stmt *syntax.Stmt, env map[string]string, depth int, bas
 		return
 	}
 
+	// Only a cd that is this statement's own command says where "&& y" after it runs (moveCwd); "! cd x && y" and
+	// "cd x & y" say nothing.
+	s.cwdOK = nil
+	if stmt.Negated || stmt.Background {
+		defer func() { s.cwdOK = nil }()
+	}
 	// Inspect all I/O redirections (< .env, > .git/hooks/pre-commit, 2> ~/.opskit/override, <<< / <<EOF).
 	for _, redir := range stmt.Redirs {
 		s.inspectWordSubstitutions(redir.Word, env, depth+1, baseDir)
@@ -198,14 +209,16 @@ func (s *scan) walkStmt(stmt *syntax.Stmt, env map[string]string, depth int, bas
 // checkRedirTarget judges the target of a redirection. A word that cannot be resolved is judged by its literal
 // text for the guard's files, as an argument is; a secret file only when it resolved.
 func (s *scan) checkRedirTarget(baseDir, target string, ok bool, pos guardPosition) {
-	if what, hit := s.guardFile(baseDir, target, pos); hit {
-		s.add(&ruleFinding{
-			RuleID:    ruleOverrideTamper,
-			Reason:    fmt.Sprintf("shell redirection targets %s %q", what, target),
-			ActionKey: "override-tamper:redir",
-			Guidance:  guardGuidance,
-		})
-	}
+	s.atGuardPlaces(baseDir, func(dir string) {
+		if what, hit := s.guardFile(dir, target, pos); hit {
+			s.add(&ruleFinding{
+				RuleID:    ruleOverrideTamper,
+				Reason:    fmt.Sprintf("shell redirection targets %s %q", what, target),
+				ActionKey: "override-tamper:redir",
+				Guidance:  guardGuidance,
+			})
+		}
+	})
 	if ok && isSecretTargetMemo(s.lookups(), baseDir, target, s.pol.ExtraSecretPaths) {
 		s.add(&ruleFinding{
 			RuleID:    ruleSecretFileAccess,
@@ -244,13 +257,32 @@ func (s *scan) walkCmd(cmd syntax.Command, env map[string]string, depth int, bas
 				fetched = fetched || ok && networkFetchCommands[name]
 			}
 		}
+		if c.Op == syntax.AndStmt {
+			// y in "x && y" runs only when x succeeded: after a cd, only where it led. The list as a whole may stop
+			// after a failed cd, so what follows it may run where the cd started too.
+			before := s.cwdNow(baseDir).clone()
+			s.walkStmt(c.X, env, depth-1, baseDir)
+			s.cdLeft()
+			s.walkStmt(c.Y, env, depth-1, baseDir)
+			if s.cwd != nil {
+				s.cwd.merge(before)
+			}
+			return
+		}
 		for _, st := range stages {
 			s.walkStmt(st, env, depth-1, baseDir)
 		}
+		s.cwdOK = nil
 	case *syntax.Subshell:
+		// A cd in a subshell does not move the shell that started it.
+		saved := s.cwd
+		if saved != nil {
+			saved = saved.clone()
+		}
 		for _, st := range c.Stmts {
 			s.walkStmt(st, copyEnv(env), depth+1, baseDir)
 		}
+		s.cwd, s.cwdOK = saved, nil
 	case *syntax.Block:
 		for _, st := range c.Stmts {
 			s.walkStmt(st, env, depth+1, baseDir)
@@ -316,6 +348,9 @@ func (s *scan) walkCmd(cmd syntax.Command, env map[string]string, depth int, bas
 				s.programVar(a, env, depth, baseDir)
 				if val, ok := resolveWord(a.Value, env); ok && a.Name != nil {
 					env[a.Name.Value] = val
+					delete(env, spelledKey(a.Name.Value))
+				} else if a.Name != nil {
+					keepSpelling(env, a.Name.Value, val)
 				}
 			}
 		}
@@ -334,9 +369,11 @@ func (s *scan) evalCallExpr(call *syntax.CallExpr, env map[string]string, depth 
 				localAssigns[a.Name.Value] = val
 				if len(call.Args) == 0 {
 					env[a.Name.Value] = val
+					delete(env, spelledKey(a.Name.Value))
 				}
 			} else if len(call.Args) == 0 {
 				delete(env, a.Name.Value)
+				keepSpelling(env, a.Name.Value, val)
 			}
 		}
 	}
@@ -723,16 +760,23 @@ func (s *scan) inspectWordSubstitutions(word *syntax.Word, env map[string]string
 	if word == nil {
 		return
 	}
+	// A command substitution runs in a subshell: a cd in it does not move the command it is part of.
+	sub := func(stmts []*syntax.Stmt) {
+		saved := s.cwd
+		if saved != nil {
+			saved = saved.clone()
+		}
+		for _, st := range stmts {
+			s.walkStmt(st, copyEnv(env), depth+1, baseDir)
+		}
+		s.cwd = saved
+	}
 	for _, part := range word.Parts {
 		switch p := part.(type) {
 		case *syntax.CmdSubst:
-			for _, st := range p.Stmts {
-				s.walkStmt(st, copyEnv(env), depth+1, baseDir)
-			}
+			sub(p.Stmts)
 		case *syntax.ProcSubst:
-			for _, st := range p.Stmts {
-				s.walkStmt(st, copyEnv(env), depth+1, baseDir)
-			}
+			sub(p.Stmts)
 		case *syntax.DblQuoted:
 			s.inspectWordSubstitutions(&syntax.Word{Parts: p.Parts}, env, depth, baseDir)
 		case *syntax.ParamExp:
@@ -783,6 +827,9 @@ func resolveWordPart(part syntax.WordPart, env map[string]string) (string, bool)
 			if val, ok := env[name]; ok && p.Slice == nil && p.Repl == nil && p.Exp == nil {
 				return val, true
 			}
+			if val, ok := env[spelledKey(name)]; ok && p.Slice == nil && p.Repl == nil && p.Exp == nil {
+				return val, false // still not known, but spelled as the ops-kit folder variable it holds
+			}
 			// Preserve $HOME / $USERPROFILE syntax when unset so destructive-fs detects $HOME targets.
 			if name == "HOME" || name == "USERPROFILE" {
 				return "$" + name, true
@@ -807,6 +854,19 @@ func resolveWordPart(part syntax.WordPart, env map[string]string) (string, bool)
 		return "", false
 	default:
 		return "", false
+	}
+}
+
+// spelledKey is where env keeps the spelling of a variable whose value is not known but starts with a variable that
+// locates ops-kit's folders (D=$OPSKIT_DATA_DIR): "$D/approvals" is then judged as "$OPSKIT_DATA_DIR/approvals".
+func spelledKey(name string) string { return "\x00spelled:" + name }
+
+// keepSpelling records the spelling of name's value when it is not known and starts with such a variable, and
+// forgets any earlier one.
+func keepSpelling(env map[string]string, name, spelled string) {
+	delete(env, spelledKey(name))
+	if spellsDirVar(spelled) {
+		env[spelledKey(name)] = spelled
 	}
 }
 

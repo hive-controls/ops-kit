@@ -200,7 +200,7 @@ func (e *psEnv) set(name string, v psVal) {
 		}
 		return
 	}
-	if !v.ok {
+	if !v.ok && !spellsDirVar(v.text) { // "$env:OPSKIT_DATA_DIR\approvals" keeps its spelling (spellsDirVar)
 		v.text = "$" + name
 	}
 	e.vars[name] = v
