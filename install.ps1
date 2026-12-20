@@ -1,3 +1,6 @@
+# Everything runs in its own scope so `irm ... | iex` leaves no variables, functions or
+# $ErrorActionPreference behind in the caller's PowerShell window.
+& {
 $ErrorActionPreference = "Stop"
 
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -8,6 +11,10 @@ $DownloadBase = "https://github.com/$Repo/releases/download"
 
 function Get-TargetArch {
   $arch = $env:PROCESSOR_ARCHITECTURE
+  if ($env:PROCESSOR_ARCHITEW6432) {
+    # A 32-bit PowerShell on 64-bit Windows reports x86 here; the real machine is named in this variable.
+    $arch = $env:PROCESSOR_ARCHITEW6432
+  }
   if ($arch -eq "AMD64" -or $arch -eq "x86_64") {
     return "amd64"
   }
@@ -82,7 +89,11 @@ function Invoke-PinnedHttpRequest {
       }
       try {
         if (-not $Resp.IsSuccessStatusCode) {
-          throw "Request failed with HTTP $Status for $($CurrentUri.AbsoluteUri)"
+          $Hint = ""
+          if ($Status -eq 404) {
+            $Hint = " (the release or file does not exist; see https://github.com/$Repo/releases)"
+          }
+          throw "Request failed with HTTP $Status for $($CurrentUri.AbsoluteUri)$Hint"
         }
         $InStream = $Resp.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
         try {
@@ -298,12 +309,16 @@ try {
   $CleanDir = $InstallDir.Trim().TrimEnd('\')
   if ($PathEntries -notcontains $CleanDir) {
     Write-Host ""
-    Write-Host "Note: $InstallDir is not in your PATH. Add it in PowerShell with:"
+    $QuotedDir = $InstallDir.Replace("'", "''")
+    Write-Host "Note: $InstallDir is not in your PATH. For this PowerShell window only:"
     Write-Host "  `$env:PATH = `"$InstallDir;`$env:PATH`""
+    Write-Host "To keep it for new windows, run this once, then open a new PowerShell window:"
+    Write-Host "  [Environment]::SetEnvironmentVariable('Path', '$QuotedDir;' + [Environment]::GetEnvironmentVariable('Path', 'User'), 'User')"
   }
 } finally {
   if ($StagePath -and (Test-Path -LiteralPath $StagePath)) {
     Remove-Item -LiteralPath $StagePath -Force -ErrorAction SilentlyContinue
   }
   Remove-Item -LiteralPath $TmpDir -Recurse -Force -ErrorAction SilentlyContinue
+}
 }

@@ -4,6 +4,7 @@ set -eu
 REPO="hive-controls/ops-kit"
 API_BASE="https://api.github.com/repos/${REPO}"
 DL_BASE="https://github.com/${REPO}/releases/download"
+RELEASES_URL="https://github.com/${REPO}/releases"
 
 log() {
   printf '%s\n' "$*"
@@ -191,10 +192,10 @@ main() {
     esac
     validate_tag "${tag}"
     if [ -n "${token}" ]; then
-      release_json="$(fetch_text "${API_BASE}/releases/tags/${tag}" "${token}")" || err "failed to fetch release metadata for ${tag}"
+      release_json="$(fetch_text "${API_BASE}/releases/tags/${tag}" "${token}")" || err "failed to fetch release metadata for ${tag}; check that the release exists: ${RELEASES_URL}"
     fi
   else
-    release_json="$(fetch_text "${API_BASE}/releases/latest" "${token}")" || err "failed to fetch latest release metadata"
+    release_json="$(fetch_text "${API_BASE}/releases/latest" "${token}")" || err "failed to fetch the latest release; no release may be published yet, or GitHub could not be reached (releases: ${RELEASES_URL}). Set OPSKIT_VERSION to a tag to install that version."
     tag="$(extract_tag_from_json "${release_json}")"
     [ -n "${tag}" ] || err "could not determine latest release tag"
     validate_tag "${tag}"
@@ -219,14 +220,14 @@ main() {
     [ -n "${checksums_url}" ] || err "checksums.txt asset not found in release ${tag}"
     [ -n "${archive_url}" ] || err "archive asset ${archive_name} not found in release ${tag}"
     log "Downloading ${archive_name} and checksums.txt (${tag}) via authenticated GitHub API..."
-    download_file "${checksums_url}" "${checksums_path}" "${token}" "application/octet-stream" || err "failed to download checksums.txt"
-    download_file "${archive_url}" "${archive_path}" "${token}" "application/octet-stream" || err "failed to download ${archive_name}"
+    download_file "${checksums_url}" "${checksums_path}" "${token}" "application/octet-stream" || err "failed to download checksums.txt for ${tag}; check that the release exists: ${RELEASES_URL}"
+    download_file "${archive_url}" "${archive_path}" "${token}" "application/octet-stream" || err "failed to download ${archive_name} for ${tag}; check that the release exists: ${RELEASES_URL}"
   else
     checksums_url="${DL_BASE}/${tag}/checksums.txt"
     archive_url="${DL_BASE}/${tag}/${archive_name}"
     log "Downloading ${archive_name} and checksums.txt (${tag})..."
-    download_file "${checksums_url}" "${checksums_path}" "" "application/octet-stream" || err "failed to download checksums.txt"
-    download_file "${archive_url}" "${archive_path}" "" "application/octet-stream" || err "failed to download ${archive_name}"
+    download_file "${checksums_url}" "${checksums_path}" "" "application/octet-stream" || err "failed to download checksums.txt for ${tag}; check that the release exists: ${RELEASES_URL}"
+    download_file "${archive_url}" "${archive_path}" "" "application/octet-stream" || err "failed to download ${archive_name} for ${tag}; check that the release exists: ${RELEASES_URL}"
   fi
 
   expected_sha="$(awk -v f="${archive_name}" '
@@ -266,8 +267,13 @@ main() {
     *":${install_dir}:"*) ;;
     *)
       log ""
-      log "Note: ${install_dir} is not in your PATH. Add it with:"
+      log "Note: ${install_dir} is not in your PATH. For this terminal only:"
       log "  export PATH=\"${install_dir}:\$PATH\""
+      log "To keep it for new terminals, run the line for your shell once, then open a new terminal."
+      log "zsh:"
+      log "  echo 'export PATH=\"${install_dir}:\$PATH\"' >> ~/.zshrc"
+      log "bash (use ~/.bash_profile instead of ~/.bashrc on macOS):"
+      log "  echo 'export PATH=\"${install_dir}:\$PATH\"' >> ~/.bashrc"
       ;;
   esac
 }
