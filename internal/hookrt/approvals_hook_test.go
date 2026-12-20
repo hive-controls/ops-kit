@@ -189,7 +189,8 @@ func TestForcedArmedOffersOnlyEligibleCalls(t *testing.T) {
 		"claude-bash-eval":                  "never approved",
 		"claude-bash-unparsed":              "never approved",
 		"claude-bash-env-bash-c":            `"env" is not a command a phone may approve`,
-		"claude-bash-rm-rf":                 "phone approval: request ",
+		// "rm -rf /": a path that is only a root is not the plain-text path shape, however it is spelled.
+		"claude-bash-rm-rf": `not plain text (rm takes a path here, not "/")`,
 		// Plain text in PowerShell, but its action key ends in a backslash, so the terminal prints no override
 		// command for it: a phone may not approve it either.
 		"claude-powershell-remove": "the terminal prints no override command for destructive-fs",

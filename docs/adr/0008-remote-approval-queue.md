@@ -406,7 +406,7 @@ Facts marked VERIFIED were read in the code on `main`. Facts marked ASSUMED were
 - Bash: it parses with the bash reader alone, with no fallback, and is made only of simple commands joined by `&&`, `||` or `;`. Their words are literals or quoted literals: no `$`, no backtick, no redirection, no assignment, no glob, no subshell or block.
 - PowerShell: the same shape, as the PowerShell reader reads it, with no part that is read by name only.
 
-Anything else gets today's terminal override instruction. The gate is one function in `internal/policy`, with a table test that lists every node kind of each parser as allowed or refused.
+Anything else gets today's terminal override instruction. The gate is one function in `internal/policy`, with a table test that lists every node kind of each parser as allowed or refused. Its command part is a positive grammar: one table lists, for each allowed command, every option it may carry and the shape of each operand, and a word the table does not place is refused; SECURITY.md lists the table, and a test fails when the two differ.
 
 **A5. Session binding (new).** The request and the token bind the harness session. Claude Code: `session_id`. Gemini CLI: `session_id` (documented, not observed). Antigravity: `conversationId` (seen in one measured payload). `command_digest` (Decision 6) gains `LP(harness) ‖ LP(session_id)`. A payload with no session id gets no phone request. This stops reuse by another session, by accident or by an honest agent. It does not stop a hostile process of the same user, which can already forge a terminal token (SECURITY.md, limit 9). The hook payload reader does not read a session id today; that is new work.
 
