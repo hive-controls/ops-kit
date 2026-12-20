@@ -146,6 +146,7 @@ On Windows the program sits inside the data folder, so deleting `%LOCALAPPDATA%\
 | `opskit adopt` | Discover, consolidate, and reversibly quarantine existing AI strata (`--json`, `--out-plan`, `--apply`, `--restore`) |
 | `opskit enroll` | Initialize `<repo>/.opskit.yaml` (`solo`, `standard`, `team`) |
 | `opskit profile` | Initialize or update machine-global `profile.yaml` (`set-mcp --env-ref KEY=REF`, `set-harness`) |
+| `opskit cockpit` | Point this machine at a Cockpit server (`connect`), show the connection (`status`), or remove it (`disconnect`); writes only token references, see [Cockpit](#cockpit-optional) |
 | `opskit equip` | Manage secret references (`env:`, `bws:`, `keychain:`, `credman:`, `file:`) and verify availability |
 | `opskit exec-env` | Resolve secret refs strictly into child-process memory and exec a command |
 | `opskit sync` | 3-way heal-vs-protect reconciliation across installed harnesses (`--dry-run`, `--check`, `--force`) |
@@ -228,16 +229,19 @@ opskit equip check
 
 ## Cockpit (optional)
 
-A Cockpit server gives a fleet one bus, shared memory search and a machine board; without it everything stays local. The Cockpit server lives in a separate repository, [`ops-cockpit`](https://github.com/hive-controls/ops-cockpit); this repository holds the client, the wire contract (`cockpitapi/`) and the conformance suite. A workstation needs:
+A Cockpit server gives a fleet one bus, shared memory search and a machine board; without it everything stays local. The Cockpit server lives in a separate repository, [`ops-cockpit`](https://github.com/hive-controls/ops-cockpit); this repository holds the client, the wire contract (`cockpitapi/`) and the conformance suite. A workstation needs the server's address, its own machine id on the server, and **this machine's own** token, issued for that id. The read token is optional. No admin token on a workstation.
 
-- `cockpit_url` in `profile.yaml` (one origin; the wake stream URL is derived from it) and `cockpit.machine_id`, this machine's id on the server (no verb sets it yet; edit `profile.yaml`).
-- Two tokens as `equip.yaml` references: the read token and **this machine's own** token, issued for its machine id. No admin token on a workstation.
+`opskit cockpit connect` writes these into `profile.yaml`. It takes a *reference* to each token (`env.NAME`, `file:PATH#KEY`, `keychain:NAME`, `credman:NAME` or `bws:ID`), never the token itself, and refuses a value that is not one:
 
 ```bash
-opskit equip secret OPSKIT_COCKPIT_READ_TOKEN "bws:<read-uuid>"
-opskit equip secret OPSKIT_COCKPIT_INGEST_TOKEN "bws:<this-machine-token-uuid>"
+opskit cockpit connect --url https://cockpit.example --machine-id workstation \
+  --machine-token-ref "bws:<this-machine-token-uuid>" --read-token-ref "bws:<read-uuid>"
 opskit daemon restart   # the daemon reads profile.yaml and equip.yaml once, at start
 ```
+
+Before it writes, it checks that the references resolve, that the server answers with a contract this `opskit` supports, and that the machine token is bound to that machine id: the server accepts it for that id and refuses it for another. A token issued for another id (`403`), an admin token, and a token issued without a machine id are all refused, and the command says which. The check sends a document the contract says a server must refuse, so nothing is stored; if a server stores it anyway, the command says so. `--dry-run` shows the change and writes nothing; `--no-check` writes without contacting the server, for setting up offline. Plain `http` is accepted only for a loopback address unless you add `--allow-http`. It keeps every comment and every other key in `profile.yaml`, writes through the same compare-and-swap write and backup as the other `profile` commands, and changes nothing when run again with the same values. `opskit cockpit status` says where this machine points, which token reference is in force and from where, and how far the connection works (the same checks as `opskit doctor`). It always exits 0: `opskit doctor --ci` is the gate. `opskit cockpit disconnect` removes the keys again.
+
+It writes `cockpit_url` (one origin; the wake stream URL is derived from it), `cockpit.machine_id`, `cockpit.ingest_token_ref` and, when given, `cockpit.read_token_ref`; it removes `cockpit.api_url`, `cockpit.ingest_url` and `cockpit.stream_url`, which would override `cockpit_url`. The token references can live in `equip.yaml` instead (`opskit equip secret OPSKIT_COCKPIT_INGEST_TOKEN <ref>`); a reference in `profile.yaml` takes precedence.
 
 A changed `cockpit` setting, label or token reference only takes effect after `opskit daemon restart`.
 

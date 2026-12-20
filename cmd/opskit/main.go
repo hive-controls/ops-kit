@@ -75,6 +75,8 @@ func runWithStdin(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 		return runEnroll(args[1:], stdout, stderr)
 	case "profile":
 		return runProfile(args[1:], stdout, stderr)
+	case "cockpit":
+		return runCockpit(args[1:], stdout, stderr)
 	case "equip":
 		return runEquip(args[1:], stdout, stderr)
 	case "exec-env":
@@ -133,6 +135,7 @@ Commands:
   sync       Sync rules, skills, and MCP configs across installed harnesses
   enroll     Initialize .opskit.yaml in a repository (non-interactive greenfield initializer)
   profile    Initialize or update machine-global profile.yaml (--env-ref KEY=REF on set-mcp)
+  cockpit    Point this machine at a Cockpit server, show the connection, or remove it (connect|status|disconnect)
   equip      Check or set secret references declared in equip.yaml (check|secret)
   exec-env   Resolve secret refs into child-process memory and exec a command
   mcp        Run multiplexed JSON-RPC 2.0 MCP server (or --proxy) over stdio

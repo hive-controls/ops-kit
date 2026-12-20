@@ -736,7 +736,16 @@ func buildDoctorRunner(repoRoot string, hasRepo bool, homeDir string, resolver p
 	}) {
 		runner.Register(dc)
 	}
-	for _, cc := range doctor.NewCockpitChecks(doctor.CockpitCheckOptions{
+	for _, cc := range doctor.NewCockpitChecks(cockpitCheckOptions(resolver, dataDir)) {
+		runner.Register(cc)
+	}
+	return runner
+}
+
+// cockpitCheckOptions wires doctor's Cockpit checks for this machine: the one
+// wiring that `opskit doctor` and `opskit cockpit status` share.
+func cockpitCheckOptions(resolver paths.Resolver, dataDir string) doctor.CockpitCheckOptions {
+	return doctor.CockpitCheckOptions{
 		Load: func() (*cockpit.Client, cockpit.Config, error) {
 			return cockpit.LoadClient(cockpit.LoadOptions{Resolver: resolver, EnvLookup: os.LookupEnv})
 		},
@@ -749,10 +758,7 @@ func buildDoctorRunner(repoRoot string, hasRepo bool, homeDir string, resolver p
 			}
 			return store.ReadDeliverySummary(msgPath, memPath, recentSince)
 		},
-	}) {
-		runner.Register(cc)
 	}
-	return runner
 }
 
 // machineDoctorSummary runs doctor's machine-scope checks (the runner built with
