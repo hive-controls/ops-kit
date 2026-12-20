@@ -94,7 +94,9 @@ var approvalsModes = []approvalsMode{
 func runDenyCase(t *testing.T, e denyEnv, c denyCase, seam func(*approvals.Input), payload string) (int, string) {
 	t.Helper()
 	var out, errBuf bytes.Buffer
-	code := hookrt.Run(hookrt.Options{Harness: c.harness, Event: c.event, Resolver: e.resolver(c.goos), OverridesDir: e.over, ApprovalsInput: seam},
+	// DataDir is given outright: a resolver that plays another OS rewrites OPSKIT_DATA_DIR in that OS's spelling,
+	// which on this host is a different, relative path.
+	code := hookrt.Run(hookrt.Options{Harness: c.harness, Event: c.event, Resolver: e.resolver(c.goos), OverridesDir: e.over, DataDir: e.data, ApprovalsInput: seam},
 		strings.NewReader(payload), &out, &errBuf)
 	return code, e.normalise(out.String())
 }
