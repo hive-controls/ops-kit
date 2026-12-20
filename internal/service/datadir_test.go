@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -105,8 +106,8 @@ func TestInspectManifestDataDirAndStatusRelationAllOS(t *testing.T) {
 
 			writeManifestFor(t, targetOS, manifestDir, dirs[0])
 			info, err := InspectManifest(Options{TargetOS: targetOS, HomeDir: home, ManifestDir: manifestDir})
-			if err != nil || !info.Installed || info.DataDir != dirs[0] {
-				t.Fatalf("InspectManifest = %+v, %v; want DataDir %q", info, err, dirs[0])
+			if err != nil || !info.Installed || info.DataDir != dirs[0] || info.ConfigDir != "/cfg-example" {
+				t.Fatalf("InspectManifest = %+v, %v; want DataDir %q and ConfigDir /cfg-example", info, err, dirs[0])
 			}
 
 			rep, err = Status(context.Background(), opts(dirs[0]))
@@ -124,14 +125,14 @@ func TestInspectManifestDataDirAndStatusRelationAllOS(t *testing.T) {
 func TestParseSystemdDataDirPrefersEnvironmentAndUnquotes(t *testing.T) {
 	t.Parallel()
 	unit := "[Service]\nWorkingDirectory=/work\nEnvironment=\"OPSKIT_DATA_DIR=/data with \\\"quote\\\"\"\n"
-	if got := parseSystemdDataDir([]byte(unit)); got != `/data with "quote"` {
+	if got, _ := parseSystemdDirs([]byte(unit)); got != `/data with "quote"` {
 		t.Fatalf("env entry should win and be unquoted, got %q", got)
 	}
-	if got := parseSystemdDataDir([]byte("[Service]\nWorkingDirectory=/work\n")); got != "/work" {
+	if got, _ := parseSystemdDirs([]byte("[Service]\nWorkingDirectory=/work\n")); got != "/work" {
 		t.Fatalf("working directory fallback, got %q", got)
 	}
-	if got := parseSystemdDataDir([]byte("[Unit]\n")); got != "" {
-		t.Fatalf("no dir, got %q", got)
+	if got, cfg := parseSystemdDirs([]byte("[Unit]\n")); got != "" || cfg != "" {
+		t.Fatalf("no dir, got %q %q", got, cfg)
 	}
 }
 
@@ -157,5 +158,33 @@ func TestStatusOfAUnitWithNoManifestHere(t *testing.T) {
 		if err != nil || !rep.Running || rep.ManifestInstalled || rep.DataDirRelation != tc.want {
 			t.Errorf("%s: running=%t manifest=%t relation=%q err=%v, want a running unit with relation %q", targetOS, rep.Running, rep.ManifestInstalled, rep.DataDirRelation, err, tc.want)
 		}
+	}
+}
+
+// TestWindowsTaskWithoutDataDirServesUnknown: a task that names no --data-dir (as
+// every task before opskit passed the folders) runs the daemon on the default
+// data directory of the user it runs as. Its working directory says nothing
+// about that, so status must not claim it serves this data directory.
+func TestWindowsTaskWithoutDataDirServesUnknown(t *testing.T) {
+	t.Parallel()
+	const dataDir = `C:\Users\example\sandbox\data`
+	body, err := RenderTaskSchedulerXML(ServiceSpec{BinaryPath: `C:\opskit\opskit.exe`, DataDir: dataDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := strings.Replace(body, " --data-dir &#34;"+dataDir+"&#34;", "", 1)
+	if old == body || !strings.Contains(old, "<WorkingDirectory>"+dataDir+"</WorkingDirectory>") {
+		t.Fatalf("could not derive a task without --data-dir from:\n%s", body)
+	}
+	manifestDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(manifestDir, WindowsTaskName+".xml"), encodeTaskSchedulerXMLBytes(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	running := func(context.Context, string, ...string) ([]byte, error) {
+		return []byte("Status:                               Running\n"), nil
+	}
+	rep, err := Status(context.Background(), Options{TargetOS: "windows", HomeDir: t.TempDir(), ManifestDir: manifestDir, Exec: running, Spec: ServiceSpec{DataDir: dataDir}})
+	if err != nil || rep.DataDirRelation != DataDirUnknown || rep.ManifestDataDir != "" {
+		t.Fatalf("task without --data-dir: relation=%q dir=%q err=%v; want %q and no dir", rep.DataDirRelation, rep.ManifestDataDir, err, DataDirUnknown)
 	}
 }

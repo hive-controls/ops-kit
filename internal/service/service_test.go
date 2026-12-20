@@ -104,7 +104,7 @@ func TestTaskSchedulerStartsDaemonWithoutWindow(t *testing.T) {
 	if got, want := doc.Actions.Exec.Command, `%SystemRoot%\System32\conhost.exe`; got != want {
 		t.Fatalf("Command = %q, want %q (opskit.exe as the command opens a console window)", got, want)
 	}
-	if got, want := doc.Actions.Exec.Arguments, `--headless "C:\Program Files\ops kit\opskit.exe" daemon run --poll-seconds 20`; got != want {
+	if got, want := doc.Actions.Exec.Arguments, `--headless "C:\Program Files\ops kit\opskit.exe" daemon run --poll-seconds 20 --data-dir "C:\Users\example\AppData\Local\ops-kit"`; got != want {
 		t.Fatalf("Arguments = %q, want %q", got, want)
 	}
 
@@ -125,34 +125,59 @@ func TestTaskSchedulerStartsDaemonWithoutWindow(t *testing.T) {
 		name        string
 		content     string
 		opensWindow bool
+		dataDir     string
 	}{
-		{"headless", out, false},
-		{"old_form", taskXMLHeader + string(oldBody) + "\n", true},
+		{"headless", out, false, dataDir},
+		// The old form names no --data-dir: it serves the default data directory.
+		{"old_form", taskXMLHeader + string(oldBody) + "\n", true, ""},
 	} {
 		dir := t.TempDir()
 		if err := os.WriteFile(filepath.Join(dir, WindowsTaskName+".xml"), encodeTaskSchedulerXMLBytes(tc.content), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		info, err := InspectManifest(Options{TargetOS: "windows", ManifestDir: dir})
-		if err != nil || !info.Installed || info.BinaryPath != bin || info.DataDir != dataDir || info.OpensConsoleWindow != tc.opensWindow {
-			t.Fatalf("%s: InspectManifest = %+v, %v; want binary %q, data dir %q, OpensConsoleWindow=%t", tc.name, info, err, bin, dataDir, tc.opensWindow)
+		if err != nil || !info.Installed || info.BinaryPath != bin || info.DataDir != tc.dataDir || info.OpensConsoleWindow != tc.opensWindow {
+			t.Fatalf("%s: InspectManifest = %+v, %v; want binary %q, data dir %q, OpensConsoleWindow=%t", tc.name, info, err, bin, tc.dataDir, tc.opensWindow)
 		}
 	}
 
 	for _, tc := range []struct {
-		command, args, wantBin string
-		wantHeadless           bool
+		command, args string
+		want          taskAction
 	}{
-		{`C:\Windows\System32\CONHOST.EXE`, `--headless C:\bin\opskit.exe daemon run`, `C:\bin\opskit.exe`, true},
-		{`%SystemRoot%\System32\conhost.exe`, `"C:\bin\opskit.exe" daemon run`, `%SystemRoot%\System32\conhost.exe`, false},
-		{`%SystemRoot%\System32\conhost.exe`, `--headless "C:\bin\opskit.exe daemon run`, `%SystemRoot%\System32\conhost.exe`, false},
-		{`%SystemRoot%\System32\conhost.exe`, `--headless`, `%SystemRoot%\System32\conhost.exe`, false},
-		{`C:\bin\opskit.exe`, `daemon run`, `C:\bin\opskit.exe`, false},
+		{`C:\Windows\System32\CONHOST.EXE`, `--headless C:\bin\opskit.exe daemon run`, taskAction{Binary: `C:\bin\opskit.exe`, Headless: true}},
+		{`%SystemRoot%\System32\conhost.exe`, `"C:\bin\opskit.exe" daemon run`, taskAction{Binary: `%SystemRoot%\System32\conhost.exe`}},
+		// An unclosed quote runs to the end, as Windows reads it.
+		{`%SystemRoot%\System32\conhost.exe`, `--headless "C:\bin\opskit.exe daemon run`, taskAction{Binary: `C:\bin\opskit.exe daemon run`, Headless: true}},
+		{`%SystemRoot%\System32\conhost.exe`, `--headless`, taskAction{Binary: `%SystemRoot%\System32\conhost.exe`}},
+		{`C:\bin\opskit.exe`, `daemon run`, taskAction{Binary: `C:\bin\opskit.exe`}},
+		{`conhost.exe`, `--headless "C:\o k\opskit.exe" daemon run --data-dir "D:\\" --config-dir=C:\cfg`, taskAction{Binary: `C:\o k\opskit.exe`, Headless: true, DataDir: `D:\`, ConfigDir: `C:\cfg`}},
+		// One backslash before the closing quote escapes it, as Windows reads it.
+		{`conhost.exe`, `--headless "C:\opskit.exe" daemon run --data-dir "D:\" x`, taskAction{Binary: `C:\opskit.exe`, Headless: true, DataDir: `D:" x`}},
 	} {
-		bin, headless := taskExecBinary(taskExec{Command: tc.command, Arguments: tc.args})
-		if bin != tc.wantBin || headless != tc.wantHeadless {
-			t.Fatalf("taskExecBinary(%q, %q) = (%q, %t), want (%q, %t)", tc.command, tc.args, bin, headless, tc.wantBin, tc.wantHeadless)
+		if got := parseTaskExec(taskExec{Command: tc.command, Arguments: tc.args}); got != tc.want {
+			t.Fatalf("parseTaskExec(%q, %q) = %+v, want %+v", tc.command, tc.args, got, tc.want)
 		}
+	}
+
+	// Every path the renderer quotes reads back unchanged, including the ones a
+	// trailing backslash would break without escaping.
+	for _, dir := range []string{`C:\`, `D:\ops kit\`, `C:\a\\`, `\\server\share\ops-kit`, `C:\Users\example\AppData\Local\ops-kit`} {
+		body, err := RenderTaskSchedulerXML(ServiceSpec{BinaryPath: bin, DataDir: dir, ConfigDir: dir + `cfg`})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var d taskDocument
+		if err := xml.Unmarshal(decodeTaskSchedulerXMLBytes([]byte(body)), &d); err != nil {
+			t.Fatal(err)
+		}
+		got := parseTaskExec(d.Actions.Exec)
+		if got.Binary != bin || got.DataDir != dir || got.ConfigDir != dir+`cfg` {
+			t.Fatalf("dir %q: read back %+v from %q", dir, got, d.Actions.Exec.Arguments)
+		}
+	}
+	if _, err := RenderTaskSchedulerXML(ServiceSpec{BinaryPath: bin, DataDir: `C:\a"b`}); err == nil {
+		t.Fatal("expected an error for a double quote in DataDir")
 	}
 }
 
@@ -215,8 +240,8 @@ func TestRenderXMLEscapingAndRoundTrip(t *testing.T) {
 	if err := xml.Unmarshal(decodeTaskSchedulerXMLBytes([]byte(winOut)), &parsedTask); err != nil {
 		t.Fatalf("task xml.Unmarshal round-trip failed: %v\n%s", err, winOut)
 	}
-	if bin, headless := taskExecBinary(parsedTask.Actions.Exec); bin != winSpec.BinaryPath || !headless {
-		t.Fatalf("round-trip binary=%q headless=%t, want %q headless", bin, headless, winSpec.BinaryPath)
+	if got := parseTaskExec(parsedTask.Actions.Exec); got.Binary != winSpec.BinaryPath || !got.Headless || got.DataDir != winSpec.DataDir {
+		t.Fatalf("round-trip %+v, want binary %q and data dir %q, headless", got, winSpec.BinaryPath, winSpec.DataDir)
 	}
 	if parsedTask.Actions.Exec.WorkingDirectory != winSpec.DataDir {
 		t.Fatalf("round-trip WorkingDirectory=%q, want %q", parsedTask.Actions.Exec.WorkingDirectory, winSpec.DataDir)
