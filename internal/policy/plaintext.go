@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
@@ -12,9 +13,11 @@ import (
 )
 
 // The plain-text gate (ADR-0008 amendment, A4) decides whether a refused command is simple enough to be shown to a
-// person on a phone and approved there. It is a positive test: a text passes only when every part of it is of a
-// kind listed below as allowed, so "the checker did not refuse it" never stands in for "the checker read it all".
-// A text that fails gets today's terminal override instruction and nothing else.
+// person on a phone and approved there. It is a positive test in two parts: the text's shape (characters, words and
+// how commands are joined) and its commands (plainGrammar, one table of every command, option and operand shape a
+// phone may be shown). A text passes only when every part of it is placed by one of the two, so "the checker did not
+// refuse it" never stands in for "the checker read it all". A text that fails gets today's terminal override
+// instruction and nothing else.
 
 // MaxPlainTextBytes is the longest command text the gate passes. Contract 1.9 will carry the same limit
 // (ApprovalMaxCommandBytes); until it lands this is the one copy.
@@ -62,8 +65,7 @@ func plainQuotedText(s string) bool {
 	return true
 }
 
-// NotPhoneCommandError is the gate's refusal of a command name outside its allowlist (plainBashCommands,
-// plainPSCommands). It wraps ErrNotPlain, and names the command so a caller can say which one a phone may not approve.
+// NotPhoneCommandError is the gate's refusal of a command name that no row of plainGrammar has. It wraps ErrNotPlain, and names the command so a caller can say which one a phone may not approve.
 type NotPhoneCommandError struct{ Name string }
 
 func (e *NotPhoneCommandError) Error() string {
@@ -104,16 +106,13 @@ const MaxPlainCommands = 3
 //   - what a quote holds is only letters, digits, a single space between other characters, ". _ - / : @ + = , ( ) #",
 //     and a backslash between two of those (plainQuotedText): never a quote, a backtick, "$", "!" or a wildcard, so
 //     no shell can split a quoted word into words the person did not see;
-//   - no word holds a wildcard or brace ("* ? [ ] { }", which PowerShell paths and git pathspecs expand even when
-//     quoted), and no word starts with "~", ":" (git pathspec magic, a deleting refspec) or "+" (a forced refspec);
 //   - at most MaxPlainCommands commands;
-//   - every command is on a short allowlist (plainCommand): git, and the file and folder removal commands, whose
-//     whole effect a person can judge from one line on a phone. git takes no global option, only a subcommand from
-//     a fixed list, none of the options of that subcommand that run a program or open an editor or a prompt, and
-//     none of plainGitRefusedEverywhere; git commit needs a message in the text, and git push a remote name.
+//   - every command is a row of plainGrammar, and every word after its name is placed by that row: an option the
+//     row lists, spelled exactly, the value that option takes, or an operand of the shape the row gives
+//     (plainShapes: a path, a ref name, a remote name, a refspec, a message). No shape holds a wildcard, a brace, a
+//     tilde, a variable or git pathspec magic.
 //
-// Any other dialect is refused. The gate is not final: a stricter grammar per allowed command is planned before
-// phone approval can be armed.
+// Any other dialect is refused.
 func PlainTextGate(d Dialect, text string) ([]PlainCommand, error) {
 	if strings.TrimSpace(text) == "" {
 		return nil, notPlain("the command is empty")
@@ -158,10 +157,6 @@ func PlainTextGate(d Dialect, text string) ([]PlainCommand, error) {
 				return nil, notPlain("a word is longer than %d bytes", MaxPlainWordBytes)
 			case strings.TrimSpace(w) != w:
 				return nil, notPlain("a quoted word starts or ends with a space")
-			case strings.ContainsAny(w, "*?[]{}"):
-				return nil, notPlain("the word %q holds a wildcard or a brace", w)
-			case w[0] == '~' || w[0] == ':' || w[0] == '+':
-				return nil, notPlain("the word %q starts with %q", w, string(w[0]))
 			}
 		}
 		if err := plainCommand(d, c.Words); err != nil {
@@ -342,8 +337,8 @@ var plainPSKinds = map[string]bool{
 	"psElem.pos": true, "psElem.command": true, "psElem.name": true, "psElem.args": true, "psElem.fetch": true,
 	"psElem.redirs": false, "psElem.value": false, "psElem.residual": false, "psElem.nested": false,
 
-	"psWord.parts": true, "psWord.param": true, "psWord.value": true, "psWord.src": true,
-	"psWord.comma": false, "psWord.nested": false,
+	"psWord.parts": true, "psWord.param": true, "psWord.src": true,
+	"psWord.value": false, "psWord.comma": false, "psWord.nested": false,
 
 	"psPart.lit": true, "psPart.src": true, "psPart.varName": false, "psPart.unknown": false,
 
@@ -410,10 +405,10 @@ func psPlainStmt(st *psStmt) ([]string, error) {
 	return words, nil
 }
 
-// psPlainWord is the text of a word made only of literal parts, a parameter keeping its attached value
-// ("-Name:value").
+// psPlainWord is the text of a word made only of literal parts, or of a parameter name with no value attached to it
+// ("-Name:value" is refused: the grammar takes a value as the next word only).
 func psPlainWord(w *psWord) (string, bool) {
-	if w == nil || w.comma || len(w.nested) > 0 {
+	if w == nil || w.comma || len(w.nested) > 0 || w.value != nil {
 		return "", false
 	}
 	for _, p := range w.parts {
@@ -422,19 +417,9 @@ func psPlainWord(w *psWord) (string, bool) {
 		}
 	}
 	if w.param == "" {
-		return literalParts(w.parts), w.value == nil
+		return literalParts(w.parts), true
 	}
-	if len(w.parts) > 0 {
-		return "", false
-	}
-	if w.value == nil {
-		return w.param, true
-	}
-	v, ok := psPlainWord(w.value)
-	if !ok || w.value.param != "" {
-		return "", false
-	}
-	return w.param + ":" + v, true
+	return w.param, len(w.parts) == 0
 }
 
 // psStrictRead is the gate's own reading of PowerShell text. The first word of a statement starts with a letter and
@@ -528,150 +513,377 @@ func equalWords(a, b []string) bool {
 	return true
 }
 
-// plainBashCommands and plainPSCommands are the only command names a plain text may use: the short list of commands
-// whose whole effect a person can judge from one line on a phone. git serves the four git rules a phone may approve
-// (PhoneRules in internal/approvals); for destructive-fs only the removal commands are here: bash rm and rmdir, and
-// PowerShell Remove-Item with the aliases PowerShell defines for it (psAliasCanon). destructive-fs also judges
-// commands left out on purpose: dd, chmod, chown, mkfs, format, Format-Volume and Clear-Disk (rare, the widest damage,
-// and arguments such as of=, a drive letter or a mode that are easy to misread on a small screen), bash del and rd
-// (cmd.exe names, not bash's), and find (-exec and -ok run a program). A refusal of one of those is not offered; its
-// terminal override is unchanged. A name is added here one at a time, with a reason. Nothing else is allowed, so a
-// command that runs other text, changes folder or changes how later commands run is refused by construction. A bash
-// name matches exactly (no path, no other case); a PowerShell name matches in any case.
-var plainBashCommands = map[string]bool{"git": true, "rm": true, "rmdir": true}
+// The grammar. plainGrammar is the whole of what a phone may be shown: for each allowed command, every option it may
+// carry, how that option takes a value, and the shape of each operand. A word the table does not place is refused,
+// so nothing is allowed because nobody thought to refuse it. SECURITY.md lists the same table, and a test fails if
+// the two differ. An option is matched exactly as written: no prefix of a long option (git and PowerShell accept
+// one), no "--no-" form, no "=value" unless the table says "=". An option is used at most once unless the table
+// says it may repeat. A word that starts with "-" is an option, never a value or an operand, except after "--" where
+// a row has "--".
 
-var plainPSCommands = map[string]bool{
-	"git": true, "remove-item": true, "rm": true, "del": true, "erase": true, "rd": true, "rmdir": true, "ri": true,
+// plainShape names the shape of an operand or an option's value; plainShapes holds the one definition of each.
+type plainShape string
+
+const (
+	shapePath    plainShape = "path"
+	shapeRef     plainShape = "ref"
+	shapeRemote  plainShape = "remote"
+	shapeRefspec plainShape = "refspec"
+	shapeMessage plainShape = "message"
+)
+
+var plainShapes = map[plainShape]struct {
+	name string // for a refusal: "a path"
+	doc  string // for SECURITY.md
+	ok   func(string) bool
+}{
+	shapePath: {"a path", "a file or folder name: letters, digits, `. _ - @ + ( )` and single spaces inside a name, " +
+		"parts joined by `/` or `\\`, optionally after a drive letter, a colon and a separator (`C:\\work`, `C:/`; never " +
+		"`C:` alone, which is the current folder on drive C). No wildcard, brace, " +
+		"tilde, variable, `:` other than the drive, two separators in a row, `.` or `..` part (a path that is only " +
+		"`.` or `..` is allowed), name ending in `.` or a space, or `\\` at the end.", plainPath},
+	shapeRef: {"a ref name", "a branch, tag or commit name: a letter or digit first, then letters, digits and " +
+		"`. _ - /`; no `..`, no empty part, no part that starts or ends with `.`, not ending in `.lock`. No `~`, `^`, " +
+		"`@{` or `:`.", plainRef},
+	shapeRemote: {"a remote name", "a configured remote's name: a ref name with no `/`. Never a URL, a path or a " +
+		"transport.", plainRemote},
+	shapeRefspec: {"a refspec", "a ref name, or `src:dst` with a ref name on both sides. No leading `+` (force) or " +
+		"`:` (delete).", plainRefspec},
+	shapeMessage: {"a message", "a letter or digit first, then letters, digits, single spaces and " +
+		"`. _ - / : @ + = , ( ) #`, with `\\` only between two of those.", plainMessage},
 }
 
-// plainGitOptions lists, for each git subcommand a plain text may use, the options it may not carry: those that run
-// a program or a text, or that open an editor or an interactive prompt. long holds long-option names (git also
-// accepts any unambiguous prefix of one, so a prefix is refused too); short holds short-option letters, and value
-// the letters whose value may follow in the same word (after one, the rest of the word is the value).
-var plainGitOptions = map[string]struct{ long, short, value string }{
-	"add":      {long: "interactive patch edit", short: "ipe"},
-	"commit":   {long: "edit interactive patch reedit-message", short: "epc", value: "mFCtuS"},
-	"push":     {long: "receive-pack exec upload-pack", value: "o"},
-	"reset":    {long: "patch", short: "p"},
-	"clean":    {long: "interactive", short: "i", value: "e"},
-	"checkout": {long: "patch", short: "p", value: "bB"},
-	"restore":  {long: "patch", short: "p", value: "s"},
-	"switch":   {value: "cC"},
-	"branch":   {long: "edit-description", value: "u"},
-	"stash":    {long: "patch", short: "p", value: "m"},
-	"worktree": {value: "bB"},
+// plainArity is how an option takes its value.
+type plainArity int
+
+const (
+	takesNothing plainArity = iota // the option stands alone: -f, --force
+	takesJoined                    // the value follows "=" in the same word: --force-with-lease=main
+	takesNext                      // the value is the next word: -m "a message"
+)
+
+// plainOption is one option a command may carry, under each of its spellings.
+type plainOption struct {
+	names   []string   // the spellings, each matched exactly; a one-letter "-x" may be grouped on a row that allows it
+	takes   plainArity // how it takes a value
+	value   plainShape // the shape of the value, when it takes one
+	repeat  bool       // it may be used more than once
+	operand bool       // its value is the command's operand (Remove-Item -Path build is Remove-Item build)
+	does    string     // what it does
 }
 
-// plainGitRefusedEverywhere are long options refused on every listed subcommand (also by any prefix git accepts, with
-// "=" or a separate value): paths read from a file the screen does not show, another repository, a commit that opens
-// an editor (fixup, squash), a signature that runs gpg.program from config, and submodules, which reach into other
-// repositories. Short -S (sign) is refused too.
-const plainGitRefusedEverywhere = "pathspec-from-file pathspec-file-nul repo fixup squash gpg-sign signed recurse-submodules"
+// plainOperands is a run of operands of one shape, at least min and at most max of them (max < 0: no limit).
+type plainOperands struct {
+	shape    plainShape
+	min, max int
+}
 
-// plainGitRemote is the shape of a git push remote word: a remote's name (a letter or digit, then letters, digits
-// and ". _ -"), never a URL, a path or a transport.
-func plainGitRemote(w string) bool {
-	for i := 0; i < len(w); i++ {
-		c := w[i]
-		alnum := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
-		if !alnum && (i == 0 || strings.IndexByte("._-", c) < 0) {
+// plainRow is one allowed command.
+type plainRow struct {
+	command  string    // the command and subcommand words: "git push", "rm", "Remove-Item"
+	shells   []Dialect // the shells it may be offered in
+	aliases  []string  // other names of the command (PowerShell's aliases for Remove-Item)
+	does     string
+	options  []plainOption
+	operands []plainOperands // in order
+	dashDash bool            // "--" ends the options; after it every word is an operand, and may start with "-"
+	group    bool            // one-letter options may share one word ("-rf"); a value option only last ("-am msg")
+	anyCase  bool            // option names match in any case (PowerShell)
+	posix    bool            // options come before the first operand (BSD rm reads a later "-rf" as a file name)
+	require  string          // a spelling of an option the text must carry
+}
+
+var (
+	plainBoth = []Dialect{DialectBash, DialectPowerShell}
+	plainSh   = []Dialect{DialectBash}
+	plainPS   = []Dialect{DialectPowerShell}
+)
+
+// plainGrammar is the table. It holds what the phone rules (PhoneRules in internal/approvals: git-force-push,
+// git-protected-push, git-no-verify, git-destructive-worktree and destructive-fs) judge, and the few companions an
+// ordinary command of that kind carries. A command, option or shape is added here one at a time, with a reason;
+// when in doubt it stays out, and a text that is not offered keeps its terminal override.
+var plainGrammar = []plainRow{
+	{command: "git push", shells: plainBoth, does: "send commits to a remote",
+		options: []plainOption{
+			{names: []string{"-f", "--force"}, does: "replace the remote branch with the local one, even when that drops commits on the remote"},
+			{names: []string{"--force-with-lease"}, does: "the same, but only while each remote branch is where this repository last saw it"},
+			{names: []string{"--force-if-includes"}, does: "with `--force-with-lease`, also only when the remote's commits were fetched here first"},
+			{names: []string{"--no-verify"}, does: "skip the repository's pre-push hook"},
+			{names: []string{"-u", "--set-upstream"}, does: "remember the remote branch as the local branch's upstream (a local setting)"},
+		},
+		operands: []plainOperands{{shapeRemote, 1, 1}, {shapeRefspec, 1, -1}}, group: true},
+	{command: "git commit", shells: plainBoth, does: "record staged changes as a commit",
+		options: []plainOption{
+			{names: []string{"-m", "--message"}, takes: takesNext, value: shapeMessage, repeat: true, does: "the commit message; without it git opens an editor, so it is required"},
+			{names: []string{"-n", "--no-verify"}, does: "skip the pre-commit and commit-msg hooks"},
+			{names: []string{"-a", "--all"}, does: "stage every changed tracked file first"},
+			{names: []string{"--amend"}, does: "replace the last commit instead of adding one"},
+		},
+		group: true, require: "-m"},
+	{command: "git add", shells: plainBoth, does: "stage changes (the companion of a commit)",
+		options: []plainOption{
+			{names: []string{"-A", "--all"}, does: "stage every change, new and deleted files included"},
+			{names: []string{"-u", "--update"}, does: "stage changes to tracked files only"},
+		},
+		operands: []plainOperands{{shapePath, 0, -1}}, dashDash: true, group: true},
+	{command: "git reset", shells: plainBoth, does: "move the current branch to the named commit (the current one when none is named)",
+		options: []plainOption{
+			{names: []string{"--hard"}, does: "also discard every uncommitted change, staged or not"},
+		},
+		operands: []plainOperands{{shapeRef, 0, 1}}},
+	{command: "git clean", shells: plainBoth, does: "delete untracked files",
+		options: []plainOption{
+			{names: []string{"-f", "--force"}, does: "really delete (git refuses without it)"},
+			{names: []string{"-d"}, does: "delete untracked folders too"},
+			{names: []string{"-x"}, does: "delete ignored files too, such as build output and local settings"},
+		},
+		operands: []plainOperands{{shapePath, 0, -1}}, dashDash: true, group: true},
+	{command: "git checkout", shells: plainBoth, does: "switch to a branch or commit, or overwrite files from the index",
+		options: []plainOption{
+			{names: []string{"-f", "--force"}, does: "discard local changes on the way"},
+		},
+		operands: []plainOperands{{shapePath, 0, -1}}, dashDash: true, group: true},
+	{command: "git restore", shells: plainBoth, does: "overwrite the named files with a saved copy",
+		options: []plainOption{
+			{names: []string{"--staged"}, does: "restore the staged copy"},
+			{names: []string{"--worktree"}, does: "restore the working copy (the default without `--staged`)"},
+			{names: []string{"--source"}, takes: takesJoined, value: shapeRef, does: "take the content from the named commit"},
+		},
+		operands: []plainOperands{{shapePath, 1, -1}}, dashDash: true},
+	{command: "git stash drop", shells: plainBoth, does: "delete the newest stash"},
+	{command: "git stash clear", shells: plainBoth, does: "delete every stash"},
+	{command: "git branch", shells: plainBoth, does: "change local branches",
+		options: []plainOption{
+			{names: []string{"-d", "--delete"}, does: "delete the named branches, if they are merged"},
+			{names: []string{"-D"}, does: "delete the named branches, merged or not"},
+			{names: []string{"-f", "--force"}, does: "with `-d`, the same as `-D`; alone, move the first named branch to the second, or to the current commit"},
+		},
+		operands: []plainOperands{{shapeRef, 1, -1}}, group: true},
+	{command: "rm", shells: plainSh, does: "delete files",
+		options: []plainOption{
+			{names: []string{"-r", "-R", "--recursive"}, does: "delete folders and everything in them"},
+			{names: []string{"-f", "--force"}, does: "never ask, and pass over names that do not exist"},
+			{names: []string{"-d", "--dir"}, does: "delete empty folders too"},
+			{names: []string{"-v", "--verbose"}, does: "print each name as it is deleted"},
+		},
+		operands: []plainOperands{{shapePath, 1, -1}}, dashDash: true, group: true, posix: true},
+	{command: "rmdir", shells: plainSh, does: "delete empty folders",
+		options: []plainOption{
+			{names: []string{"-v", "--verbose"}, does: "print each name as it is deleted"},
+		},
+		operands: []plainOperands{{shapePath, 1, -1}}, dashDash: true, group: true, posix: true},
+	{command: "Remove-Item", shells: plainPS, aliases: []string{"del", "erase", "rd", "ri", "rm", "rmdir"},
+		does: "delete one item, named alone or by `-Path` or `-LiteralPath` (a second word on its own would be read as a `-Filter` pattern)",
+		options: []plainOption{
+			{names: []string{"-Recurse"}, does: "delete folders and everything in them"},
+			{names: []string{"-Force"}, does: "delete hidden and read-only items too"},
+			{names: []string{"-Path"}, takes: takesNext, value: shapePath, operand: true, does: "the item to delete"},
+			{names: []string{"-LiteralPath"}, takes: takesNext, value: shapePath, operand: true, does: "the item to delete, never read as a pattern"},
+		},
+		operands: []plainOperands{{shapePath, 1, 1}}, anyCase: true},
+}
+
+func plainLetter(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
+
+func plainAlnum(c byte) bool { return plainLetter(c) || c >= '0' && c <= '9' }
+
+// plainPath is the path shape (plainShapes).
+func plainPath(w string) bool {
+	p := w
+	if len(p) >= 2 && p[1] == ':' && plainLetter(p[0]) {
+		if p = p[2:]; p != "" && p[0] != '/' && p[0] != '\\' {
+			return false // a drive is followed by a separator; "C:" alone (refused below) is the current folder on C
+		}
+	}
+	if p == "" || p[len(p)-1] == '\\' {
+		return false
+	}
+	if p == "." || p == ".." || p == "/" {
+		return true
+	}
+	parts := strings.Split(strings.ReplaceAll(p, `\`, "/"), "/")
+	for i, part := range parts {
+		if part == "" {
+			if i == 0 || i == len(parts)-1 {
+				continue // one separator at the start (from the root) or at the end (a folder)
+			}
+			return false // two separators in a row
+		}
+		if part[0] == ' ' || part[len(part)-1] == ' ' || part[len(part)-1] == '.' || strings.Contains(part, "  ") {
+			return false // a name ending in "." (which also refuses "." and ".." parts) or padded with spaces
+		}
+		for j := 0; j < len(part); j++ {
+			if c := part[j]; !plainAlnum(c) && strings.IndexByte("._-@+() ", c) < 0 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// plainRef is the ref name shape (plainShapes).
+func plainRef(w string) bool {
+	if w == "" || !plainAlnum(w[0]) || strings.Contains(w, "..") || strings.HasSuffix(w, ".lock") {
+		return false
+	}
+	for _, part := range strings.Split(w, "/") {
+		if part == "" || part[0] == '.' || part[len(part)-1] == '.' {
 			return false
 		}
+		for i := 0; i < len(part); i++ {
+			if c := part[i]; !plainAlnum(c) && strings.IndexByte("._-", c) < 0 {
+				return false
+			}
+		}
 	}
-	return w != ""
+	return true
 }
 
-// plainCommand refuses a command that is not on the allowlist, or a git command outside its fixed shape.
-func plainCommand(d Dialect, words []string) error {
-	name := words[0]
-	if d == DialectPowerShell {
-		if !plainPSCommands[strings.ToLower(name)] {
-			return &NotPhoneCommandError{Name: name}
-		}
-		name = strings.ToLower(name)
-	} else if !plainBashCommands[name] {
-		return &NotPhoneCommandError{Name: name}
+// plainRemote is the remote name shape (plainShapes).
+func plainRemote(w string) bool { return plainRef(w) && !strings.Contains(w, "/") }
+
+// plainRefspec is the refspec shape (plainShapes).
+func plainRefspec(w string) bool {
+	if src, dst, ok := strings.Cut(w, ":"); ok {
+		return plainRef(src) && plainRef(dst)
 	}
-	if name == "git" {
-		return plainGit(words[1:])
+	return plainRef(w)
+}
+
+// plainMessage is the message shape (plainShapes).
+func plainMessage(w string) bool { return w != "" && plainAlnum(w[0]) && plainQuotedText(w) }
+
+// plainLookup finds the row a command's words name, and returns the words after the command. In bash a name matches
+// exactly; in PowerShell the first word matches in any case, and an alias of Remove-Item names it.
+func plainLookup(d Dialect, words []string) (*plainRow, []string, error) {
+	var best *plainRow
+	bestLen, firstKnown := 0, false
+	for i := range plainGrammar {
+		r := &plainGrammar[i]
+		if !slices.Contains(r.shells, d) {
+			continue
+		}
+		cw := strings.Fields(r.command)
+		names := append([]string{cw[0]}, r.aliases...)
+		if !slices.ContainsFunc(names, func(n string) bool { return n == words[0] || d == DialectPowerShell && strings.EqualFold(n, words[0]) }) {
+			continue
+		}
+		firstKnown = true
+		if len(words) >= len(cw) && slices.Equal(words[1:len(cw)], cw[1:]) && len(cw) > bestLen {
+			best, bestLen = r, len(cw)
+		}
+	}
+	switch {
+	case best != nil:
+		return best, words[bestLen:], nil
+	case !firstKnown:
+		return nil, nil, &NotPhoneCommandError{Name: words[0]}
+	case len(words) < 2:
+		return nil, nil, notPlain("%s needs a subcommand", words[0])
+	case strings.HasPrefix(words[1], "-"):
+		return nil, nil, notPlain("%s takes no option before its subcommand here", words[0])
+	default:
+		return nil, nil, notPlain("%s is not a subcommand phone approval allows", strings.Join(words[:min(len(words), 3)], " "))
+	}
+}
+
+// plainCommand refuses a command whose words plainGrammar does not place.
+func plainCommand(d Dialect, words []string) error {
+	r, args, err := plainLookup(d, words)
+	if err != nil {
+		return err
+	}
+	return r.match(args)
+}
+
+// find is the option spelled s that takes its value joined to it ("=") or not.
+func (r *plainRow) find(s string, joined bool) *plainOption {
+	for i := range r.options {
+		o := &r.options[i]
+		if (o.takes == takesJoined) != joined {
+			continue
+		}
+		for _, n := range o.names {
+			if n == s || r.anyCase && strings.EqualFold(n, s) {
+				return o
+			}
+		}
 	}
 	return nil
 }
 
-// plainGit refuses any global option (they change which repository, config, hooks or git programs apply), a
-// subcommand outside plainGitOptions, the options plainGitOptions lists for it and plainGitRefusedEverywhere, a
-// commit without -m or --message, and a push whose remote word is missing or not a remote name. Words after "--" are
-// paths (for push, the first is the remote).
-func plainGit(args []string) error {
-	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		return notPlain("git takes no option before its subcommand here")
-	}
-	sub := args[0]
-	opts, ok := plainGitOptions[sub]
-	if !ok {
-		return notPlain("git %s is not a subcommand phone approval allows", sub)
-	}
-	hasMessage, remote, skipNext := false, "", false
-	for i := 1; i < len(args); i++ {
+// match places every word after the command: each option, each value and each operand.
+func (r *plainRow) match(args []string) error {
+	used := map[*plainOption]bool{}
+	var operands []string
+	for i := 0; i < len(args); i++ {
 		a := args[i]
-		if skipNext {
-			skipNext = false
-			continue
-		}
-		if a == "--" {
-			if sub == "push" && remote == "" && i+1 < len(args) {
-				remote = args[i+1]
-			}
+		if a == "--" && r.dashDash {
+			operands = append(operands, args[i+1:]...)
 			break
 		}
-		if long, ok := strings.CutPrefix(a, "--"); ok {
-			long, _, hasValue := strings.Cut(long, "=")
-			for _, refused := range strings.Fields(opts.long) {
-				if long != "" && strings.HasPrefix(refused, long) {
-					return notPlain("git %s --%s runs a program or opens an editor or a prompt", sub, refused)
-				}
-			}
-			for _, refused := range strings.Fields(plainGitRefusedEverywhere) {
-				if long != "" && strings.HasPrefix(refused, long) {
-					return notPlain("git --%s is not allowed by phone approval", refused)
-				}
-			}
-			if sub == "commit" && long == "message" {
-				hasMessage = hasValue || i+1 < len(args)
-				skipNext = !hasValue
-			}
-			if sub == "push" && !hasValue && len(long) >= 3 && strings.HasPrefix("push-option", long) {
-				skipNext = true
-			}
+		if !strings.HasPrefix(a, "-") {
+			operands = append(operands, a)
 			continue
 		}
-		if !strings.HasPrefix(a, "-") || a == "-" {
-			if sub == "push" && remote == "" {
-				remote = a
-			}
-			continue
+		if r.posix && len(operands) > 0 {
+			return notPlain("%s takes its options before the names (%q comes after one)", r.command, a)
 		}
-		for _, letter := range []byte("S" + opts.short) {
-			if shortFlagClusterHas(a, letter, opts.value) {
-				return notPlain("git %s -%c runs a program or opens an editor or a prompt", sub, letter)
+		// One option ("-f", "--force", "--source=main"), or on a row that allows it one-letter options in a group.
+		spells := []string{a}
+		if r.find(a, false) == nil && r.group && len(a) > 2 && a[1] != '-' && !strings.Contains(a, "=") {
+			spells = nil
+			for _, c := range a[1:] {
+				spells = append(spells, "-"+string(c))
 			}
 		}
-		// A value letter takes the rest of the word, or the next word when it ends the cluster.
-		if at := strings.IndexAny(a[1:], opts.value); at >= 0 {
-			if sub == "commit" && a[1+at] == 'm' {
-				hasMessage = at+2 < len(a) || i+1 < len(args)
+		for k, s := range spells {
+			name, v, joined := strings.Cut(s, "=")
+			o := r.find(name, joined)
+			switch {
+			case o == nil:
+				return notPlain("%s does not take %q", r.command, s)
+			case used[o] && !o.repeat:
+				return notPlain("%s takes %s once only", r.command, name)
 			}
-			skipNext = at+2 == len(a)
+			used[o] = true
+			if o.takes == takesNothing {
+				continue
+			}
+			sh := plainShapes[o.value]
+			if o.takes == takesNext {
+				if k != len(spells)-1 || i+1 >= len(args) {
+					return notPlain("%s %s takes %s as the next word", r.command, name, sh.name)
+				}
+				i++
+				v = args[i]
+			}
+			if strings.HasPrefix(v, "-") || !sh.ok(v) {
+				return notPlain("%s %s takes %s, not %q", r.command, name, sh.name, v)
+			}
+			if o.operand {
+				operands = append(operands, v)
+			}
 		}
 	}
-	if sub == "commit" && !hasMessage {
-		return notPlain("git commit without -m opens an editor")
-	}
-	if sub == "push" && !plainGitRemote(remote) {
-		if remote == "" {
-			return notPlain("git push names no remote, so the screen does not show where it goes")
+	at := 0
+	for _, run := range r.operands {
+		n := 0
+		for ; at < len(operands) && (run.max < 0 || n < run.max); at, n = at+1, n+1 {
+			if sh := plainShapes[run.shape]; !sh.ok(operands[at]) {
+				return notPlain("%s takes %s here, not %q", r.command, sh.name, operands[at])
+			}
 		}
-		return notPlain("git push %q is not a remote name (a URL, a path or a transport is not allowed)", remote)
+		if n < run.min {
+			return notPlain("%s needs %s here", r.command, plainShapes[run.shape].name)
+		}
+	}
+	if at < len(operands) {
+		return notPlain("%s takes no further word here, not %q", r.command, operands[at])
+	}
+	if r.require != "" && !used[r.find(r.require, false)] {
+		return notPlain("%s needs %s in the text", r.command, r.require)
 	}
 	return nil
 }
