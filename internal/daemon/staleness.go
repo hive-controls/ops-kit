@@ -24,6 +24,10 @@ const (
 	// ReasonServiceOpensWindow is the StalenessReport reason for a Windows login
 	// task written by an older opskit, which starts the daemon in a console window.
 	ReasonServiceOpensWindow = "the Windows login task opens a console window, and closing it stops the daemon (an older opskit wrote it); after 'opskit daemon install', run 'opskit daemon restart'"
+	// ReasonServiceTaskForAnyUser is the StalenessReport reason for a Windows task
+	// file whose logon trigger names no user (opskit 0.1.0). Only an administrator
+	// could register it, so the registered task may be another one.
+	ReasonServiceTaskForAnyUser = "the Windows task file names no user, so it may not be the task that is registered (opskit 0.1.0 wrote it, and only an administrator could register it); run 'opskit daemon install', then 'opskit daemon restart'"
 )
 
 // StalenessInput describes the current CLI binary, running daemon state,
@@ -47,6 +51,9 @@ type StalenessInput struct {
 	// ManifestOpensWindow is true when the installed service manifest is a Windows
 	// login task that starts the daemon in a console window.
 	ManifestOpensWindow bool
+	// ManifestTaskForAnyUser is true when the Windows task file's logon trigger
+	// names no user.
+	ManifestTaskForAnyUser bool
 }
 
 // InspectStalenessOptions configures the single shared staleness inspection pipeline
@@ -106,7 +113,7 @@ func InspectStaleness(ctx context.Context, opts InspectStalenessOptions) Stalene
 		svcOpts = *opts.ServiceOptions
 	}
 	var manifestBinPath string
-	var manifestOpensWindow bool
+	var manifestOpensWindow, manifestTaskForAnyUser bool
 	var serviceInstalled bool
 	if haveServiceOpts || strings.TrimSpace(opts.HomeDir) != "" || strings.TrimSpace(opts.ConfigDir) != "" || strings.TrimSpace(opts.DataDir) != "" {
 		if info, err := service.InspectManifest(svcOpts); err == nil && info.Installed {
@@ -122,6 +129,7 @@ func InspectStaleness(ctx context.Context, opts InspectStalenessOptions) Stalene
 				serviceInstalled = true
 				manifestBinPath = info.BinaryPath
 				manifestOpensWindow = info.OpensConsoleWindow
+				manifestTaskForAnyUser = info.TaskForAnyUser
 			}
 		}
 	}
@@ -165,7 +173,8 @@ func InspectStaleness(ctx context.Context, opts InspectStalenessOptions) Stalene
 		TargetOS:           targetOS,
 		LookPath:           opts.LookPath,
 
-		ManifestOpensWindow: manifestOpensWindow,
+		ManifestOpensWindow:    manifestOpensWindow,
+		ManifestTaskForAnyUser: manifestTaskForAnyUser,
 	})
 }
 
@@ -176,6 +185,7 @@ type StalenessReport struct {
 	DaemonBinaryDrift  bool     `json:"daemon_binary_drift,omitempty"`
 	PathShadowed       bool     `json:"path_shadowed,omitempty"`
 	ServiceOpensWindow bool     `json:"service_opens_window,omitempty"`
+	ServiceTaskStale   bool     `json:"service_task_stale,omitempty"`
 	DevRepoBehind      bool     `json:"dev_repo_behind,omitempty"`
 	ManifestBinaryPath string   `json:"manifest_binary_path,omitempty"`
 	Reasons            []string `json:"reasons,omitempty"`
@@ -266,6 +276,11 @@ func EvaluateStaleness(in StalenessInput) StalenessReport {
 		rep.ServiceOpensWindow = true
 		rep.Reasons = append(rep.Reasons, ReasonServiceOpensWindow)
 		hints = append(hints, "opskit daemon install")
+	} else if in.ServiceInstalled && in.ManifestTaskForAnyUser {
+		// One fix for both, so one reason: a windowed task also names no user.
+		rep.ServiceTaskStale = true
+		rep.Reasons = append(rep.Reasons, ReasonServiceTaskForAnyUser)
+		hints = append(hints, "opskit daemon install")
 	}
 
 	// (c) Dev-repo HEAD lag inside github.com/hive-controls/ops-kit.
@@ -282,7 +297,7 @@ func EvaluateStaleness(in StalenessInput) StalenessReport {
 		}
 	}
 
-	rep.Stale = rep.DaemonStopped || rep.DaemonBinaryDrift || rep.PathShadowed || rep.ServiceOpensWindow || rep.DevRepoBehind
+	rep.Stale = rep.DaemonStopped || rep.DaemonBinaryDrift || rep.PathShadowed || rep.ServiceOpensWindow || rep.ServiceTaskStale || rep.DevRepoBehind
 	if len(hints) > 0 {
 		rep.Hint = "run '" + strings.Join(dedupeStrings(hints), "' or '") + "'"
 	}

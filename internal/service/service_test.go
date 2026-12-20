@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -65,11 +66,12 @@ func TestRenderTaskSchedulerXMLGolden(t *testing.T) {
 	t.Parallel()
 
 	got, err := RenderTaskSchedulerXML(ServiceSpec{
-		BinaryPath:  `C:\Users\example\bin\opskit.exe`,
-		DataDir:     `C:\Users\example\AppData\Local\ops-kit`,
-		ConfigDir:   `C:\Users\example\AppData\Roaming\ops-kit`,
-		HomeDir:     `C:\Users\example`,
-		PollSeconds: 15,
+		WindowsUserID: "S-1-5-21-1000000001-1000000002-1000000003-1001",
+		BinaryPath:    `C:\Users\example\bin\opskit.exe`,
+		DataDir:       `C:\Users\example\AppData\Local\ops-kit`,
+		ConfigDir:     `C:\Users\example\AppData\Roaming\ops-kit`,
+		HomeDir:       `C:\Users\example`,
+		PollSeconds:   15,
 	})
 	if err != nil {
 		t.Fatalf("RenderTaskSchedulerXML: %v", err)
@@ -673,10 +675,14 @@ func TestTaskSchedulerManagerLifecycle(t *testing.T) {
 		t.Fatalf("expected second Install Changed=false on identical UTF-16LE manifest")
 	}
 	// Reset calls slice expectation check below to account for second Install's 2 calls.
+	// The task is created from a file beside the copy, which is gone afterwards.
+	if _, err := os.Stat(wantXML + ".new"); !os.IsNotExist(err) {
+		t.Fatalf("the file the task was created from must be removed, stat err=%v", err)
+	}
 	if len(calls) != 4 ||
-		!reflect.DeepEqual(calls[0], recordedCall{"schtasks.exe", []string{"/Create", "/TN", WindowsTaskName, "/XML", wantXML, "/F"}}) ||
+		!reflect.DeepEqual(calls[0], recordedCall{"schtasks.exe", []string{"/Create", "/TN", WindowsTaskName, "/XML", wantXML + ".new", "/F"}}) ||
 		!reflect.DeepEqual(calls[1], recordedCall{"schtasks.exe", []string{"/Run", "/TN", WindowsTaskName}}) ||
-		!reflect.DeepEqual(calls[2], recordedCall{"schtasks.exe", []string{"/Create", "/TN", WindowsTaskName, "/XML", wantXML, "/F"}}) ||
+		!reflect.DeepEqual(calls[2], recordedCall{"schtasks.exe", []string{"/Create", "/TN", WindowsTaskName, "/XML", wantXML + ".new", "/F"}}) ||
 		!reflect.DeepEqual(calls[3], recordedCall{"schtasks.exe", []string{"/Run", "/TN", WindowsTaskName}}) {
 		t.Fatalf("unexpected schtasks install calls: %+v", calls)
 	}
@@ -1110,4 +1116,107 @@ func TestServiceRestartCrossOSAndInspectManifestBinaryPath(t *testing.T) {
 			t.Fatalf("windows InspectManifestBinaryPath (legacy UTF-8) = (%q, %t, %v)", lwBin, lwInst, err)
 		}
 	})
+}
+
+// TestTaskSchedulerInstallNamesTheUser: a logon trigger that names no user fires
+// at any user's logon, and Task Scheduler lets only an administrator register
+// that ("Access is denied" otherwise). The task names the installing user in
+// its trigger and its principal.
+func TestTaskSchedulerInstallNamesTheUser(t *testing.T) {
+	t.Parallel()
+	const sid = "S-1-5-21-1000000001-1000000002-1000000003-1001"
+	out, err := RenderTaskSchedulerXML(ServiceSpec{BinaryPath: `C:\bin\opskit.exe`, WindowsUserID: sid})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc taskDocument
+	if err := xml.Unmarshal(decodeTaskSchedulerXMLBytes([]byte(out)), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Triggers.LogonTrigger.UserID != sid || doc.Principals.Principal.UserID != sid {
+		t.Fatalf("trigger user %q, principal user %q; want %q in both:\n%s", doc.Triggers.LogonTrigger.UserID, doc.Principals.Principal.UserID, sid, out)
+	}
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		body    string
+		anyUser bool
+	}{{out, false}, {strings.Replace(strings.Replace(out, "<UserId>"+sid+"</UserId>", "", -1), "\n      \n", "\n", -1), true}} {
+		if err := os.WriteFile(filepath.Join(dir, WindowsTaskName+".xml"), encodeTaskSchedulerXMLBytes(tc.body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if info, err := InspectManifest(Options{TargetOS: "windows", ManifestDir: dir}); err != nil || info.TaskForAnyUser != tc.anyUser {
+			t.Fatalf("InspectManifest = %+v, %v; want TaskForAnyUser=%t", info, err, tc.anyUser)
+		}
+	}
+
+	// On Windows, install fills in the current user's SID by itself.
+	if runtime.GOOS == "windows" {
+		rep, err := Install(context.Background(), Options{TargetOS: "windows", DryRun: true, HomeDir: t.TempDir(), ManifestDir: t.TempDir(), Spec: ServiceSpec{BinaryPath: `C:\bin\opskit.exe`, DataDir: `C:\data`}})
+		mine, sidErr := currentUserSID()
+		if err != nil || sidErr != nil || mine == "" || strings.Count(rep.ManifestContent, "<UserId>"+mine+"</UserId>") != 2 {
+			t.Fatalf("install must name the current user in trigger and principal: err=%v sidErr=%v", err, sidErr)
+		}
+	}
+}
+
+// TestTaskSchedulerInstallFailedCreateKeepsState: when Task Scheduler refuses the
+// new task, the copy in the data directory must still describe the task that
+// is registered, so status, doctor and the staleness check stay true; install
+// fails and starts nothing.
+func TestTaskSchedulerInstallFailedCreateKeepsState(t *testing.T) {
+	t.Parallel()
+	const bin = `C:\Users\example\bin\opskit.exe`
+	oldTask := strings.Replace(strings.Replace(mustRenderTask(t, ServiceSpec{BinaryPath: bin}),
+		"<Command>%SystemRoot%\\System32\\conhost.exe</Command>", "<Command>"+bin+"</Command>", 1),
+		"--headless &#34;"+bin+"&#34; ", "", 1)
+	for _, prior := range []string{"", oldTask} {
+		manifestDir := t.TempDir()
+		manifestPath := filepath.Join(manifestDir, WindowsTaskName+".xml")
+		if prior != "" {
+			if err := os.WriteFile(manifestPath, encodeTaskSchedulerXMLBytes(prior), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var ran []string
+		failCreate := func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			ran = append(ran, args[0])
+			if args[0] == "/Create" {
+				return []byte("ERROR: Access is denied."), errors.New("exit status 1")
+			}
+			return []byte("SUCCESS"), nil
+		}
+		_, err := Install(context.Background(), Options{TargetOS: "windows", HomeDir: t.TempDir(), ManifestDir: manifestDir, Exec: failCreate,
+			Spec: ServiceSpec{BinaryPath: bin, DataDir: `C:\data`, WindowsUserID: "S-1-5-21-1-2-3-1001"}})
+		if err == nil || !strings.Contains(err.Error(), "Access is denied") || !strings.Contains(err.Error(), "schtasks /Delete /TN "+WindowsTaskName) {
+			t.Fatalf("prior=%t: want the refusal and the remedy in the error, got %v", prior != "", err)
+		}
+		if strings.Join(ran, ",") != "/Create" {
+			t.Fatalf("prior=%t: after a refused create nothing may run, ran %v", prior != "", ran)
+		}
+		if _, err := os.Stat(manifestPath + ".new"); !os.IsNotExist(err) {
+			t.Fatalf("prior=%t: the pending file must be removed, stat err=%v", prior != "", err)
+		}
+		info, err := InspectManifest(Options{TargetOS: "windows", ManifestDir: manifestDir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if prior == "" {
+			if info.Installed {
+				t.Fatalf("no task was registered, but a task file exists: %+v", info)
+			}
+			continue
+		}
+		if !info.Installed || !info.OpensConsoleWindow || info.DataDir != "" {
+			t.Fatalf("the copy must still describe the old registered task, got %+v", info)
+		}
+	}
+}
+
+func mustRenderTask(t *testing.T, spec ServiceSpec) string {
+	t.Helper()
+	out, err := RenderTaskSchedulerXML(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
 }

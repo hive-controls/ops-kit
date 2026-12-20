@@ -134,6 +134,18 @@ func TestEvaluateStaleness(t *testing.T) {
 		}
 	})
 
+	t.Run("windows_task_file_that_names_no_user", func(t *testing.T) {
+		rep := EvaluateStaleness(StalenessInput{ServiceInstalled: true, LockHeld: true, ManifestTaskForAnyUser: true})
+		if !rep.ServiceTaskStale || !rep.Stale || len(rep.Reasons) != 1 || rep.Reasons[0] != ReasonServiceTaskForAnyUser || !strings.Contains(rep.Hint, "opskit daemon install") {
+			t.Fatalf("expected ServiceTaskStale with the install hint, got %+v", rep)
+		}
+		// A windowed task also names no user; one fix, so one reason.
+		rep = EvaluateStaleness(StalenessInput{ServiceInstalled: true, LockHeld: true, ManifestTaskForAnyUser: true, ManifestOpensWindow: true})
+		if rep.ServiceTaskStale || !rep.ServiceOpensWindow || len(rep.Reasons) != 1 {
+			t.Fatalf("expected only the window reason, got %+v", rep)
+		}
+	})
+
 	t.Run("dev_repo_head_lag_guards_and_prefix_matching", func(t *testing.T) {
 		opskitRepo := t.TempDir()
 		if err := os.WriteFile(filepath.Join(opskitRepo, "go.mod"), []byte("module github.com/hive-controls/ops-kit\n\ngo 1.26.3\n"), 0o644); err != nil {
@@ -459,7 +471,7 @@ func TestInspectStalenessWindowsTaskOpensWindow(t *testing.T) {
 	tmp := t.TempDir()
 	dataDir := filepath.Join(tmp, "data")
 	bin := `C:\bin\opskit.exe`
-	headless, err := service.RenderTaskSchedulerXML(service.ServiceSpec{BinaryPath: bin, DataDir: dataDir})
+	headless, err := service.RenderTaskSchedulerXML(service.ServiceSpec{BinaryPath: bin, DataDir: dataDir, WindowsUserID: "S-1-5-21-1-2-3-1001"})
 	if err != nil {
 		t.Fatal(err)
 	}

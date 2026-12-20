@@ -828,7 +828,8 @@ func TestDaemonHealthCheckServiceIsPerDataDirectory(t *testing.T) {
 				},
 			}
 			install := svc
-			install.Spec = service.ServiceSpec{BinaryPath: binary, DataDir: serviceDataDir, ConfigDir: cfgDir, HomeDir: home}
+			// A fixed SID keeps the Windows task the same on every OS the test runs on.
+			install.Spec = service.ServiceSpec{BinaryPath: binary, DataDir: serviceDataDir, ConfigDir: cfgDir, HomeDir: home, WindowsUserID: "S-1-5-21-1-2-3-1001"}
 			if _, err := service.Install(ctx, install); err != nil {
 				t.Fatalf("install manifest: %v", err)
 			}
