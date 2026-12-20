@@ -10,6 +10,10 @@ package cockpitapi
 //   - machine: the client's write token (config key ingest_token_ref).
 //   - admin: the client's admin token (config key admin_token_ref).
 //
+// Contract 1.9 adds a fourth tier that is not a bearer token, the person tier
+// of the approval routes (approvals.go): a signed-in browser session with the
+// server's Origin. The kit client never sends it.
+//
 // Base URLs: every GET below goes to the API base URL with the read token.
 // Every POST below goes to the Ingest base URL with the machine token, and
 // that includes the read-only RouteRoomsRead and RouteRoomsWait. The two base
@@ -58,6 +62,19 @@ const (
 	// the fleet's nodes and returns NodeListResponse. With "/<machine_id>"
 	// appended (path-escaped) the GET returns one Node, or 404 for a machine id
 	// the server holds no record of.
+	//
+	// A push is checked in this order (contract 1.9; it fixes the order, not the
+	// statuses, which 1.8 already gave): the credential, then the machine
+	// binding, and only then the document. No credential or an unknown one is
+	// 401; a credential that is not a machine or admin token, or a machine token
+	// whose push names another machine id, is 403; then, and only then, a
+	// document that breaks a rule of NodePushRequest (a name against
+	// InventoryNameRule, say) is 400, and nothing of it is stored. A malformed
+	// machine id keeps the rule of doc.go, "Machine identity" (400 or 403). Only
+	// a body that is not a JSON object, or is over NodePushMaxBodyBytes, may be
+	// refused before the binding, because the machine id is read from it. So a
+	// 401 or 403 says the credential or its binding is wrong, whatever the
+	// document holds.
 	RouteFleetNodes = "/v1/fleet/nodes"
 
 	// RouteBusMessages: POST, machine tier, sends messages; the body is a bare
@@ -168,4 +185,115 @@ const (
 	// searches or a search timed out; a client retries it after that delay and
 	// does not treat it as a permanent refusal.
 	RouteMemorySearch = "/v1/memory/search"
+
+	// RouteApprovals: phone approval requests (contract 1.9, capability
+	// CapabilityApprovals; the tiers, the states and the moves are in
+	// approvals.go). A server without the capability answers 404 on it and on
+	// every path under it, and a client sends none of them to such a server.
+	// Every refusal is in the ErrorBody shape. Each method is checked in the
+	// order given, and the first check that fails is the answer.
+	//
+	// POST, machine route (machine or admin tier). Body ApprovalUpload. Checks:
+	//  1. Tier: no credential or an unknown one 401; the read tier or a session
+	//     cookie alone 403.
+	//  2. The body is not a JSON object of that type: 400.
+	//  3. Binding: on the machine tier, a MachineID that is not the token's own
+	//     machine is 403. The admin tier is bound to no machine.
+	//  4. Shape and limits: a MachineID that breaks the machine identity rule
+	//     (doc.go) is 400, and so is any field ApprovalUpload.Validate refuses
+	//     (a CommandText that ApprovalCommandTextOK refuses included).
+	//  5. State, in this order:
+	//     a. A RequestID the server holds: an upload equal to the stored one in
+	//        every field is 200 with the stored Approval as it reads now (a
+	//        retry); any other is 409. Neither changes or counts anything.
+	//     b. MachineID already has ApprovalMaxPendingPerMachine requests that
+	//        read pending now: 409.
+	//     c. The server received ApprovalMaxPerHour requests of MachineID in the
+	//        last 3600 seconds (by ReceivedAt; only stored new requests count,
+	//        never a retry or a refusal): 429, with a Retry-After header of the
+	//        whole seconds, at least 1, until the oldest of them is an hour old.
+	//  Then it stores the request, pending (or expired, when its ExpiresAt has
+	//  already passed by the server's clock), with ReceivedAt now and an empty
+	//  MachineStatus, answers 201 with the Approval, and publishes
+	//  StreamEventApprovals with the request id.
+	//
+	// GET, read route (read tier or above, or a session cookie). Query: optional
+	// QueryMachineID (one machine's requests; a value that breaks the machine
+	// identity rule is 400), QueryState (ApprovalListPending,
+	// ApprovalListDecided or ApprovalListAll, the default; any other value is
+	// 400) and QueryLimit (an integer from 1 to ApprovalListMaxLimit, default
+	// ApprovalListDefaultLimit; anything else is 400). Checks: the tier (no
+	// credential or an unknown one 401), then the query. Reply 200
+	// ApprovalListResponse.
+	//
+	// With "/<id>" appended (the request id), GET, read route: the tier, then
+	// 404 for an id the server does not hold. Reply 200 Approval.
+	//
+	// With "/<id>" + ApprovalsApproveSuffix, POST, person route. Body
+	// ApprovalAssertion. Checks: the tier (the person tier, approvals.go); 404
+	// for an id the server does not hold; 400 for a body that is not such a JSON
+	// object or that ApprovalAssertion.Validate refuses; 409 when the request
+	// does not read pending now (decided, or expired). Then it stores the
+	// assertion exactly as sent, moves the request to approved with DecidedAt
+	// now, answers 200 with the Approval and publishes StreamEventApprovals.
+	//
+	// With "/<id>" + ApprovalsDenySuffix, POST, person route. Body
+	// ApprovalDenyRequest ("{}" for none). The same checks in the same order
+	// (ApprovalDenyRequest.Validate for the body). Then it moves the request to
+	// denied with DecidedAt now and Reason, answers 200 with the Approval and
+	// publishes StreamEventApprovals.
+	//
+	// With "/<id>" + ApprovalsStatusSuffix, POST, machine route. Body
+	// ApprovalStatus. Checks: the tier (the machine tier only: no credential or
+	// an unknown one 401; the read tier, the admin tier or a session cookie
+	// alone 403); 404 for an id the server does not hold; 403 when the
+	// request's MachineID is not the token's own machine; 400 for a body that is not such a JSON object or that
+	// ApprovalStatus.Validate refuses; then the state: a State equal to the
+	// request's state now is 204 and changes nothing (a retry), and a move that
+	// ApprovalMoveAllowed refuses for ApprovalByMachine is 409. Then it appends
+	// the status to MachineStatus, moves the request (DecidedAt is set when it
+	// leaves pending), answers 204 with no body, and publishes
+	// StreamEventApprovals.
+	//
+	// Any other path under RouteApprovals is 404.
+	RouteApprovals = "/v1/approvals"
+	// ApprovalsApproveSuffix, ApprovalsDenySuffix and ApprovalsStatusSuffix
+	// follow "/<id>" on RouteApprovals.
+	ApprovalsApproveSuffix = "/approve"
+	ApprovalsDenySuffix    = "/deny"
+	ApprovalsStatusSuffix  = "/status"
+
+	// RouteApprovalEnrolments: registering a person's passkey for one machine
+	// (contract 1.9, CapabilityApprovals). The same rules as RouteApprovals: no
+	// route without the capability, ErrorBody refusals, checks in the order
+	// given. No wake event is published for an enrolment: the machine that asked
+	// reads it back.
+	//
+	// POST, machine route. Body EnrolmentIntent. Checks: the tier (the machine
+	// tier only, as for a status: the admin tier is 403); 400 for a body that is
+	// not such a JSON object; 403 for a MachineID that is not the token's own
+	// machine; 400 for a MachineID that breaks the machine identity rule or a
+	// field EnrolmentIntent.Validate refuses; then, for an
+	// EnrolmentID the server holds, 200 with the stored Enrolment when the intent
+	// is equal to the stored one in every field and 409 otherwise. Then it stores
+	// the enrolment, open (or expired when its ExpiresAt has already passed by
+	// the server's clock), with ReceivedAt now, and answers 201 with the
+	// Enrolment. Enrolment ids and request ids are separate: the same value may
+	// name one of each.
+	//
+	// With "/<id>" appended, GET, read route: the tier, then 404 for an id the
+	// server does not hold. Reply 200 Enrolment, with the completion once a
+	// person sent it.
+	//
+	// With "/<id>" + EnrolmentsCompleteSuffix, POST, person route. Body
+	// EnrolmentCompletion. Checks: the person tier; 404; 400 for a body that is
+	// not such a JSON object or that EnrolmentCompletion.Validate refuses; 409
+	// when the enrolment does not read open now (completed, or expired). Then it
+	// stores the completion exactly as sent, moves the enrolment to completed
+	// with CompletedAt now and answers 200 with the Enrolment.
+	//
+	// Any other path under RouteApprovalEnrolments is 404.
+	RouteApprovalEnrolments = "/v1/approval-enrolments"
+	// EnrolmentsCompleteSuffix follows "/<id>" on RouteApprovalEnrolments.
+	EnrolmentsCompleteSuffix = "/complete"
 )

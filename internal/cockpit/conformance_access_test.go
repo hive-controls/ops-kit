@@ -335,6 +335,20 @@ func (s *suite) identityFamily(t *testing.T) {
 		refusedWith(t, err, http.StatusNotFound)
 	})
 
+	s.sub(t, "node-push-binding-is-checked-before-the-document", func(t *testing.T) {
+		if !s.has(cockpitapi.CapabilityFleetNodes) {
+			s.skip(t, needs(cockpitapi.CapabilityFleetNodes))
+		}
+		s.caseNodeBindingBeforeDocument(t)
+	})
+
+	s.sub(t, "node-push-of-its-own-machine-with-an-invalid-document-is-400", func(t *testing.T) {
+		if !s.has(cockpitapi.CapabilityFleetNodes) {
+			s.skip(t, needs(cockpitapi.CapabilityFleetNodes))
+		}
+		s.caseNodeOwnInvalidDocument(t)
+	})
+
 	s.sub(t, "omitted-machine-id-is-stamped-with-the-bound-one", func(t *testing.T) {
 		if s.has(cockpitapi.CapabilityBus) {
 			id, proj := s.uniq("stamp"), s.uniq("proj")

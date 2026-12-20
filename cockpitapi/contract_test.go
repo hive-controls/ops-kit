@@ -44,6 +44,7 @@ func TestMarshalGolden(t *testing.T) {
 	budget := 6
 	thirty := 30
 	active := RoomDiscussion{Until: "2026-01-02T04:04:05Z", AwayAt: "2026-01-02T03:19:05Z", TurnsUsed: 12}
+	upload, assertion, status, intent, completion := goldenApprovalValues()
 	cases := []struct {
 		name  string
 		value any
@@ -217,6 +218,23 @@ func TestMarshalGolden(t *testing.T) {
 		{"RoomOwnerRequestDiscussOff", RoomOwnerRequest{Minutes: &used, Room: "r"}, func() any { return new(RoomOwnerRequest) }},
 		{"RoomOwnerRequestSetAlias", RoomOwnerRequest{Alias: "reviewer", Seat: "s"}, func() any { return new(RoomOwnerRequest) }},
 		{"RoomOwnerRequestClearAlias", RoomOwnerRequest{Seat: "s"}, func() any { return new(RoomOwnerRequest) }},
+
+		// Contract 1.9 additions (approvals). Every entry above must stay byte-identical.
+		{"ApprovalUploadFull", upload, func() any { return new(ApprovalUpload) }},
+		{"ApprovalPending", Approval{ApprovalUpload: upload, State: ApprovalStatePending, MachineStatus: []ApprovalStatus{}, ReceivedAt: "2026-01-02T03:04:06Z"}, func() any { return new(Approval) }},
+		{"ApprovalApplied", Approval{ApprovalUpload: upload, State: ApprovalStateApplied, DecidedAt: "2026-01-02T03:05:00Z", Assertion: &assertion, MachineStatus: []ApprovalStatus{status}, ReceivedAt: "2026-01-02T03:04:06Z"}, func() any { return new(Approval) }},
+		{"ApprovalDenied", Approval{ApprovalUpload: upload, State: ApprovalStateDenied, DecidedAt: "2026-01-02T03:05:00Z", Reason: "not now", MachineStatus: []ApprovalStatus{}, ReceivedAt: "2026-01-02T03:04:06Z"}, func() any { return new(Approval) }},
+		{"ApprovalListResponseEmpty", ApprovalListResponse{Approvals: []Approval{}}, func() any { return new(ApprovalListResponse) }},
+		{"ApprovalAssertionFull", assertion, func() any { return new(ApprovalAssertion) }},
+		{"ApprovalAssertionNoUserHandle", ApprovalAssertion{AuthenticatorData: "YWQ", ClientDataJSON: "Y2Q", CredentialID: "Y2k", Signature: "c2ln"}, func() any { return new(ApprovalAssertion) }},
+		{"ApprovalDenyRequestEmpty", ApprovalDenyRequest{}, func() any { return new(ApprovalDenyRequest) }},
+		{"ApprovalDenyRequestReason", ApprovalDenyRequest{Reason: "not now"}, func() any { return new(ApprovalDenyRequest) }},
+		{"ApprovalStatusApplied", status, func() any { return new(ApprovalStatus) }},
+		{"ApprovalStatusRejected", ApprovalStatus{At: "2026-01-02T03:05:01Z", Check: "V6", State: ApprovalStateRejected}, func() any { return new(ApprovalStatus) }},
+		{"EnrolmentIntentFull", intent, func() any { return new(EnrolmentIntent) }},
+		{"EnrolmentCompletionFull", completion, func() any { return new(EnrolmentCompletion) }},
+		{"EnrolmentOpen", Enrolment{EnrolmentIntent: intent, State: EnrolmentOpen, ReceivedAt: "2026-01-02T03:04:06Z"}, func() any { return new(Enrolment) }},
+		{"EnrolmentCompleted", Enrolment{EnrolmentIntent: intent, State: EnrolmentCompleted, ReceivedAt: "2026-01-02T03:04:06Z", CompletedAt: "2026-01-02T03:06:00Z", Completion: &completion}, func() any { return new(Enrolment) }},
 	}
 	goldens := loadTypeGoldens(t)
 	if len(goldens) != len(cases) {
@@ -361,7 +379,7 @@ func TestErrorBodyAndMeta(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = `{"contract_version":"1.8","server_version":"1.2.3","mode":"standalone","capabilities":["bus","rooms"]}`
+	const want = `{"contract_version":"1.9","server_version":"1.2.3","mode":"standalone","capabilities":["bus","rooms"]}`
 	if string(got) != want {
 		t.Fatalf("meta JSON\n got: %s\nwant: %s", got, want)
 	}
@@ -407,13 +425,19 @@ func TestRoutes(t *testing.T) {
 		"/v1/memory/search":         RouteMemorySearch,
 		"/v1/session":               RouteSession,
 		"/v1/fleet/nodes":           RouteFleetNodes,
+		"/v1/approvals":             RouteApprovals,
+		"/approve":                  ApprovalsApproveSuffix,
+		"/deny":                     ApprovalsDenySuffix,
+		"/status":                   ApprovalsStatusSuffix,
+		"/v1/approval-enrolments":   RouteApprovalEnrolments,
+		"/complete":                 EnrolmentsCompleteSuffix,
 	} {
 		if got != want {
 			t.Errorf("route = %q, want %q", got, want)
 		}
 	}
-	if ContractVersion != "1.8" {
-		t.Errorf("ContractVersion = %q, want 1.8", ContractVersion)
+	if ContractVersion != "1.9" {
+		t.Errorf("ContractVersion = %q, want 1.9", ContractVersion)
 	}
 }
 
@@ -582,6 +606,12 @@ func TestV2Constants(t *testing.T) {
 		{"discuss", RoomOwnerDiscuss}, {"set_alias", RoomOwnerSetAlias}, {"all", AllMention}, {"here", HereMention},
 		{"time", DiscussionEndedTime}, {"away", DiscussionEndedAway}, {"turns", DiscussionEndedTurns},
 		{"off", DiscussionEndedOff}, {"paused", DiscussionEndedPaused}, {"closed", DiscussionEndedClosed},
+		{"approvals", CapabilityApprovals}, {"approvals", StreamEventApprovals}, {"machine_id", QueryMachineID}, {"state", QueryState},
+		{"pending", ApprovalStatePending}, {"approved", ApprovalStateApproved}, {"denied", ApprovalStateDenied},
+		{"applied", ApprovalStateApplied}, {"consumed", ApprovalStateConsumed}, {"expired", ApprovalStateExpired}, {"rejected", ApprovalStateRejected},
+		{"person", ApprovalByPerson}, {"machine", ApprovalByMachine}, {"time", ApprovalByTime},
+		{"pending", ApprovalListPending}, {"decided", ApprovalListDecided}, {"all", ApprovalListAll},
+		{"open", EnrolmentOpen}, {"completed", EnrolmentCompleted}, {"expired", EnrolmentExpired},
 	} {
 		if c.got != c.want {
 			t.Errorf("constant = %q, want %q", c.got, c.want)

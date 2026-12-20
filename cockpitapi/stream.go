@@ -69,8 +69,9 @@ const StreamPingInterval = 25 * time.Second
 // only. The browser client is a consumer of StreamEventFleetNodes,
 // StreamEventBus and StreamEventRooms.
 //
-// The event types of later delivery steps are not constants yet and are added
-// with their consumer: "approvals".
+// The browser client is also the consumer of StreamEventApprovals (contract
+// 1.9); the daemon's consumer of it comes with a later kit version, and until
+// then the daemon ignores it like any other type it does not own.
 const (
 	// StreamEventRelay: relay work may be pending; the daemon calls
 	// RouteRoomsRelayClaim.
@@ -91,4 +92,10 @@ const (
 	// it. An event for a seat that has no room (a seat taken or deleted) has no
 	// id.
 	StreamEventRooms = "rooms"
+	// StreamEventApprovals (contract 1.9, CapabilityApprovals): a phone
+	// approval request changed; the id is its request_id, and the data holds
+	// nothing else. A server publishes one when it stores a new request, a
+	// person's approve or deny, and a machine status that moved the request; it
+	// publishes none for a retry, a refusal, an expiry by time or an enrolment.
+	StreamEventApprovals = "approvals"
 )

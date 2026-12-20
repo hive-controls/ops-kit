@@ -89,6 +89,14 @@ package cockpit_test
 //	                                   1.7 server skips each as "needs <capability>".
 //	                                   A server with rooms.discussion needs the
 //	                                   login secret: only a person starts one.
+//	                                   "approvals" (contract 1.9) has the approvals
+//	                                   family (conformance_approvals_test.go); a 1.8
+//	                                   server skips it as "needs approvals". A
+//	                                   server with approvals needs the login secret
+//	                                   (only a person approves, denies or completes
+//	                                   an enrolment), and takes three runs an hour:
+//	                                   each run makes three uploads as the conformance
+//	                                   machine, which a server limits to ten an hour.
 //
 // Run it locally against a server built from the sibling repository:
 //
@@ -162,6 +170,14 @@ package cockpit_test
 //	POST   RouteRoomsSeatInvites   (raw: no client method)    rooms-invites/*
 //	POST   RouteRoomsRelayStarted  (raw: no client method)    rooms-invites/a-daemon-start-*
 //	POST   RouteRoomsRequestConfirm (raw: always 403 in 1.7)  rooms-invites/a-daemon-start-*
+//	POST   RouteApprovals          (raw: no client method)    approvals/*
+//	GET    RouteApprovals          (raw)                      approvals/every-route-*, approvals/the-list-*
+//	GET    RouteApprovals/{id}     (raw)                      approvals/*
+//	POST   RouteApprovals/{id}/approve, /deny (raw, person)   approvals/*
+//	POST   RouteApprovals/{id}/status (raw)                   approvals/every-route-*, approvals/a-status-*
+//	POST   RouteApprovalEnrolments (raw)                      approvals/every-route-*, approvals/an-enrolment-*
+//	GET    RouteApprovalEnrolments/{id} (raw)                 approvals/every-route-*, approvals/an-enrolment-*
+//	POST   RouteApprovalEnrolments/{id}/complete (raw, person) approvals/every-route-*, approvals/an-enrolment-*
 //	rooms routes not exercised: RouteRoomsListed, RouteRoomsJoin, RouteRoomsLeave, RouteRoomsPass, RouteRoomsPin,
 //	                               RouteRoomsReact
 //	                               (see conformance_rooms_test.go for what the rooms families leave out)
@@ -261,6 +277,7 @@ var knownCapabilities = map[string]bool{
 	cockpitapi.CapabilityRoomsDiscussion: true,
 	cockpitapi.CapabilityRoomsAlias:      true,
 	cockpitapi.CapabilityRoomsAll:        true,
+	cockpitapi.CapabilityApprovals:       true,
 }
 
 // testedCapabilities is the capabilities this suite has cases for. A capability
@@ -278,6 +295,7 @@ var testedCapabilities = map[string]bool{
 	cockpitapi.CapabilityRoomsDiscussion: true,
 	cockpitapi.CapabilityRoomsAlias:      true,
 	cockpitapi.CapabilityRoomsAll:        true,
+	cockpitapi.CapabilityApprovals:       true,
 }
 
 // parseRequire reads OPSKIT_CONFORMANCE_REQUIRE. set says whether the variable
@@ -665,6 +683,11 @@ func suiteFamilies() []family {
 		{name: "rooms-alias", caps: []string{cockpitapi.CapabilityRoomsAlias},
 			tierProbes: ownerActionTierProbes(cockpitapi.RoomOwnerSetAlias), run: (*suite).roomsAliasFamily},
 		{name: "rooms-all", caps: []string{cockpitapi.CapabilityRoomsAll}, run: (*suite).roomsAllFamily},
+		{name: "approvals", caps: []string{cockpitapi.CapabilityApprovals},
+			routes:     approvalsRoutes(),
+			events:     []string{cockpitapi.StreamEventApprovals},
+			tierProbes: approvalsTierProbes(),
+			run:        (*suite).approvalsFamily},
 		{name: "session-end", run: (*suite).sessionEndFamily},
 	}
 }
@@ -902,6 +925,10 @@ func normalizeRoute(path string) string {
 		return cockpitapi.RouteMemory + "/{id}"
 	case strings.HasPrefix(path, cockpitapi.RouteFleetNodes+"/"):
 		return cockpitapi.RouteFleetNodes + "/{machine_id}"
+	case strings.HasPrefix(path, cockpitapi.RouteApprovals+"/"):
+		return normalizeIDRoute(cockpitapi.RouteApprovals, path)
+	case strings.HasPrefix(path, cockpitapi.RouteApprovalEnrolments+"/"):
+		return normalizeIDRoute(cockpitapi.RouteApprovalEnrolments, path)
 	case strings.HasPrefix(path, cockpitapi.RouteRoomsOwner+"/"):
 		return cockpitapi.RouteRoomsOwner + "/{action}"
 	case strings.HasPrefix(path, cockpitapi.RouteRooms+"/"):
@@ -918,6 +945,17 @@ func normalizeRoute(path string) string {
 		}
 	}
 	return path
+}
+
+// normalizeIDRoute maps base + "/<id>" and base + "/<id>/<action>" to
+// base + "/{id}" and base + "/{id}/<action>".
+func normalizeIDRoute(base, path string) string {
+	rest := strings.TrimPrefix(path, base+"/")
+	_, action, found := strings.Cut(rest, "/")
+	if !found {
+		return base + "/{id}"
+	}
+	return base + "/{id}/" + action
 }
 
 // mark returns how many requests have been recorded; since returns those
