@@ -63,7 +63,7 @@ func printDaemonUsage(w io.Writer) {
 	fmt.Fprintln(w, `usage: opskit daemon <subcommand> [flags]
 
 Subcommands:
-  run        Start the foreground wake relay & maintenance daemon (--poll-seconds N, --once, --check, --json)
+  run        Start the foreground wake relay & maintenance daemon (--poll-seconds N, --once, --check, --json, --data-dir DIR, --config-dir DIR)
   install    Render and install the OS background service (--dry-run, --bin PATH, --poll-seconds N, --json)
   uninstall  Remove the OS background service (--dry-run, --json)
   restart    Restart the installed OS background service (--dry-run, --if-installed, --json)
@@ -79,11 +79,26 @@ func runDaemonRun(args []string, stdout, stderr io.Writer) (code int) {
 	once := fs.Bool("once", false, "run one claim/dispatch/janitor cycle and exit")
 	checkOnly := fs.Bool("check", false, "read-only health check (never acquires lock or calls relay/claim)")
 	jsonOut := fs.Bool("json", false, "output JSON summary (--check mode)")
+	dataDirFlag := fs.String("data-dir", "", "data directory to serve, as OPSKIT_DATA_DIR (the Windows login task passes it)")
+	configDirFlag := fs.String("config-dir", "", "config directory to read, as OPSKIT_CONFIG_DIR (the Windows login task passes it)")
 	if err := fs.Parse(args); err != nil {
 		return env.usage(err)
 	}
 	// --json only shapes the --check summary; a running daemon prints no envelope.
 	env.bind(*jsonOut && *checkOnly)
+
+	// A Windows task has no environment of its own, so it names the folders as
+	// flags. They go into this process's environment, where the launchd and
+	// systemd units put them, so everything the daemon starts sees them too.
+	for key, val := range map[string]string{"OPSKIT_DATA_DIR": *dataDirFlag, "OPSKIT_CONFIG_DIR": *configDirFlag} {
+		if strings.TrimSpace(val) == "" {
+			continue
+		}
+		if err := os.Setenv(key, val); err != nil {
+			fmt.Fprintf(stderr, "opskit daemon: %v\n", err)
+			return 1
+		}
+	}
 
 	resolver := paths.Default()
 	homeDir, err := resolver.Home()
