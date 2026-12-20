@@ -16,6 +16,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      # SHA-256 of the checksums.txt that GoReleaser wrote on this runner. The attest job
+      # compares the published file with it.
+      checksums_sha256: ${{ steps.checksums.outputs.sha256 }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -39,11 +43,20 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Record the SHA-256 of checksums.txt
+        id: checksums
+        run: |
+          set -eu
+          sum=$(sha256sum dist/checksums.txt)
+          echo "sha256=${sum%% *}" >> "$GITHUB_OUTPUT"
+
   # Build provenance for the files the release job published. It is a job of its own, so the job
   # that can write to the repository gets no identity token, and this job gets no write access to
-  # the repository's contents. If it fails, the release is already public without attestations:
-  # re-run this job alone ("Re-run failed jobs"). It downloads the published files again, so
-  # nothing is rebuilt and no published file changes.
+  # the repository's contents. The files are tied to the build job through the SHA-256 of
+  # checksums.txt, which the release job recorded: a file swapped in the release between the two
+  # jobs fails the run. If it fails, the release is already public without attestations: re-run
+  # this job alone ("Re-run failed jobs"). It downloads the published files again and reads the
+  # same recorded hash, so nothing is rebuilt and no published file changes.
   attest:
     name: Attest Release Files
     needs: release
@@ -61,8 +74,25 @@ jobs:
           REPO: ${{ github.repository }}
         run: gh release download "$TAG" --repo "$REPO" --dir dist --pattern '*.tar.gz' --pattern '*.zip' --pattern checksums.txt
 
-      # The attestation names exactly what users download, so the files must be the ones
-      # checksums.txt lists: every listed file matches, and nothing else was downloaded.
+      # checksums.txt must be the file the release job wrote. The value goes through env, not
+      # into the script text.
+      - name: Check checksums.txt is the one the release job wrote
+        env:
+          EXPECTED: ${{ needs.release.outputs.checksums_sha256 }}
+        run: |
+          set -eu
+          if [ -z "$EXPECTED" ]; then
+            echo "::error::The release job recorded no SHA-256 for checksums.txt"
+            exit 1
+          fi
+          actual=$(sha256sum dist/checksums.txt)
+          actual=${actual%% *}
+          if [ "$actual" != "$EXPECTED" ]; then
+            echo "::error::checksums.txt in the release is not the file the release job wrote"
+            exit 1
+          fi
+
+      # Every file checksums.txt lists matches it, and nothing else was downloaded.
       - name: Check the files against checksums.txt
         working-directory: dist
         run: |
