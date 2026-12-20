@@ -191,15 +191,55 @@ func TestEvaluateStaleness(t *testing.T) {
 			t.Fatalf("expected non-ops-kit repo not to trigger DevRepoBehind, got %+v", repOther)
 		}
 
-		// Mismatched commit inside ops-kit repo triggers DevRepoBehind + `make install` hint.
+		// Mismatched commit inside ops-kit repo triggers DevRepoBehind. A build made from source
+		// (a git-describe stamp) is told `make install`.
 		repBehind := EvaluateStaleness(StalenessInput{
-			CLIVersion:  "0.1.0",
+			CLIVersion:  "0.1.0-4-g952dee7",
 			CLICommit:   "952dee7",
 			RepoRoot:    opskitRepo,
 			FullHeadSHA: fullSHA,
 		})
 		if !repBehind.DevRepoBehind || !repBehind.Stale || !strings.Contains(repBehind.Hint, "make install") {
 			t.Fatalf("expected DevRepoBehind warning, got %+v", repBehind)
+		}
+
+		// A release build has no source tree and no `make`: it is told how to upgrade, never
+		// `make install`. A package manager's own command wins over `opskit upgrade`.
+		for _, tc := range []struct {
+			name, version, exe, wantHint string
+		}{
+			{"release", "0.1.0", "/usr/local/bin/opskit", "opskit upgrade"},
+			{"release candidate", "v0.1.0-rc1", `D:\tools\ops-kit\bin\opskit.exe`, "opskit upgrade"},
+			{"homebrew", "0.1.0", "/opt/homebrew/Cellar/opskit/0.1.0/bin/opskit", "brew upgrade opskit"},
+			{"scoop", "0.1.0", `D:\scoop\apps\opskit\current\opskit.exe`, "scoop update opskit"},
+		} {
+			rep := EvaluateStaleness(StalenessInput{
+				CLIVersion:        tc.version,
+				CLICommit:         "952dee7",
+				CLIExecutablePath: tc.exe,
+				RepoRoot:          opskitRepo,
+				FullHeadSHA:       fullSHA,
+			})
+			if !rep.DevRepoBehind || !rep.Stale {
+				t.Fatalf("%s: expected DevRepoBehind, got %+v", tc.name, rep)
+			}
+			if strings.Contains(rep.Hint, "make install") || !strings.Contains(rep.Hint, tc.wantHint) {
+				t.Fatalf("%s: hint = %q, want %q and no 'make install'", tc.name, rep.Hint, tc.wantHint)
+			}
+		}
+
+		// Negative control for the cases above: every source-build stamp keeps the developer hint.
+		for _, v := range []string{"0.1.0-4-g952dee7", "v0.1.0-rc1-4-g952dee7", "0.1.0-dirty", "952dee7", "0.1.0-SNAPSHOT-952dee7"} {
+			rep := EvaluateStaleness(StalenessInput{
+				CLIVersion:        v,
+				CLICommit:         "952dee7",
+				CLIExecutablePath: "/opt/homebrew/Cellar/opskit/0.1.0/bin/opskit",
+				RepoRoot:          opskitRepo,
+				FullHeadSHA:       fullSHA,
+			})
+			if !strings.Contains(rep.Hint, "make install") {
+				t.Fatalf("source build %q: hint = %q, want 'make install'", v, rep.Hint)
+			}
 		}
 	})
 

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/hive-controls/ops-kit/internal/service"
+	"github.com/hive-controls/ops-kit/internal/upgrade"
 )
 
 const (
@@ -274,7 +275,7 @@ func EvaluateStaleness(in StalenessInput) StalenessReport {
 			if len(cliCommit) > len(fullHead) || !strings.HasPrefix(strings.ToLower(fullHead), strings.ToLower(cliCommit)) {
 				rep.DevRepoBehind = true
 				rep.Reasons = append(rep.Reasons, fmt.Sprintf("installed opskit CLI (%s) lags ops-kit HEAD (%s)", cliCommit, shortDigest(fullHead)))
-				hints = append(hints, "make install")
+				hints = append(hints, devRepoBehindHint(cliVersion, in.CLIExecutablePath))
 			}
 		}
 	}
@@ -284,6 +285,20 @@ func EvaluateStaleness(in StalenessInput) StalenessReport {
 		rep.Hint = "run '" + strings.Join(dedupeStrings(hints), "' or '") + "'"
 	}
 	return rep
+}
+
+// devRepoBehindHint is the command that brings the installed CLI up to date. A release build
+// (a tagged release the installer or a package manager put there) has no source tree to build
+// from, so it is told to upgrade, with its package manager's own command when it has one. Only a
+// build made from source (a git-describe, dirty or bare-commit stamp) is told `make install`.
+func devRepoBehindHint(cliVersion string, exePaths ...string) string {
+	if !upgrade.IsReleaseBuild(cliVersion) {
+		return "make install"
+	}
+	if _, advice := upgrade.DetectPackageManagerForPaths(exePaths...); advice != "" {
+		return advice
+	}
+	return "opskit upgrade"
 }
 
 // IsOpskitRepoRoot reports whether repoRoot/go.mod declares module github.com/hive-controls/ops-kit.

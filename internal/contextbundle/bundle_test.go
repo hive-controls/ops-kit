@@ -278,7 +278,7 @@ func TestContextBundleStalenessWarnings(t *testing.T) {
 
 	// Build with mismatched CLI commit inside ops-kit repo -> staleness warning emitted cleanly.
 	b, err := contextbundle.Build(ctx, contextbundle.Options{
-		Version:  "0.1.0",
+		Version:  "0.1.0-4-g0000000",
 		Commit:   "0000000",
 		RepoRoot: repoDir,
 		Resolver: res,
