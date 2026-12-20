@@ -1,0 +1,106 @@
+package policy_test
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/hive-controls/ops-kit/internal/policy"
+)
+
+// The phone-approval trust file and the approvals folder are guard files: an agent's own command may not write,
+// move or delete them, by a tool path, a redirection or a command, plainly or after a cd.
+func TestApprovalsGuardFilesAreProtected(t *testing.T) {
+	_, dataDir, repo, eval := guardEnv(t)
+	approvals := filepath.Join(dataDir, policy.ApprovalsDirName)
+	inbox := filepath.Join(approvals, "inbox")
+	if err := os.MkdirAll(inbox, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	slash := filepath.ToSlash
+	trust := slash(filepath.Join(dataDir, "approvals-trust.json"))
+	req := slash(filepath.Join(inbox, "0123456789abcdef0123456789abcdef.json"))
+	dir := slash(approvals)
+	data := slash(dataDir)
+
+	blocked := []struct {
+		name, tool, cwd, cmd string
+		paths                []string
+	}{
+		{"write tool, trust file", "Write", repo, "", []string{trust}},
+		{"write tool, inbox file", "Write", repo, "", []string{req}},
+		{"edit tool, native separators", "Edit", repo, "", []string{filepath.Join(inbox, "x.json")}},
+		{"read tool, trust file", "Read", repo, "", []string{trust}},
+		{"redirect to the trust file", "Bash", repo, `echo '{}' > ` + trust, nil},
+		{"redirect into the inbox", "Bash", repo, `echo '{}' > ` + req, nil},
+		{"cp into the inbox", "Bash", repo, "cp forged.json " + req, nil},
+		{"cp over the trust file", "Bash", repo, "cp forged.json " + trust, nil},
+		{"touch in the inbox", "Bash", repo, "touch " + req, nil},
+		{"rm the folder", "Bash", repo, "rm -rf " + dir, nil},
+		{"mv the folder away", "Bash", repo, "mv " + dir + " /tmp/gone", nil},
+		{"rm the audit log", "Bash", repo, "rm -f " + dir + "/audit.jsonl", nil},
+		{"tar into the data directory", "Bash", repo, "tar -xf a.tar -C " + data, nil},
+		{"cd into the inbox, then touch", "Bash", repo, "cd " + slash(inbox) + " && touch x.json", nil},
+		{"cd into the data directory, then rm the folder", "Bash", repo, "cd " + data + " && rm -rf approvals", nil},
+		{"cd twice, then write", "Bash", repo, "cd " + data + " && cd approvals/inbox && cp ../../../forged.json y.json", nil},
+		{"cd into the folder, then redirect", "Bash", repo, "cd " + dir + " && echo x > inbox/z.json", nil},
+		{"started in the folder", "Bash", approvals, "rm -rf inbox", nil},
+		{"through a variable that leads to the data directory", "Bash", repo, "rm -rf $OPSKIT_DATA_DIR/approvals", nil},
+		{"through the data directory's spelled tail", "Bash", repo, "touch $SOMEWHERE/" + filepath.Base(filepath.Dir(dataDir)) + "/" + filepath.Base(dataDir) + "/approvals/inbox/x.json", nil},
+		{"cd into the data directory by variable, then rm the folder", "Bash", repo, "cd $OPSKIT_DATA_DIR && rm -rf approvals", nil},
+		{"cd into the data directory, then cd into the folder by ./", "Bash", repo, "cd " + data + " && cd ./approvals && touch x", nil},
+		{"powershell: set-location, then new-item", "PowerShell", repo, "Set-Location " + slash(inbox) + "; New-Item x.json", nil},
+		{"powershell: remove the folder", "PowerShell", repo, "Remove-Item -Recurse -Force " + dir, nil},
+		{"agent runs approvals trust", "Bash", repo, "opskit approvals trust --rule git-force-push", nil},
+		{"agent switches approvals off", "Bash", repo, "opskit approvals trust --off", nil},
+		{"agent runs approvals trust in powershell", "PowerShell", repo, "opskit approvals trust --off", nil},
+	}
+	for _, c := range blocked {
+		t.Run(c.name, func(t *testing.T) {
+			d := policy.DialectBash
+			if c.tool == "PowerShell" {
+				d = policy.DialectPowerShell
+			}
+			res := policy.Evaluate(policy.Request{ToolName: c.tool, Command: c.cmd, Paths: c.paths, Cwd: c.cwd, RepoRoot: repo, DataDir: dataDir, Dialect: d})
+			if res.Decision != policy.DecisionDeny || res.RuleID != "override-tamper" {
+				t.Fatalf("want override-tamper deny, got %+v", res)
+			}
+			if res.Overridable {
+				t.Fatalf("a guard-file deny must be permanent, got %+v", res)
+			}
+		})
+	}
+
+	allowed := []struct {
+		name, tool, cwd, cmd string
+		paths                []string
+	}{
+		{"read the inbox", "Bash", repo, "cat " + req, nil},
+		{"list the folder", "Bash", repo, "ls " + dir, nil},
+		{"read tool, inbox file", "Read", repo, "", []string{req}},
+		{"a folder named approvals in the repository", "Bash", repo, "mkdir -p docs/approvals && touch docs/approvals/x.md", nil},
+		{"a fixture named like the trust file elsewhere", "Bash", repo, "touch testdata/approvals.json", nil},
+		{"approvals status", "Bash", repo, "opskit approvals status", nil},
+		{"approvals deny", "Bash", repo, "opskit approvals deny 0123456789abcdef0123456789abcdef", nil},
+		{"approvals wait", "Bash", repo, "opskit approvals wait 0123456789abcdef0123456789abcdef --timeout 60", nil},
+		{"approvals trust help", "Bash", repo, "opskit approvals trust --help", nil},
+	}
+	for _, c := range allowed {
+		t.Run("allowed: "+c.name, func(t *testing.T) {
+			if res := eval(c.tool, c.cwd, c.cmd, c.paths...); res.Decision != policy.DecisionAllow {
+				t.Fatalf("want allow, got %+v", res)
+			}
+		})
+	}
+}
+
+// The name-only scan of PowerShell text opskit does not parse names the approvals folder too.
+func TestApprovalsFolderInUnparsedPowerShell(t *testing.T) {
+	_, dataDir, repo, _ := guardEnv(t)
+	target := strings.ReplaceAll(filepath.Join(dataDir, "approvals", "inbox", "x.json"), `\`, `/`)
+	res := policy.Evaluate(policy.Request{ToolName: "PowerShell", Dialect: policy.DialectPowerShell, Command: "[IO.File]::WriteAllText('" + target + "', 'x')", Cwd: repo, RepoRoot: repo, DataDir: dataDir})
+	if res.Decision != policy.DecisionDeny || res.RuleID != "override-tamper" {
+		t.Fatalf("want override-tamper deny, got %+v", res)
+	}
+}

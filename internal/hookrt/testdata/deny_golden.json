@@ -1,0 +1,82 @@
+[
+  {
+    "name": "claude-bash-force-push",
+    "exit": 2,
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"[git-force-push] force/mirror git push (--force) can overwrite shared history (To allow once from an interactive terminal: opskit override --rule git-force-push --action \\\"git:push:force\\\" --cwd \\\"\u003cROOT\u003e/repo\\\" --reason \\\"\u003cwhy\u003e\\\")\"}}\n"
+  },
+  {
+    "name": "claude-bash-no-verify",
+    "exit": 2,
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"[git-no-verify] git commit with \\\"--no-verify\\\" bypasses repository safety hooks (To allow once from an interactive terminal: opskit override --rule git-no-verify --action \\\"git:commit:no-verify\\\" --cwd \\\"\u003cROOT\u003e/repo\\\" --reason \\\"\u003cwhy\u003e\\\")\"}}\n"
+  },
+  {
+    "name": "claude-bash-rm-rf",
+    "exit": 2,
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"[destructive-fs] recursive delete targeting protected path \\\"/\\\" is blocked (To allow once from an interactive terminal: opskit override --rule destructive-fs --action \\\"rm-rf:/\\\" --cwd \\\"\u003cROOT\u003e/repo\\\" --reason \\\"\u003cwhy\u003e\\\")\"}}\n"
+  },
+  {
+    "name": "claude-bash-eval",
+    "exit": 2,
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"[indirect-shell-exec] dynamic eval execution cannot be statically verified (To allow once from an interactive terminal: opskit override --rule indirect-shell-exec --action \\\"indirect-shell-exec:eval\\\" --cwd \\\"\u003cROOT\u003e/repo\\\" --reason \\\"\u003cwhy\u003e\\\")\"}}\n"
+  },
+  {
+    "name": "claude-bash-unparsed",
+    "exit": 2,
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"[unparsed-shell] could not safely parse shell command (1:1: `foo(` must be followed by `)`); failing closed (To allow once from an interactive terminal: opskit override --rule unparsed-shell --action \\\"unparsed-shell\\\" --cwd \\\"\u003cROOT\u003e/repo\\\" --reason \\\"\u003cwhy\u003e\\\")\"}}\n"
+  },
+  {
+    "name": "claude-bash-pipe-to-shell",
+    "exit": 2,
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"[pipe-to-shell] piping network or encoded payload directly into a shell/interpreter is blocked (To allow once from an interactive terminal: opskit override --rule pipe-to-shell --action \\\"pipe-to-shell\\\" --cwd \\\"\u003cROOT\u003e/repo\\\" --reason \\\"\u003cwhy\u003e\\\")\"}}\n"
+  },
+  {
+    "name": "claude-bash-env-bash-c",
+    "exit": 2,
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"[destructive-fs] recursive delete targeting protected path \\\"/\\\" is blocked (To allow once from an interactive terminal: opskit override --rule destructive-fs --action \\\"rm-rf:/\\\" --cwd \\\"\u003cROOT\u003e/repo\\\" --reason \\\"\u003cwhy\u003e\\\")\"}}\n"
+  },
+  {
+    "name": "claude-bash-secret",
+    "exit": 2,
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"[secret-file-access] command \\\"cat\\\" references protected secret path \\\".env\\\" (use 'opskit exec-env' or safe template files (.env.example) instead of reading plaintext secrets)\"}}\n"
+  },
+  {
+    "name": "claude-read-secret",
+    "exit": 2,
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"[secret-file-access] access to secret-bearing path \\\".env\\\" is blocked by policy (reference secrets via equip.yaml secret refs instead of reading credential files directly)\"}}\n"
+  },
+  {
+    "name": "claude-bash-override-token",
+    "exit": 2,
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"[override-tamper] command \\\"rm\\\" writes override token path \\\".opskit/override.abc.json\\\" (override tokens and trust approvals are created only by 'opskit override', 'opskit hook trust' and 'opskit git-gate trust' run by a person in their own terminal) (+1 more finding)\"}}\n"
+  },
+  {
+    "name": "claude-powershell-force-push",
+    "exit": 2,
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"[git-force-push] force/mirror git push (--force) can overwrite shared history (To allow once from an interactive terminal: opskit override --rule git-force-push --action \\\"git:push:force\\\" --cwd \\\"\u003cROOT\u003e/repo\\\" --reason \\\"\u003cwhy\u003e\\\")\"}}\n"
+  },
+  {
+    "name": "claude-powershell-remove",
+    "exit": 2,
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"[destructive-fs] recursive delete targeting protected path \\\"C:\\\\\\\\\\\" is blocked (This finding cannot be allowed by a pasted override command because its action key contains characters that are not safe to paste into a shell.)\"}}\n"
+  },
+  {
+    "name": "gemini-shell-force-push",
+    "exit": 2,
+    "stdout": "{\"decision\":\"deny\",\"reason\":\"[git-force-push] force/mirror git push (--force) can overwrite shared history (To allow once from an interactive terminal: opskit override --rule git-force-push --action \\\"git:push:force\\\" --cwd \\\"\u003cROOT\u003e/repo\\\" --reason \\\"\u003cwhy\u003e\\\")\"}\n"
+  },
+  {
+    "name": "gemini-read-secret",
+    "exit": 2,
+    "stdout": "{\"decision\":\"deny\",\"reason\":\"[secret-file-access] access to secret-bearing path \\\".env\\\" is blocked by policy (reference secrets via equip.yaml secret refs instead of reading credential files directly)\"}\n"
+  },
+  {
+    "name": "antigravity-bash-no-verify",
+    "exit": 0,
+    "stdout": "{\"decision\":\"deny\",\"reason\":\"[git-no-verify] git commit with \\\"--no-verify\\\" bypasses repository safety hooks (To allow once from an interactive terminal: opskit override --rule git-no-verify --action \\\"git:commit:no-verify\\\" --cwd \\\"\u003cROOT\u003e/repo\\\" --reason \\\"\u003cwhy\u003e\\\")\"}\n"
+  },
+  {
+    "name": "antigravity-powershell-force-push",
+    "exit": 0,
+    "stdout": "{\"decision\":\"deny\",\"reason\":\"[git-force-push] force/mirror git push (--force) can overwrite shared history (To allow once from an interactive terminal: opskit override --rule git-force-push --action \\\"git:push:force\\\" --cwd \\\"\u003cROOT\u003e/repo\\\" --reason \\\"\u003cwhy\u003e\\\")\"}\n"
+  }
+]
