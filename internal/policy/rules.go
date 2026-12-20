@@ -95,6 +95,7 @@ func (s *scan) commandRules(cmd string, args []string, argOK []bool, assigns map
 
 	// The guard's own files, judged by the names the command writes and where (guardfiles.go).
 	if cwdCommands[norm] {
+		s.noteCd(args, baseDir)
 		s.cwdMoved = true
 	}
 	// override-tamper and secret-file-access are the permanent floor (see registry.go): never gated by `disabled`.

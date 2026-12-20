@@ -1439,6 +1439,8 @@ func (s *scan) literalNames(t psText, baseDir string) {
 				what = "protected trust ledger or daemon token"
 			} else if s.namesDataDir(c) {
 				what = "data directory"
+			} else if s.namesApprovals(c) {
+				what = "approvals folder"
 			}
 			if what != "" {
 				s.add(&ruleFinding{

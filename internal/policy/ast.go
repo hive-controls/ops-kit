@@ -49,6 +49,12 @@ type scan struct {
 	dataDirC  string // its comparable form, once resolved
 	canons    map[string]*paths.Canonicalizer
 	cwdMoved  bool // a cd or pushd ran earlier in the call: later relative paths have no known place
+	// cwdInApprovals: a cd earlier in the call went into the approvals folder (or may have): every later write whose
+	// place is not known is refused.
+	cwdInApprovals bool
+	// cwdInDataDir: a cd earlier in the call went into the data directory (or may have): a later relative path
+	// into its approvals folder counts as that folder.
+	cwdInDataDir bool
 
 	// psNames: the call's text is PowerShell, so its cmdlet names join the rule tables (psSecretReaders and the
 	// like); a bash call never sees them. work is what reading PowerShell has spent of psBudget.

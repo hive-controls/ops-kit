@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hive-controls/ops-kit/internal/approvals"
 	"github.com/hive-controls/ops-kit/internal/cockpit"
 	"github.com/hive-controls/ops-kit/internal/contextbundle"
 	"github.com/hive-controls/ops-kit/internal/daemon"
@@ -49,6 +50,9 @@ type Options struct {
 	SessionStartContext func(ctx context.Context, repoRoot string) string
 	CockpitHTTPClient   *http.Client
 	SelfHealStartFunc   func(bin string, args []string) error
+	// ApprovalsInput lets a test change what the phone-approval checks see (for example force the state to armed,
+	// which no shipped code path can reach yet). The opskit binary never sets it.
+	ApprovalsInput func(*approvals.Input)
 }
 
 type parsedHookPayload struct {
@@ -58,6 +62,20 @@ type parsedHookPayload struct {
 	CommandKey string
 	Paths      []string
 	Cwd        string
+	// SessionID is the harness session the call belongs to, read from the key that harness uses (sessionIDKeys).
+	SessionID string
+}
+
+// sessionIDKeys is where each harness names its session in a hook payload (ADR-0008 amendment, A5). Only that key is
+// read: a payload of one harness that carries another's key names no session.
+//
+//	claude:      session_id      documented (Claude Code hooks reference); the repository's fixtures carry it
+//	gemini:      session_id      documented only, not observed
+//	antigravity: conversationId  measured in a real Windows payload (CLI 1.5.32)
+var sessionIDKeys = map[string]string{
+	"claude":      "session_id",
+	"gemini":      "session_id",
+	"antigravity": "conversationId",
 }
 
 // Run evaluates one hook invocation from stdin against policy and writes the
@@ -151,10 +169,11 @@ func Run(opts Options, stdin io.Reader, stdout, stderr io.Writer) (code int) {
 
 	// Decide consumes nothing; the overrides it relies on are consumed only after the lifecycle hooks pass, so a
 	// call the hooks block never spends a token.
+	dialect := DialectFor(harnessName, payload.ToolName, res.GOOS)
 	decision := policy.Decide(policy.Request{
 		ToolName:     payload.ToolName,
 		Command:      payload.Command,
-		Dialect:      DialectFor(harnessName, payload.ToolName, res.GOOS),
+		Dialect:      dialect,
 		Paths:        payload.Paths,
 		Cwd:          cwd,
 		RepoRoot:     repoRoot,
@@ -171,7 +190,8 @@ func Run(opts Options, stdin io.Reader, stdout, stderr io.Writer) (code int) {
 	})
 
 	if denied, ok := decision.Denied(); ok {
-		return emitDeny(harnessName, eventName, denied.Reason, stdout)
+		line := phoneApprovalLine(opts, res, cfgCache, dataDir, harnessName, dialect, payload, cwd, repoRoot, decision, now)
+		return emitDeny(harnessName, eventName, withLine(denied.Reason, line), stdout)
 	}
 	if blocked, reason := runPreToolLifecycleHooks(clock, opts, res, cfgCache, harnessName, repoRoot, cwd, payload, stderr); blocked {
 		return emitDeny(harnessName, eventName, reason, stdout)
@@ -371,6 +391,9 @@ func parsePayload(harnessName, fallbackEvent string, raw []byte) (parsedHookPayl
 	out.Event = firstString(doc, "hook_event_name", "hookEventName")
 	if out.Event == "" {
 		out.Event = fallbackEvent
+	}
+	if key := sessionIDKeys[harnessName]; key != "" {
+		out.SessionID = firstString(doc, key)
 	}
 	out.Cwd = firstString(doc, "cwd")
 	if out.Cwd == "" {
@@ -620,4 +643,60 @@ func loadEffectivePolicy(opts Options, res paths.Resolver, cache *hookConfigCach
 		}
 	}
 	return pol, approval, rtk
+}
+
+// withLine adds one line to a refusal; an empty line leaves it exactly as it was.
+func withLine(reason, line string) string {
+	if line == "" {
+		return reason
+	}
+	return reason + "\n" + line
+}
+
+// phoneApprovalLine is the one line a policy refusal gains about phone approval, "" when this machine has no
+// approvals trust file (the refusal then stays byte for byte what it was). It only reads, except when the state is
+// armed and every check passes: then approvals.Offer writes the request to the local inbox. It never turns the
+// refusal into anything else.
+func phoneApprovalLine(opts Options, res paths.Resolver, cache *hookConfigCache, dataDir, harnessName string, dialect policy.Dialect, payload parsedHookPayload, cwd, repoRoot string, decision policy.Decision, now func() time.Time) string {
+	trust, terr := approvals.LoadTrust(dataDir)
+	state, why := approvals.StateOf(trust, terr)
+	if state == approvals.StateAbsent && opts.ApprovalsInput == nil {
+		return ""
+	}
+	in := approvals.Input{
+		State: state, StateReason: why, Trust: trust, Findings: decision.Findings(), Dialect: dialect,
+		Tool: payload.ToolName, Command: payload.Command, Paths: payload.Paths, Cwd: cwd, RepoRoot: repoRoot,
+		Harness: harnessName, SessionID: payload.SessionID, Now: now(),
+		ShellMeasured: ShellMeasured(harnessName, payload.ToolName, res.GOOS),
+	}
+	if state == approvals.StateArmed || state == approvals.StateLive || opts.ApprovalsInput != nil {
+		in.MachineID, in.DaemonSessions = machineFacts(res, cache)
+	}
+	if opts.ApprovalsInput != nil {
+		opts.ApprovalsInput(&in)
+	}
+	return approvals.Line(in, approvals.Offer(dataDir, in))
+}
+
+// machineFacts reads, from profile.yaml and the environment, the machine id the Cockpit knows this machine by and
+// why the daemon may hand turns to agent sessions here (relay turns whenever a Cockpit is configured; session starts
+// when daemon.start_sessions is on). An unreadable profile counts as "may".
+func machineFacts(res paths.Resolver, cache *hookConfigCache) (machineID, daemonSessions string) {
+	prof, _, err := cache.getProfile(res)
+	if err != nil {
+		return "", "the profile cannot be read, so it is not known whether the daemon starts sessions here"
+	}
+	lookup := res.LookupEnv
+	if lookup == nil {
+		lookup = os.LookupEnv
+	}
+	cfg := cockpit.ResolveConfig(prof, lookup)
+	machineID = strings.TrimSpace(cfg.MachineID)
+	switch {
+	case prof.Daemon != nil && prof.Daemon.StartSessions != nil && *prof.Daemon.StartSessions:
+		daemonSessions = "daemon session starts are on (daemon.start_sessions)"
+	case strings.TrimSpace(cfg.APIURL) != "" || strings.TrimSpace(cfg.IngestURL) != "":
+		daemonSessions = "this machine takes relay turns from a Cockpit"
+	}
+	return machineID, daemonSessions
 }

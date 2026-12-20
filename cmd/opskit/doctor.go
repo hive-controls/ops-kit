@@ -725,6 +725,7 @@ func buildDoctorRunner(repoRoot string, hasRepo bool, homeDir string, resolver p
 	}
 	cfgDir, _ := resolver.ConfigDir()
 	dataDir, _ := resolver.DataDir()
+	runner.Register(doctor.NewApprovalsCheck(adapters, target, dataDir))
 	for _, dc := range doctor.NewDaemonChecksWithConfig(context.Background(), resolver, cfgDir, dataDir, homeDir, doctor.DaemonHealthConfig{
 		Version:       version,
 		Commit:        commit,
