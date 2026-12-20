@@ -78,6 +78,10 @@ type roomsFake struct {
 	epochs   map[string]string
 	invites  []*fkInvite
 	claims   map[string]fkClaim
+	// contract 1.8 (conformance_roomsfake_rooms18_selftest_test.go)
+	discussions map[string]*fkDiscussion
+	aliases     map[string]string
+	actions     []string // every owner action asked for
 }
 
 func newRoomsFake(broken ...string) *roomsFake {
@@ -135,6 +139,7 @@ func (f *roomsFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.settleLeadAsks()
+	f.settleDiscussions()
 	who, p := f.who(r), r.URL.Path
 	switch {
 	case p == cockpitapi.RouteSession && r.Method == http.MethodPost:
@@ -405,8 +410,13 @@ func (f *roomsFake) take(w http.ResponseWriter, r *http.Request, machine string)
 			handle = base + "-" + strconv.Itoa(n)
 		}
 	}
+	if st := f.aliasRefusal(in.Alias, handle); st != 0 && !f.brk["take-reserved-alias"] {
+		f.fail(w, st, "the alias "+in.Alias+" passes for another name")
+		return
+	}
 	f.seats[handle] = &fkSeat{handle: handle, repo: in.Repo, runtime: in.Runtime, machine: in.MachineID, key: key, wake: in.WakeKind}
-	f.reply(w, http.StatusOK, cockpitapi.TakeSeatResponse{Seat: cockpitapi.SeatInfo{Handle: handle}, Created: ptr(true), Renamed: renamed})
+	f.setAlias(handle, in.Alias)
+	f.reply(w, http.StatusOK, cockpitapi.TakeSeatResponse{Seat: cockpitapi.SeatInfo{Handle: handle, Alias: in.Alias}, Created: ptr(true), Renamed: renamed})
 }
 
 func (room *fkRoom) last() int {
@@ -468,6 +478,7 @@ func (f *roomsFake) append(room *fkRoom, m fkMsg) int {
 		f.turns = append(f.turns, &fkTurn{id: int64(len(f.turns) + 1), room: room.id, seat: h, status: cockpitapi.TurnQueued, trigger: cockpitapi.TurnTriggerMention,
 			byOwner: m.kind == cockpitapi.MessageKindOwner})
 	}
+	f.afterAppend(room, m)
 	return m.seq
 }
 
@@ -571,6 +582,7 @@ func (f *roomsFake) post(w http.ResponseWriter, seat *fkSeat, in cockpitapi.Post
 	if leadOut {
 		resp.Notes = []string{"your @owner question went to the owner: the room lead @" + room.lead + " cannot answer now"}
 	}
+	resp.Notes = append(resp.Notes, f.postNotes(text)...)
 	f.reply(w, http.StatusOK, resp)
 }
 
@@ -623,7 +635,8 @@ func (f *roomsFake) seatRead(w http.ResponseWriter, seat *fkSeat, in cockpitapi.
 	if !peek && !f.brk["read-never-moves-cursor"] || peek && f.brk["peek-moves-cursor"] {
 		room.read[seat.handle] = room.last()
 	}
-	resp := cockpitapi.ReadRoomResponse{Messages: records(out), Skipped: skipped, Asks: f.leadAsks(room, seat.handle, out), Lead: room.lead}
+	resp := cockpitapi.ReadRoomResponse{Messages: records(out), Skipped: skipped, Asks: f.leadAsks(room, seat.handle, out), Lead: room.lead,
+		Discussion: f.readDiscussion(room.id)}
 	if f.brk["read-lead-only-to-lead"] && seat.handle != room.lead || f.brk["read-lead-only-with-news"] && len(out) == 0 {
 		resp.Lead = ""
 	}
@@ -879,7 +892,8 @@ func (f *roomsFake) summary(room *fkRoom) cockpitapi.RoomSummary {
 	if room.status != cockpitapi.RoomStatusOpen {
 		state = room.status
 	}
-	sum := cockpitapi.RoomSummary{ID: room.id, Name: room.name, State: state, Status: room.status, MemberCount: len(room.members), Lead: room.lead}
+	sum := cockpitapi.RoomSummary{ID: room.id, Name: room.name, State: state, Status: room.status, MemberCount: len(room.members), Lead: room.lead,
+		Discussion: f.summaryDiscussion(room.id)}
 	for _, m := range room.members {
 		sum.Members = append(sum.Members, cockpitapi.SeatInfo{Handle: m})
 	}
@@ -925,7 +939,11 @@ func (f *roomsFake) detail(w http.ResponseWriter, room *fkRoom) {
 				state = cockpitapi.SeatStateWorking
 			}
 		}
-		out.Members = append(out.Members, cockpitapi.SeatInfo{Handle: m, State: state, WakeKind: f.seats[m].wake})
+		alias := f.aliasOf(m)
+		if f.brk["alias-not-stored"] {
+			alias = ""
+		}
+		out.Members = append(out.Members, cockpitapi.SeatInfo{Handle: m, State: state, WakeKind: f.seats[m].wake, Alias: alias})
 	}
 	for _, m := range room.msgs {
 		if m.ask == cockpitapi.AskOpen && m.askTo == "" && (!room.forwarded(m.seq) || f.brk["forwarded-ask-is-prompt"]) {
@@ -1031,7 +1049,8 @@ func (f *roomsFake) owner(w http.ResponseWriter, r *http.Request, who fkWho, act
 		}
 		return room != nil
 	}
-	if f.ownerInvites(w, who, action, in, room) {
+	f.actions = append(f.actions, action)
+	if f.ownerInvites(w, who, action, in, room) || f.ownerRooms18(w, who, action, in, room) {
 		return
 	}
 	switch action {

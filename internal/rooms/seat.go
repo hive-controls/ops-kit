@@ -54,6 +54,7 @@ func (s *Session) Read(ctx context.Context, in ReadInput) (string, error) {
 		if resp.TurnTrigger == cockpitapi.TurnTriggerOwner {
 			sb.WriteString(OwnerAsked + "\n")
 		}
+		sb.WriteString(DiscussionLine(resp.Discussion))
 		sb.WriteString(briefLine(resp.Brief))
 		if resp.Skipped > 0 {
 			fmt.Fprintf(&sb, "%d older unread message(s) not shown.\n", resp.Skipped)
@@ -347,6 +348,9 @@ func (s *Session) register(ctx context.Context, in ManageInput) (string, error) 
 	}
 	if resp.Renamed != "" {
 		extra += ", renamed_from=" + resp.Renamed
+	}
+	if alias := redact.OneLine(resp.Seat.Alias); alias != "" {
+		extra += ", shown_as=" + alias
 	}
 	return fmt.Sprintf("Registered room seat @%s (machine=%s, runtime=%s, wake=%s%s)\n%s",
 		seat, nonEmptyOr(resp.Seat.MachineID, s.MachineID), nonEmptyOr(resp.Seat.Runtime, s.Runtime()), wakeKind, extra, next), nil

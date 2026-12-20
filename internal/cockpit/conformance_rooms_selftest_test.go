@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -90,11 +91,15 @@ func fakeSuite(t *testing.T, f *roomsFake, caps ...string) *suite {
 }
 
 func allRoomCases(s *suite) []roomCase {
-	return append(append(s.roomCases(), s.roomsOwnerCases()...), s.roomsInvitesCases()...)
+	return append(append(append(s.roomCases(), s.roomsOwnerCases()...), s.roomsInvitesCases()...), s.rooms18Cases()...)
 }
 
-// allRoomsCaps is what the fake serves in full: the capabilities of contract 1.7.
-var allRoomsCaps = []string{cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner, cockpitapi.CapabilityRoomsInvites}
+// rooms17Caps is the rooms capabilities of contract 1.7.
+var rooms17Caps = []string{cockpitapi.CapabilityRooms, cockpitapi.CapabilityRoomsOwner, cockpitapi.CapabilityRoomsInvites}
+
+// allRoomsCaps is what the fake serves in full: the capabilities of contract 1.8.
+var allRoomsCaps = append(slices.Clone(rooms17Caps),
+	cockpitapi.CapabilityRoomsDiscussion, cockpitapi.CapabilityRoomsAlias, cockpitapi.CapabilityRoomsAll)
 
 func TestConformanceRoomsCasesPassAgainstACorrectServer(t *testing.T) {
 	f := newRoomsFake()
@@ -248,6 +253,41 @@ var brokenRules = []struct{ rule, caseName string }{
 	{"ask-waits-on-spent-budget", "the-owner-sets-and-takes-the-lead-and-a-lead-that-goes-hands-back-its-asks"},
 	{"accepted-start-result-dropped", "a-daemon-start-is-checked-approved-by-a-person-handed-out-once-and-reported"},
 	{"late-start-result-dropped", "a-daemon-start-is-checked-approved-by-a-person-handed-out-once-and-reported"},
+
+	// contract 1.8
+	{"discuss-admin-starts", "a-discussion-is-started-by-a-person-and-checked"},
+	{"discuss-minutes-optional", "a-discussion-is-started-by-a-person-and-checked"},
+	{"discuss-no-max", "a-discussion-is-started-by-a-person-and-checked"},
+	{"discussion-not-in-summary", "a-discussion-is-started-by-a-person-and-checked"},
+	{"discuss-off-ignored", "a-discussion-is-started-by-a-person-and-checked"},
+	{"discuss-off-repeat-409", "a-discussion-is-started-by-a-person-and-checked"},
+	{"closed-room-discuss-ok", "a-discussion-is-started-by-a-person-and-checked"},
+	{"discussion-no-fanout", "a-discussion-wakes-every-other-seat-and-spends-no-budget"},
+	{"discussion-wakes-author", "a-discussion-wakes-every-other-seat-and-spends-no-budget"},
+	{"discussion-turns-not-counted", "a-discussion-wakes-every-other-seat-and-spends-no-budget"},
+	{"discussion-spends-budget", "a-discussion-wakes-every-other-seat-and-spends-no-budget"},
+	{"discussion-per-turn-line", "a-discussion-wakes-every-other-seat-and-spends-no-budget"},
+	{"read-no-discussion", "a-discussion-wakes-every-other-seat-and-spends-no-budget"},
+	{"read-keeps-ended-discussion", "a-discussion-wakes-every-other-seat-and-spends-no-budget"},
+	{"end-keeps-discussion-turns", "a-discussion-wakes-every-other-seat-and-spends-no-budget"},
+	{"pause-keeps-discussion", "a-discussion-wakes-every-other-seat-and-spends-no-budget"},
+	{"alias-unknown-seat-ok", "the-owner-sets-and-clears-a-seats-shown-name"},
+	{"alias-not-stored", "the-owner-sets-and-clears-a-seats-shown-name"},
+	{"alias-no-line", "the-owner-sets-and-clears-a-seats-shown-name"},
+	{"alias-repeat-line", "the-owner-sets-and-clears-a-seats-shown-name"},
+	{"alias-reserved-ok", "the-owner-sets-and-clears-a-seats-shown-name"},
+	{"alias-reserved-prefix-ok", "the-owner-sets-and-clears-a-seats-shown-name"},
+	{"alias-other-handle-ok", "the-owner-sets-and-clears-a-seats-shown-name"},
+	{"alias-handle-prefix-ok", "the-owner-sets-and-clears-a-seats-shown-name"},
+	{"alias-is-mention", "the-owner-sets-and-clears-a-seats-shown-name"},
+	{"alias-clear-ignored", "the-owner-sets-and-clears-a-seats-shown-name"},
+	{"seat-all-no-note", "the-owners-at-all-wakes-every-member-and-a-seats-wakes-none"},
+	{"seat-all-wakes", "the-owners-at-all-wakes-every-member-and-a-seats-wakes-none"},
+	{"all-wakes-nobody", "the-owners-at-all-wakes-every-member-and-a-seats-wakes-none"},
+	{"all-wakes-muted", "the-owners-at-all-wakes-every-member-and-a-seats-wakes-none"},
+	{"all-in-mentions", "the-owners-at-all-wakes-every-member-and-a-seats-wakes-none"},
+	{"all-no-line", "the-owners-at-all-wakes-every-member-and-a-seats-wakes-none"},
+	{"here-ignored", "the-owners-at-all-wakes-every-member-and-a-seats-wakes-none"},
 }
 
 func TestConformanceRoomsCasesFailWhenTheirRuleIsBroken(t *testing.T) {
@@ -344,9 +384,44 @@ func TestConformanceARoomsOnlyServerRunsGreenAndNamesWhatItSkipped(t *testing.T)
 func TestConformanceAFullRoomsServerRunsGreenAndCleansUp(t *testing.T) {
 	f := newRoomsFake()
 	s := fakeSuite(t, f, allRoomsCaps...)
-	s.runFamilies(t, familiesNamed("tiers", "rooms", "rooms-owner", "rooms-invites"))
+	s.runFamilies(t, familiesNamed("tiers", "rooms", "rooms-owner", "rooms-invites", "rooms-discussion", "rooms-alias", "rooms-all"))
 	s.cleanupRooms()
 	assertNothingLeft(t, f)
+}
+
+// A contract 1.7 server (no capability of 1.8) passes the whole run: the three
+// 1.8 families are skipped as needing their capability, each of their cases needs
+// only that one, and no action of 1.8 is asked for.
+func TestConformanceA17ServerSkipsThe18FamiliesCleanly(t *testing.T) {
+	f := newRoomsFake()
+	s := fakeSuite(t, f, rooms17Caps...)
+	s.runFamilies(t, familiesNamed("tiers", "rooms", "rooms-owner", "rooms-invites", "rooms-discussion", "rooms-alias", "rooms-all"))
+	skipped := map[string]string{}
+	for _, k := range s.skips {
+		skipped[k.name[strings.LastIndex(k.name, "/")+1:]] = k.reason
+	}
+	for family, capability := range map[string]string{
+		"rooms-discussion": cockpitapi.CapabilityRoomsDiscussion,
+		"rooms-alias":      cockpitapi.CapabilityRoomsAlias,
+		"rooms-all":        cockpitapi.CapabilityRoomsAll,
+	} {
+		if reason := skipped[family]; reason != needs(capability) {
+			t.Errorf("the %s family: skipped for %q, want %q", family, reason, needs(capability))
+		}
+	}
+	for _, c := range s.rooms18Cases() {
+		if m := s.missing(c.caps); len(m) != 1 {
+			t.Errorf("%s needs %v of a 1.7 server, want only its 1.8 capability", c.name, m)
+		}
+	}
+	for _, a := range f.actions {
+		if a == cockpitapi.RoomOwnerDiscuss || a == cockpitapi.RoomOwnerSetAlias {
+			t.Errorf("a run against a 1.7 server asked for the owner action %s", a)
+		}
+	}
+	if line, rejected := skipSummary(s.skips); len(rejected) != 0 {
+		t.Errorf("skip summary %q, rejected %v", line, rejected)
+	}
 }
 
 // A contract 1.6 server (rooms and rooms.owner, no rooms.invites) passes the whole

@@ -42,6 +42,8 @@ const (
 	InBrief   = "brief"   // Invites[0].Brief, the invited seat's task
 	InMachine = "machine" // Invites[0].MachineID (the CLI defaults it to this machine)
 	InRepo    = "repo"    // Invites[0].Repo
+	InMinutes = "minutes" // Minutes
+	InAlias   = "alias"   // Alias ("" clears it)
 )
 
 // OwnerAction is one owner action.
@@ -55,13 +57,22 @@ type OwnerAction struct {
 	Required, Optional []string
 	// Warning, when set, is what the action does that cannot be undone; it is
 	// shown with the plan.
-	Warning func(cockpitapi.RoomOwnerRequest) string
-	plan    func(cockpitapi.RoomOwnerRequest) string
-	check   func(cockpitapi.RoomOwnerRequest) error
-	done    func(cockpitapi.RoomOwnerRequest, cockpitapi.RoomOwnerResponse) string
-	// invites marks an action of contract 1.7: it is sent only to a Cockpit
-	// that advertises rooms.invites.
-	invites bool
+	Warning  func(cockpitapi.RoomOwnerRequest) string
+	planLine func(cockpitapi.RoomOwnerRequest) string
+	check    func(cockpitapi.RoomOwnerRequest) error
+	done     func(cockpitapi.RoomOwnerRequest, cockpitapi.RoomOwnerResponse) string
+	// capability, when set, is what the action needs besides rooms.owner (the
+	// actions of contract 1.7 and 1.8): it is sent only to a Cockpit that
+	// advertises it.
+	capability string
+}
+
+// capabilityOffers names what each capability an owner action may need offers,
+// for the refusal on a Cockpit that does not advertise it.
+var capabilityOffers = map[string]string{
+	cockpitapi.CapabilityRoomsInvites:    "invites and a room lead",
+	cockpitapi.CapabilityRoomsDiscussion: "timed discussions",
+	cockpitapi.CapabilityRoomsAlias:      "the shown name of a seat",
 }
 
 // Takes reports whether the action takes the input.
@@ -101,12 +112,12 @@ func inviteDone(inv cockpitapi.RoomInvite) string {
 	return out
 }
 
-// OwnerActions is every owner action of contract 1.5, 1.6 and 1.7, one row each.
+// OwnerActions is every owner action of contract 1.5 to 1.8, one row each.
 var OwnerActions = []OwnerAction{
 	{Verb: "create", Action: cockpitapi.RoomOwnerCreate, Summary: "make a room",
 		Required: []string{InName}, Optional: []string{InPurpose, InMember, InBudget, InListed},
 		check: func(r cockpitapi.RoomOwnerRequest) error { return budgetInRange(r.Budget) },
-		plan: func(r cockpitapi.RoomOwnerRequest) string {
+		planLine: func(r cockpitapi.RoomOwnerRequest) string {
 			p := fmt.Sprintf("Create room %q", r.Name)
 			if r.Purpose != "" {
 				p += fmt.Sprintf(" for %q", r.Purpose)
@@ -127,7 +138,7 @@ var OwnerActions = []OwnerAction{
 		}},
 	{Verb: "add-member", Action: cockpitapi.RoomOwnerAddMember, Summary: "put a seat in a room (also one removed before)",
 		Required: []string{InRoom, InSeat},
-		plan: func(r cockpitapi.RoomOwnerRequest) string {
+		planLine: func(r cockpitapi.RoomOwnerRequest) string {
 			return fmt.Sprintf("Add seat %s to room %s.", r.Seat, r.Room)
 		},
 		done: func(in cockpitapi.RoomOwnerRequest, _ cockpitapi.RoomOwnerResponse) string {
@@ -135,7 +146,7 @@ var OwnerActions = []OwnerAction{
 		}},
 	{Verb: "remove-member", Action: cockpitapi.RoomOwnerRemoveMember, Summary: "take a seat out of a room; it cannot rejoin by itself",
 		Required: []string{InRoom, InSeat},
-		plan: func(r cockpitapi.RoomOwnerRequest) string {
+		planLine: func(r cockpitapi.RoomOwnerRequest) string {
 			return fmt.Sprintf("Remove seat %s from room %s; it cannot rejoin by itself.", r.Seat, r.Room)
 		},
 		done: func(in cockpitapi.RoomOwnerRequest, _ cockpitapi.RoomOwnerResponse) string {
@@ -157,7 +168,7 @@ var OwnerActions = []OwnerAction{
 		}},
 	{Verb: "force-turn", Action: cockpitapi.RoomOwnerForceTurn, Summary: "give a seat a turn now, without spending budget",
 		Required: []string{InRoom, InSeat},
-		plan: func(r cockpitapi.RoomOwnerRequest) string {
+		planLine: func(r cockpitapi.RoomOwnerRequest) string {
 			return fmt.Sprintf("Give seat %s a turn in room %s now, without spending budget.", r.Seat, r.Room)
 		},
 		done: func(in cockpitapi.RoomOwnerRequest, out cockpitapi.RoomOwnerResponse) string {
@@ -165,7 +176,7 @@ var OwnerActions = []OwnerAction{
 		}},
 	{Verb: "pause", Action: cockpitapi.RoomOwnerPause, Summary: "pause a room (--off resumes it)",
 		Required: []string{InRoom}, Optional: []string{InOff},
-		plan: func(r cockpitapi.RoomOwnerRequest) string {
+		planLine: func(r cockpitapi.RoomOwnerRequest) string {
 			return onOff(r, "Pause room "+r.Room+": no turn starts and queued turns are cancelled.", "Resume room "+r.Room+".")
 		},
 		done: func(in cockpitapi.RoomOwnerRequest, _ cockpitapi.RoomOwnerResponse) string {
@@ -176,13 +187,13 @@ var OwnerActions = []OwnerAction{
 		Warning: func(in cockpitapi.RoomOwnerRequest) string {
 			return fmt.Sprintf("Room %s will be closed for good: it takes no further message, turn or member. Its transcript and latest briefing stay readable.", in.Room)
 		},
-		plan: func(r cockpitapi.RoomOwnerRequest) string { return fmt.Sprintf("Close room %s.", r.Room) },
+		planLine: func(r cockpitapi.RoomOwnerRequest) string { return fmt.Sprintf("Close room %s.", r.Room) },
 		done: func(in cockpitapi.RoomOwnerRequest, _ cockpitapi.RoomOwnerResponse) string {
 			return fmt.Sprintf("Closed %s; its transcript and latest briefing stay readable.", in.Room)
 		}},
 	{Verb: "mute", Action: cockpitapi.RoomOwnerMute, Summary: "mute a seat in a room (--off unmutes it)",
 		Required: []string{InRoom, InSeat}, Optional: []string{InOff},
-		plan: func(r cockpitapi.RoomOwnerRequest) string {
+		planLine: func(r cockpitapi.RoomOwnerRequest) string {
 			return onOff(r, fmt.Sprintf("Mute seat %s in room %s: it cannot post and gets no turn.", r.Seat, r.Room), fmt.Sprintf("Unmute seat %s in room %s.", r.Seat, r.Room))
 		},
 		done: func(in cockpitapi.RoomOwnerRequest, _ cockpitapi.RoomOwnerResponse) string {
@@ -193,14 +204,14 @@ var OwnerActions = []OwnerAction{
 		Warning: func(in cockpitapi.RoomOwnerRequest) string {
 			return fmt.Sprintf("Seat %s will be deleted and taken out of every room. Its messages and turns stay.", in.Seat)
 		},
-		plan: func(r cockpitapi.RoomOwnerRequest) string { return fmt.Sprintf("Delete seat %s.", r.Seat) },
+		planLine: func(r cockpitapi.RoomOwnerRequest) string { return fmt.Sprintf("Delete seat %s.", r.Seat) },
 		done: func(in cockpitapi.RoomOwnerRequest, _ cockpitapi.RoomOwnerResponse) string {
 			return fmt.Sprintf("Deleted seat %s; its messages stay.", in.Seat)
 		}},
 	{Verb: "set-budget", Action: cockpitapi.RoomOwnerSetBudget, Summary: "set a room's seat-turn budget and start the count again",
 		Required: []string{InRoom, InBudget},
 		check:    func(r cockpitapi.RoomOwnerRequest) error { return budgetInRange(r.Budget) },
-		plan: func(r cockpitapi.RoomOwnerRequest) string {
+		planLine: func(r cockpitapi.RoomOwnerRequest) string {
 			return fmt.Sprintf("Set the turn budget of room %s to %d and start the count again.", r.Room, *r.Budget)
 		},
 		done: func(in cockpitapi.RoomOwnerRequest, _ cockpitapi.RoomOwnerResponse) string {
@@ -214,7 +225,7 @@ var OwnerActions = []OwnerAction{
 			}
 			return nil
 		},
-		plan: func(r cockpitapi.RoomOwnerRequest) string {
+		planLine: func(r cockpitapi.RoomOwnerRequest) string {
 			if r.TurnID > 0 {
 				return fmt.Sprintf("Dismiss failed turn %d in room %s.", r.TurnID, r.Room)
 			}
@@ -237,8 +248,8 @@ var OwnerActions = []OwnerAction{
 			return fmt.Sprintf("Denied request %s.", in.Request)
 		}},
 	{Verb: "invite", Action: cockpitapi.RoomOwnerInvite, Summary: "invite a new session to a room; prints the line to paste into it",
-		Required: []string{InRoom, InSeat}, Optional: []string{InBrief, InMachine, InRepo}, invites: true,
-		plan: func(r cockpitapi.RoomOwnerRequest) string {
+		Required: []string{InRoom, InSeat}, Optional: []string{InBrief, InMachine, InRepo}, capability: cockpitapi.CapabilityRoomsInvites,
+		planLine: func(r cockpitapi.RoomOwnerRequest) string {
 			in := firstInvite(r)
 			p := fmt.Sprintf("Invite @%s to room %s, on machine %s", in.Seat, r.Room, in.MachineID)
 			if in.Repo != "" {
@@ -257,8 +268,8 @@ var OwnerActions = []OwnerAction{
 			return inviteDone(out.Invites[0])
 		}},
 	{Verb: "show-invite", Action: cockpitapi.RoomOwnerShowInvite, Summary: "show an invite and, while it is open, its line",
-		Required: []string{InInvite}, invites: true,
-		plan: func(r cockpitapi.RoomOwnerRequest) string {
+		Required: []string{InInvite}, capability: cockpitapi.CapabilityRoomsInvites,
+		planLine: func(r cockpitapi.RoomOwnerRequest) string {
 			return fmt.Sprintf("Show invite %s with its code.", r.Invite)
 		},
 		done: func(in cockpitapi.RoomOwnerRequest, out cockpitapi.RoomOwnerResponse) string {
@@ -268,16 +279,16 @@ var OwnerActions = []OwnerAction{
 			return inviteDone(out.Invites[0])
 		}},
 	{Verb: "revoke-invite", Action: cockpitapi.RoomOwnerRevokeInvite, Summary: "revoke an invite: its line stops working",
-		Required: []string{InInvite}, invites: true,
-		plan: func(r cockpitapi.RoomOwnerRequest) string {
+		Required: []string{InInvite}, capability: cockpitapi.CapabilityRoomsInvites,
+		planLine: func(r cockpitapi.RoomOwnerRequest) string {
 			return fmt.Sprintf("Revoke invite %s: its line stops working and its handle is free again.", r.Invite)
 		},
 		done: func(in cockpitapi.RoomOwnerRequest, _ cockpitapi.RoomOwnerResponse) string {
 			return fmt.Sprintf("Revoked invite %s.", in.Invite)
 		}},
 	{Verb: "set-lead", Action: cockpitapi.RoomOwnerSetLead, Summary: "make a member the room's lead (no --seat: you lead)",
-		Required: []string{InRoom}, Optional: []string{InSeat}, invites: true,
-		plan: func(r cockpitapi.RoomOwnerRequest) string {
+		Required: []string{InRoom}, Optional: []string{InSeat}, capability: cockpitapi.CapabilityRoomsInvites,
+		planLine: func(r cockpitapi.RoomOwnerRequest) string {
 			if strings.TrimSpace(r.Seat) == "" {
 				return fmt.Sprintf("Take the lead of room %s: no seat leads, and members' @owner questions reach you.", r.Room)
 			}
@@ -289,7 +300,48 @@ var OwnerActions = []OwnerAction{
 			}
 			return fmt.Sprintf("@%s leads %s.", in.Seat, in.Room)
 		}},
+	{Verb: "discuss", Action: cockpitapi.RoomOwnerDiscuss, Summary: "end a room's discussion (--minutes 0); one starts in the browser only",
+		Required: []string{InRoom, InMinutes}, capability: cockpitapi.CapabilityRoomsDiscussion,
+		check: func(r cockpitapi.RoomOwnerRequest) error {
+			switch m := *r.Minutes; {
+			case m < 0 || m > cockpitapi.RoomMaxDiscussionMinutes:
+				return fmt.Errorf("--minutes must be between 0 and %d", cockpitapi.RoomMaxDiscussionMinutes)
+			case m > 0:
+				return ErrDiscussInBrowser
+			}
+			return nil
+		},
+		planLine: func(r cockpitapi.RoomOwnerRequest) string {
+			return fmt.Sprintf("End the discussion in room %s: a message wakes only the seats it mentions again, and the turn budget applies as it was.", r.Room)
+		},
+		done: func(in cockpitapi.RoomOwnerRequest, _ cockpitapi.RoomOwnerResponse) string {
+			return fmt.Sprintf("No discussion is on in %s.", in.Room)
+		}},
+	{Verb: "set-alias", Action: cockpitapi.RoomOwnerSetAlias, Summary: "set the name others see for a seat (no --alias: clear it)",
+		Required: []string{InSeat}, Optional: []string{InAlias}, capability: cockpitapi.CapabilityRoomsAlias,
+		check: func(r cockpitapi.RoomOwnerRequest) error {
+			if name := cockpitapi.AliasPassesFor(strings.TrimSpace(r.Alias), nil); name != "" {
+				return fmt.Errorf("--alias %q looks like the reserved name @%s; pick another", strings.TrimSpace(r.Alias), name)
+			}
+			return nil
+		},
+		planLine: func(r cockpitapi.RoomOwnerRequest) string {
+			if strings.TrimSpace(r.Alias) == "" {
+				return fmt.Sprintf("Clear the shown name of @%s: it is shown by its handle again.", r.Seat)
+			}
+			return fmt.Sprintf("Show @%s as %q. Its handle stays @%s, and only @%s wakes it; each room it is in gets a line saying so.", r.Seat, strings.TrimSpace(r.Alias), r.Seat, r.Seat)
+		},
+		done: func(in cockpitapi.RoomOwnerRequest, _ cockpitapi.RoomOwnerResponse) string {
+			if strings.TrimSpace(in.Alias) == "" {
+				return fmt.Sprintf("@%s is shown by its handle.", in.Seat)
+			}
+			return fmt.Sprintf("@%s is shown as %q.", in.Seat, strings.TrimSpace(in.Alias))
+		}},
 }
+
+// ErrDiscussInBrowser: a discussion starts or is extended only by a person
+// signed in to the Cockpit (contract 1.8); the admin token can only end one.
+var ErrDiscussInBrowser = errors.New("a discussion starts or is extended only in the Cockpit's browser page, signed in: the admin token cannot vouch that you are watching; --minutes 0 ends one")
 
 // FindOwnerAction returns the row of a command-line verb.
 func FindOwnerAction(verb string) (OwnerAction, bool) {
@@ -327,6 +379,8 @@ func given(r cockpitapi.RoomOwnerRequest, input string) bool {
 		return strings.TrimSpace(r.ID) != ""
 	case InInvite:
 		return strings.TrimSpace(r.Invite) != ""
+	case InMinutes:
+		return r.Minutes != nil
 	}
 	return true
 }
@@ -376,7 +430,7 @@ func mentioned(text string) []string {
 	seen := map[string]bool{}
 	for _, m := range mentionRE.FindAllStringSubmatch(text, -1) {
 		h := strings.ToLower(m[1])
-		if h != cockpitapi.OwnerMention && !seen[h] {
+		if h != cockpitapi.OwnerMention && !allMention(h) && !seen[h] {
 			seen[h] = true
 			out = append(out, "@"+h)
 		}
@@ -384,11 +438,31 @@ func mentioned(text string) []string {
 	return out
 }
 
+// allMention reports whether a lower-case mention is the owner's @all or @here
+// (contract 1.8).
+func allMention(h string) bool { return h == cockpitapi.AllMention || h == cockpitapi.HereMention }
+
+// mentionsAll reports whether a text mentions @all or @here.
+func mentionsAll(text string) bool {
+	for _, m := range mentionRE.FindAllStringSubmatch(text, -1) {
+		if allMention(strings.ToLower(m[1])) {
+			return true
+		}
+	}
+	return false
+}
+
 // Plan is what the action will do, shown before the person types yes. A send
 // shows the room, the text and who is mentioned; a request decision shows the
 // request (about, nil when it could not be read, with why in aboutErr); the
-// others are one line. An action that cannot be undone adds its Warning.
+// others are one line. An action that cannot be undone adds its Warning. A
+// send's @all is shown as a Cockpit that offers rooms.all treats it.
 func (a OwnerAction) Plan(req cockpitapi.RoomOwnerRequest, about *cockpitapi.RoomRequestSummary, aboutErr error) []string {
+	return a.plan(req, about, aboutErr, true)
+}
+
+// plan is Plan; all says whether the Cockpit offers @all (rooms.all).
+func (a OwnerAction) plan(req cockpitapi.RoomOwnerRequest, about *cockpitapi.RoomRequestSummary, aboutErr error, all bool) []string {
 	var lines []string
 	switch a.Action {
 	case cockpitapi.RoomOwnerSend:
@@ -401,9 +475,16 @@ func (a OwnerAction) Plan(req cockpitapi.RoomOwnerRequest, about *cockpitapi.Roo
 			}
 			lines = append(lines, "  | "+ln)
 		}
+		everyone := mentionsAll(req.Text)
+		switch {
+		case everyone && all:
+			lines = append(lines, "It mentions @all: every member of the room that has a session and is not muted takes a turn.")
+		case everyone:
+			lines = append(lines, fmt.Sprintf("This Cockpit does not offer @all (capability %s): @all and @here wake no one.", cockpitapi.CapabilityRoomsAll))
+		}
 		if who := mentioned(req.Text); len(who) > 0 {
 			lines = append(lines, fmt.Sprintf("It mentions %s: each one that is a member of the room takes a turn (at most %d).", strings.Join(who, ", "), cockpitapi.RoomMaxMentions))
-		} else {
+		} else if !everyone || !all {
 			lines = append(lines, "It mentions no seat: no turn starts.")
 		}
 		lines = append(lines, "The room's turn budget count starts again.")
@@ -424,7 +505,7 @@ func (a OwnerAction) Plan(req cockpitapi.RoomOwnerRequest, about *cockpitapi.Roo
 			lines = append(lines, "Reason given to the seat: "+req.Reason)
 		}
 	default:
-		lines = append(lines, a.plan(req))
+		lines = append(lines, a.planLine(req))
 	}
 	if a.Warning != nil {
 		lines = append(lines, "This cannot be undone: "+a.Warning(req))
@@ -455,8 +536,9 @@ var ErrApproveInBrowser = errors.New("this request asks a machine's daemon to st
 const legacyMaxTurnBudget = 10
 
 // Owner runs one owner action: it checks the request, refuses a Cockpit that
-// does not offer the owner actions (cockpit.Advertises), or rooms.invites for an
-// action or budget of contract 1.7, shows confirm the plan (Plan) and sends the
+// does not offer the owner actions (cockpit.Advertises), or the capability an
+// action of contract 1.7 or 1.8 needs, or rooms.invites for a budget above the
+// old cap, shows confirm the plan (Plan) and sends the
 // action with the admin token only when confirm says yes. A request that asks a
 // daemon to start a session is refused before the plan: only the browser may
 // approve it. A nil confirm refuses every action. The error of a refusal
@@ -468,14 +550,23 @@ func Owner(ctx context.Context, client *cockpit.Client, dataDir string, a OwnerA
 	if err := cockpit.Advertises(ctx, client, dataDir, cockpitapi.CapabilityRoomsOwner); err != nil {
 		return cockpitapi.RoomOwnerResponse{}, err
 	}
+	if a.capability != "" {
+		if err := cockpit.Advertises(ctx, client, dataDir, a.capability); err != nil {
+			return cockpitapi.RoomOwnerResponse{}, fmt.Errorf("%s needs a Cockpit that offers %s (capability %s): %w", a.Verb, capabilityOffers[a.capability], a.capability, err)
+		}
+	}
 	// Asked only when the answer matters: the 1.7 actions, a budget above the
 	// old cap, and an approval (who leads, and whether it holds a daemon start).
 	invites := ErrNoInvites
-	if a.invites || req.Budget != nil && *req.Budget > legacyMaxTurnBudget || a.Action == cockpitapi.RoomOwnerConfirmRequest {
+	if a.capability == cockpitapi.CapabilityRoomsInvites {
+		invites = nil
+	} else if req.Budget != nil && *req.Budget > legacyMaxTurnBudget || a.Action == cockpitapi.RoomOwnerConfirmRequest {
 		invites = cockpit.Advertises(ctx, client, dataDir, cockpitapi.CapabilityRoomsInvites)
 	}
-	if a.invites && invites != nil {
-		return cockpitapi.RoomOwnerResponse{}, fmt.Errorf("%s needs a Cockpit that offers invites and a room lead (capability %s): %w", a.Verb, cockpitapi.CapabilityRoomsInvites, invites)
+	// A send that mentions @all says what @all does on this Cockpit (contract 1.8).
+	all := true
+	if a.Action == cockpitapi.RoomOwnerSend && mentionsAll(req.Text) {
+		all = cockpit.Advertises(ctx, client, dataDir, cockpitapi.CapabilityRoomsAll) == nil
 	}
 	if req.Budget != nil && *req.Budget > legacyMaxTurnBudget && invites != nil {
 		return cockpitapi.RoomOwnerResponse{}, fmt.Errorf("%w: %s: this Cockpit takes a turn budget of at most %d; up to %d needs one that offers %s", ErrOwnerInput, a.Verb, legacyMaxTurnBudget, cockpitapi.RoomMaxTurnBudget, cockpitapi.CapabilityRoomsInvites)
@@ -485,7 +576,7 @@ func Owner(ctx context.Context, client *cockpit.Client, dataDir string, a OwnerA
 	if a.Action == cockpitapi.RoomOwnerConfirmRequest || a.Action == cockpitapi.RoomOwnerDenyRequest {
 		about, aboutErr = findRequest(ctx, client, req.Request)
 	}
-	plan := a.Plan(req, about, aboutErr)
+	plan := a.plan(req, about, aboutErr, all)
 	if a.Action == cockpitapi.RoomOwnerConfirmRequest && about != nil && invites == nil {
 		for _, in := range about.Invites {
 			if in.AutoStart {
