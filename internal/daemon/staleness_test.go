@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hive-controls/ops-kit/internal/service"
 )
 
 func TestEvaluateStaleness(t *testing.T) {
@@ -119,6 +121,16 @@ func TestEvaluateStaleness(t *testing.T) {
 		})
 		if repWinSame.PathShadowed || repWinSame.Stale {
 			t.Fatalf("expected Windows case-insensitive path match, got %+v", repWinSame)
+		}
+	})
+
+	t.Run("windows_task_that_opens_a_console_window", func(t *testing.T) {
+		rep := EvaluateStaleness(StalenessInput{ServiceInstalled: true, LockHeld: true, ManifestOpensWindow: true})
+		if !rep.ServiceOpensWindow || !rep.Stale || !strings.Contains(rep.Hint, "opskit daemon install") || len(rep.Reasons) != 1 || rep.Reasons[0] != ReasonServiceOpensWindow {
+			t.Fatalf("expected ServiceOpensWindow with the install hint, got %+v", rep)
+		}
+		if rep := EvaluateStaleness(StalenessInput{ServiceInstalled: false, ManifestOpensWindow: true}); rep.ServiceOpensWindow || rep.Stale {
+			t.Fatalf("a task that is not this data directory's must not be reported, got %+v", rep)
 		}
 	})
 
@@ -406,5 +418,53 @@ func TestInspectStalenessDirectPipeline(t *testing.T) {
 	})
 	if repOther.DaemonStopped || repOther.PathShadowed || repOther.ManifestBinaryPath != "" {
 		t.Fatalf("a unit serving another data directory must not count for this one, got %+v", repOther)
+	}
+}
+
+// TestInspectStalenessWindowsTaskOpensWindow reads the installed Windows task: a
+// task that names opskit.exe as its command (written by an older opskit) is
+// reported; the headless task that install writes now is not.
+func TestInspectStalenessWindowsTaskOpensWindow(t *testing.T) {
+	t.Parallel()
+
+	tmp := t.TempDir()
+	dataDir := filepath.Join(tmp, "data")
+	bin := `C:\bin\opskit.exe`
+	headless, err := service.RenderTaskSchedulerXML(service.ServiceSpec{BinaryPath: bin, DataDir: dataDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldForm := strings.Replace(headless, "<Command>%SystemRoot%\\System32\\conhost.exe</Command>", "<Command>"+bin+"</Command>", 1)
+	oldForm = strings.Replace(oldForm, "--headless &#34;"+bin+"&#34; ", "", 1)
+	if oldForm == headless || strings.Contains(oldForm, "conhost") {
+		t.Fatalf("could not derive the old task form from:\n%s", headless)
+	}
+	for _, tc := range []struct {
+		name        string
+		manifest    string
+		opensWindow bool
+	}{
+		{"old_form", oldForm, true},
+		{"headless", headless, false},
+	} {
+		manifestDir := filepath.Join(tmp, tc.name)
+		if err := os.MkdirAll(manifestDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(manifestDir, service.WindowsTaskName+".xml"), []byte(tc.manifest), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		lockHeld := true
+		rep := InspectStaleness(context.Background(), InspectStalenessOptions{
+			DataDir:          dataDir,
+			TargetOS:         "windows",
+			ServiceOptions:   &service.Options{TargetOS: "windows", ManifestDir: manifestDir, Spec: service.ServiceSpec{DataDir: dataDir}},
+			ServiceRunning:   true,
+			LockHeldOverride: &lockHeld,
+			ExecutableFunc:   func() (string, error) { return bin, nil },
+		})
+		if rep.ServiceOpensWindow != tc.opensWindow || rep.Stale != tc.opensWindow || rep.ManifestBinaryPath != bin {
+			t.Fatalf("%s: got %+v, want ServiceOpensWindow=%t and manifest binary %q", tc.name, rep, tc.opensWindow, bin)
+		}
 	}
 }

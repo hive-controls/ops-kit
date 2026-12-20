@@ -100,6 +100,8 @@ make check
 | `opskit upgrade` | Check for or apply checksum-verified self-upgrades from published releases (`--check`, `--dry-run`, `--pre`, `--version`, `--yes`, `--json`) |
 | `opskit doctor` | Run budget, schema, denylist, canary, harness, hook, git-gate, docs, and drift checks (`--board`, `--ci`, `--json`) |
 
+**The background service on Windows.** `opskit daemon install` adds a login task for the current user (no administrator rights). The task starts the daemon through the system console host in headless mode (`conhost.exe --headless`), so no window opens and there is nothing to close by accident. Stopping the task stops the daemon, and the log goes to `daemon.log` in the data directory. A task installed by an older opskit starts `opskit.exe` directly: it opens a console window, and closing that window stops the daemon. `opskit doctor` and `opskit daemon status` say so; replace it with `opskit daemon install`, then `opskit daemon restart`.
+
 ### `--json` envelope
 
 Every command that accepts `--json` prints one document ([`schema/cli-envelope.schema.json`](schema/cli-envelope.schema.json)):
