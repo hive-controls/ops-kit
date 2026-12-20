@@ -8,13 +8,14 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"gopkg.in/yaml.v3"
 
 	"github.com/hive-controls/ops-kit/cockpitapi"
-	"github.com/hive-controls/ops-kit/internal/atomicfile"
 	"github.com/hive-controls/ops-kit/internal/cockpit"
 	"github.com/hive-controls/ops-kit/internal/doctor"
 	"github.com/hive-controls/ops-kit/internal/enroll"
@@ -47,7 +48,8 @@ Subcommands:
                 --allow-http              accept plain http to a non-loopback address
                 --no-check                write without contacting the server (offline set-up)
                 --dry-run                 show the change and write nothing
-  status      Show where this machine points and how far the connection works
+  status      Show where this machine points and how far the connection works.
+              It always exits 0, whatever the state: `+"`opskit doctor --ci`"+` is the gate
   disconnect  Remove the keys connect sets (--dry-run shows the change)
 
 A reference is one of `+tokenRefForms+`.
@@ -93,7 +95,7 @@ func runCockpitConnect(args []string, resolver paths.Resolver, stdout, stderr io
 		return 2
 	}
 	if fs.NArg() > 0 {
-		fmt.Fprintf(stderr, "opskit cockpit connect: unexpected argument %q\n", fs.Arg(0))
+		fmt.Fprintln(stderr, "opskit cockpit connect: unexpected argument (not repeated here, in case it is a token)")
 		return 2
 	}
 	if name, _, found := flagLikeValue(fs, "url", "machine-id", "machine-token-ref", "read-token-ref"); found {
@@ -110,6 +112,7 @@ func runCockpitConnect(args []string, resolver paths.Resolver, stdout, stderr io
 		return 2
 	}
 	warnCockpitEnvOverrides(stderr)
+	warnEquipTokenRefs(stderr, resolver, link)
 
 	svc := enroll.NewProfileService(resolver)
 	if *noCheck {
@@ -193,12 +196,28 @@ func validTokenRef(ref string) bool {
 // bearer headers and plain http shows them to anyone on the network path.
 func cockpitBaseURL(raw string, allowHTTP bool) (string, error) {
 	raw = strings.TrimSpace(raw)
+	// The raw text is checked, not only the parsed form: url.Parse drops an
+	// empty query ("?") or fragment ("#"), and the text is what gets written.
+	if strings.ContainsAny(raw, "?#") {
+		return "", fmt.Errorf("--url must not carry a query or a fragment (no ? or #)")
+	}
+	if strings.IndexFunc(raw, unicode.IsSpace) >= 0 {
+		return "", fmt.Errorf("--url must not contain spaces")
+	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" || u.Hostname() == "" {
 		return "", fmt.Errorf("--url must be an address such as https://cockpit.example")
 	}
-	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return "", fmt.Errorf("--url must not carry a user name, a password, a query or a fragment")
+	if u.User != nil {
+		return "", fmt.Errorf("--url must not carry a user name or a password")
+	}
+	if strings.HasSuffix(u.Host, ":") {
+		return "", fmt.Errorf("--url has a ':' with no port after it")
+	}
+	if p := u.Port(); p != "" {
+		if n, perr := strconv.Atoi(p); perr != nil || n < 1 || n > 65535 {
+			return "", fmt.Errorf("--url has port %s: a port is a number from 1 to 65535", p)
+		}
 	}
 	switch strings.ToLower(u.Scheme) {
 	case "https":
@@ -239,9 +258,10 @@ func checkCockpitLink(ctx context.Context, resolver paths.Resolver, link enroll.
 	}
 
 	meta, err := client.GetMeta(ctx)
+	noMeta := errors.Is(err, cockpit.ErrLegacyServer)
 	switch {
-	case errors.Is(err, cockpit.ErrLegacyServer):
-		fmt.Fprintf(stdout, "warn  %s answers but has no contract handshake (an older server); features that need one stay off\n", link.URL)
+	case noMeta:
+		fmt.Fprintf(stdout, "warn  %s answers 404 to the contract handshake (an older server); features that need one stay off\n", link.URL)
 	case cockpit.RefusalOf(err).Status != 0:
 		return fmt.Errorf("the server at %s refused the token sent with its handshake (HTTP %d): that is the read token, or the machine token when no read token is set. "+
 			"Check the reference, or issue a new token on the server", link.URL, cockpit.RefusalOf(err).Status)
@@ -257,29 +277,54 @@ func checkCockpitLink(ctx context.Context, resolver paths.Resolver, link enroll.
 	}
 
 	check, err := client.CheckMachineToken(ctx)
+	stored := storedProbeNote(check.Stored, link.MachineID)
 	if err != nil {
-		return fmt.Errorf("the machine token could not be tested: %s", cockpitProbeError(err))
+		return fmt.Errorf("the machine token could not be tested: %s%s", cockpitProbeError(err), stored)
 	}
+	const bound = "the token is bound to this machine"
 	switch check.Outcome {
 	case cockpit.TokenAccepted:
-		fmt.Fprintf(stdout, "ok    the server accepts the machine token for machine %s\n", link.MachineID)
+		fmt.Fprintf(stdout, "ok    the server accepts the machine token for machine %s and refuses it for another id: %s\n", link.MachineID, bound)
 	case cockpit.TokenAcceptedStored:
-		fmt.Fprintf(stdout, "ok    the server accepts the machine token for machine %s (it also stored an empty machine record, which the daemon's first push replaces)\n", link.MachineID)
+		fmt.Fprintf(stdout, "ok    the server accepts the machine token for machine %s and refuses it for another id: %s%s\n", link.MachineID, bound, stored)
 	case cockpit.TokenNotChecked:
-		fmt.Fprintln(stdout, "warn  the server has no machine route, so the machine token was not tested")
+		if noMeta {
+			return fmt.Errorf("nothing at %s answers as a Cockpit: both the contract handshake and the machine route answered 404. "+
+				"Check the address (it is the server's root, with no path), or use --no-check to set up offline", link.URL)
+		}
+		fmt.Fprintln(stdout, "warn  the server has no machine route (404), so the machine token was not tested")
+	case cockpit.TokenUnbound:
+		return fmt.Errorf("the server did not refuse the machine token for machine %s, nor for another machine id, so this check cannot show that the token is bound to this machine. "+
+			"Either the token is not bound to one machine (an admin token, or a token issued without a machine id): issue a machine token for %s on the Cockpit server and give its reference; "+
+			"or this server checks a request in an order this check cannot read: then use --no-check%s", link.MachineID, link.MachineID, stored)
 	default:
-		return fmt.Errorf("%s", machineTokenRefusal(check.Refusal, link.MachineID))
+		return fmt.Errorf("%s", machineTokenRefusal(check.Refusal, client.Config()))
 	}
 	return nil
 }
 
+// storedProbeNote reports the probe records a server stored because it accepted
+// the probe document, which the contract says it must refuse
+// (cockpit.CheckMachineToken). It is empty when none was stored.
+func storedProbeNote(stored []string, ownID string) string {
+	var b strings.Builder
+	for _, id := range stored {
+		if id == ownID {
+			fmt.Fprintf(&b, ". The server accepted the check's invalid document for machine %s and stored a record with only one repo named %s; the daemon's first push replaces it", id, cockpit.ProbeRepoSlug)
+		} else {
+			fmt.Fprintf(&b, ". The server accepted the check's invalid document for machine %s and stored a record with only one repo named %s (no path, no secret); remove that machine on the server", id, cockpit.ProbeRepoSlug)
+		}
+	}
+	return b.String()
+}
+
 // machineTokenRefusal is the refusal of the machine token as one sentence:
 // cockpit.CredentialHint says what the status means and what to do.
-func machineTokenRefusal(r cockpit.CredentialRefusal, machineID string) string {
+func machineTokenRefusal(r cockpit.CredentialRefusal, cfg cockpit.Config) string {
 	if r.Status == 0 {
-		return r.Hint(machineID)
+		return r.Hint(cfg)
 	}
-	return fmt.Sprintf("the server refused the machine token for machine %q (HTTP %d): %s", machineID, r.Status, r.Hint(machineID))
+	return fmt.Sprintf("the server refused the machine token for machine %q (HTTP %d): %s", cfg.MachineID, r.Status, r.Hint(cfg))
 }
 
 // probeClient builds a Cockpit client for the values connect would write, as
@@ -291,7 +336,7 @@ func probeClient(resolver paths.Resolver, link enroll.CockpitLink) (*cockpit.Cli
 	if err != nil {
 		return nil, err
 	}
-	snap, err := atomicfile.ReadSnapshot(profilePath)
+	snap, err := enroll.ReadCockpitProfile(profilePath)
 	if err != nil {
 		return nil, err
 	}
@@ -330,15 +375,27 @@ func printKeyChanges(w io.Writer, path string, changes []enroll.KeyChange, dryRu
 	} else {
 		fmt.Fprintf(&b, "updated %s (the previous file is kept in the backups folder of the data directory):\n", path)
 	}
+	overrideURLs := false
 	for _, c := range changes {
 		switch {
 		case c.To == "":
-			fmt.Fprintf(&b, "  remove %s (was %s)\n", c.Key, c.From)
+			comment := ""
+			if c.Comment {
+				comment = " and its comment"
+			}
+			fmt.Fprintf(&b, "  remove %s (was %s)%s\n", c.Key, c.From, comment)
+			switch c.Key {
+			case "cockpit.api_url", "cockpit.ingest_url", "cockpit.stream_url":
+				overrideURLs = true
+			}
 		case c.From == "":
 			fmt.Fprintf(&b, "  set    %s: %s\n", c.Key, c.To)
 		default:
 			fmt.Fprintf(&b, "  set    %s: %s (was %s)\n", c.Key, c.To, c.From)
 		}
+	}
+	if overrideURLs {
+		b.WriteString("cockpit.api_url, cockpit.ingest_url and cockpit.stream_url each override cockpit_url, so a kept one would leave this machine pointed at its old address.\n")
 	}
 	_, _ = io.WriteString(w, b.String())
 }
@@ -352,6 +409,31 @@ func printTokenRefNotes(w io.Writer, link enroll.CockpitLink) {
 			fmt.Fprintf(w, "note: %s is read from the environment of the process that uses it. The daemon needs %s in its own environment; "+
 				"a daemon the OS starts at login does not see this shell's variables (keychain:, credman:, file: or bws: avoid that)\n", ref, name)
 		}
+	}
+}
+
+// warnEquipTokenRefs warns when equip.yaml holds a different reference for a
+// token connect sets: profile.yaml's reference wins while it is set, so the
+// equip.yaml one is not used, and an operator who updates it sees no effect. It
+// reads equip.yaml as cockpit.LoadClient does; an equip.yaml that cannot be read
+// gives no warning here (the checks, or the daemon, report it).
+func warnEquipTokenRefs(w io.Writer, resolver paths.Resolver, link enroll.CockpitLink) {
+	noOverrides := func(string) (string, bool) { return "", false }
+	_, cfg, err := cockpit.LoadClient(cockpit.LoadOptions{Resolver: resolver, Profile: &formats.ProfileConfig{Version: 1}, EnvLookup: noOverrides})
+	if err != nil {
+		return
+	}
+	pairs := []struct{ equipName, profileKey, ref string }{
+		{cockpit.MachineTokenSetting, "cockpit.ingest_token_ref", link.MachineTokenRef},
+		{cockpit.ReadTokenSetting, "cockpit.read_token_ref", link.ReadTokenRef},
+	}
+	for _, p := range pairs {
+		other := strings.TrimSpace(cfg.EquipSecrets[p.equipName])
+		if p.ref == "" || other == "" || other == p.ref {
+			continue
+		}
+		fmt.Fprintf(w, "warning: equip.yaml sets %s to %s, a different reference: %s in profile.yaml (%s) wins while it is set, so the equip.yaml one is not used\n",
+			p.equipName, redact.DLP(other), p.profileKey, p.ref)
 	}
 }
 
@@ -373,7 +455,7 @@ func runCockpitDisconnect(args []string, resolver paths.Resolver, stdout, stderr
 		return 2
 	}
 	if fs.NArg() > 0 {
-		fmt.Fprintf(stderr, "opskit cockpit disconnect: unexpected argument %q\n", fs.Arg(0))
+		fmt.Fprintln(stderr, "opskit cockpit disconnect: unexpected argument (not repeated here, in case it is a token)")
 		return 2
 	}
 	path, changes, err := enroll.NewProfileService(resolver).SetCockpitLink(nil, *dryRun)
@@ -401,7 +483,7 @@ func runCockpitStatus(args []string, resolver paths.Resolver, stdout, stderr io.
 		return 2
 	}
 	if fs.NArg() > 0 {
-		fmt.Fprintf(stderr, "opskit cockpit status: unexpected argument %q\n", fs.Arg(0))
+		fmt.Fprintln(stderr, "opskit cockpit status: unexpected argument (not repeated here, in case it is a token)")
 		return 2
 	}
 	profilePath, _ := resolver.ProfilePath()
@@ -433,8 +515,8 @@ func runCockpitStatus(args []string, resolver paths.Resolver, stdout, stderr io.
 		machine = "(not set)"
 	}
 	fmt.Fprintf(stdout, "machine id:    %s\n", machine)
-	fmt.Fprintf(stdout, "machine token: %s\n", credentialLine(ctx, cfg, cfg.IngestTokenRef, cockpit.MachineTokenSetting, client.MachineCredentialAvailable(ctx)))
-	fmt.Fprintf(stdout, "read token:    %s\n", credentialLine(ctx, cfg, cfg.ReadTokenRef, cockpit.ReadTokenSetting, client.ReadCredentialAvailable(ctx)))
+	_, _ = io.WriteString(stdout, "machine token: "+credentialLine(ctx, cfg, true, client.MachineCredentialAvailable(ctx))+"\n")
+	_, _ = io.WriteString(stdout, "read token:    "+credentialLine(ctx, cfg, false, client.ReadCredentialAvailable(ctx))+"\n")
 	fmt.Fprintf(stdout, "contract:      this opskit %s (the server's is in cockpit.handshake below)\n", cockpitapi.ContractVersion)
 	var b strings.Builder
 	for _, r := range results {
@@ -448,28 +530,43 @@ func runCockpitStatus(args []string, resolver paths.Resolver, stdout, stderr io.
 	return 0
 }
 
-// credentialLine says where a Cockpit token's reference comes from and whether
-// it resolves now, in this process. It never shows a value.
-func credentialLine(ctx context.Context, cfg cockpit.Config, profileRef, equipName string, resolves bool) string {
+// credentialLine says which reference is in force for the machine token
+// (machine true) or the read token, from which place (cockpit.TokenRefPlace),
+// and whether it resolves now, in this process. When profile.yaml or the
+// environment wins over a different equip.yaml reference, a second line names
+// the hidden one. It never shows a value.
+func credentialLine(ctx context.Context, cfg cockpit.Config, machine bool, resolves bool) string {
+	profileRef, equipName, profileKey := cfg.ReadTokenRef, cockpit.ReadTokenSetting, "cockpit.read_token_ref"
+	if machine {
+		profileRef, equipName, profileKey = cfg.IngestTokenRef, cockpit.MachineTokenSetting, "cockpit.ingest_token_ref"
+	}
+	equipRef := strings.TrimSpace(cfg.EquipSecrets[equipName])
 	var source string
-	switch {
-	case profileRef != "":
-		source = profileRef + " (profile.yaml or its environment override)"
-	case strings.TrimSpace(cfg.EquipSecrets[equipName]) != "":
-		source = strings.TrimSpace(cfg.EquipSecrets[equipName]) + " (equip.yaml " + equipName + ")"
+	switch cockpit.TokenRefPlace(cfg, machine) {
+	case cockpit.TokenPlaceEnv:
+		source = profileRef + " (environment variable " + cockpit.TokenRefEnvVar(machine) + ", which replaces profile.yaml)"
+	case cockpit.TokenPlaceProfile:
+		source = profileRef + " (profile.yaml " + profileKey + ")"
+	case cockpit.TokenPlaceEquip:
+		source = redact.DLP(equipRef) + " (equip.yaml " + equipName + ")"
 	default:
 		source = "no reference set"
 	}
+	line := source + "; "
 	if resolves {
-		return source + "; resolves here (the value is not shown)"
-	}
-	reason := "does not resolve here"
-	if profileRef != "" && cfg.SecretRegistry != nil {
-		if r := cfg.SecretRegistry.Check(ctx, equipName, profileRef); r.Reason != "" {
-			reason += ": " + redact.DLP(r.Reason)
+		line += "resolves here (the value is not shown)"
+	} else {
+		line += "does not resolve here"
+		if profileRef != "" && cfg.SecretRegistry != nil {
+			if r := cfg.SecretRegistry.Check(ctx, equipName, profileRef); r.Reason != "" {
+				line += ": " + redact.DLP(r.Reason)
+			}
 		}
 	}
-	return source + "; " + reason
+	if profileRef != "" && equipRef != "" && equipRef != profileRef {
+		line += "\n               equip.yaml also has " + redact.DLP(equipRef) + " (" + equipName + "), not used while the reference above is set"
+	}
+	return line
 }
 
 // connectionState is the one word for the whole connection: its weakest part,

@@ -18,23 +18,53 @@ const (
 	testMachineToken = "machine-token-for-workstation-0123456789"
 	testOtherToken   = "machine-token-for-another-box-0123456789"
 	testReadToken    = "read-token-0123456789abcdef"
+	testAdminToken   = "admin-token-0123456789abcdef0123"
+	testUnboundToken = "unbound-machine-token-0123456789ab"
 )
 
 // fakeCockpit answers /v1/meta with contract and /v1/fleet/nodes the way the
 // reference server does: it checks the bearer, then binds the machine id, then
 // refuses the empty document with 400. pushes counts node pushes it stored.
+// The admin token and the unbound machine token may name any machine, as the
+// reference server's BindMachine allows. documentFirst makes it read the
+// document before the binding, so it answers 400 to every probe; lenient makes
+// it store a document the contract says it must refuse; noMeta and noNodes make
+// it answer 404 to that route. stored lists the machine ids it stored for.
 type fakeCockpit struct {
-	contract string
-	pushes   int
+	contract      string
+	documentFirst bool
+	lenient       bool
+	noMeta        bool
+	noNodes       bool
+	pushes        int
+	stored        []string
+}
+
+// invalidInventory is the part of the contract's checks the fake applies: the
+// document version and the inventory name rule's "/", "\" and ":".
+func invalidInventory(inv cockpitapi.NodeInventory) bool {
+	if inv.Version != 1 {
+		return true
+	}
+	for _, r := range inv.Repos {
+		if r.Slug == "" || strings.ContainsAny(r.Slug, `/\:`) {
+			return true
+		}
+	}
+	return false
 }
 
 func (f *fakeCockpit) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	bearer := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-	known := map[string]string{testMachineToken: "workstation", testOtherToken: "another-box", testReadToken: ""}
+	known := map[string]string{testMachineToken: "workstation", testOtherToken: "another-box", testReadToken: "", testAdminToken: "", testUnboundToken: ""}
 	bound, ok := known[bearer]
 	if bearer != "" && !ok {
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte(`{"error":"unknown token"}`))
+		return
+	}
+	if (f.noMeta && r.URL.Path == cockpitapi.RouteMeta) || (f.noNodes && r.URL.Path == cockpitapi.RouteFleetNodes) {
+		http.NotFound(w, r)
 		return
 	}
 	switch r.URL.Path {
@@ -52,17 +82,24 @@ func (f *fakeCockpit) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		var req cockpitapi.NodePushRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		if req.Inventory.MachineID != "" && req.Inventory.MachineID != bound {
+		if f.documentFirst && invalidInventory(req.Inventory) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"invalid inventory"}`))
+			return
+		}
+		anyMachine := bearer == testAdminToken || bearer == testUnboundToken
+		if !anyMachine && req.Inventory.MachineID != "" && req.Inventory.MachineID != bound {
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(`{"error":"this token may write only its own machine"}`))
 			return
 		}
-		if req.Inventory.Version != 1 {
+		if !f.lenient && invalidInventory(req.Inventory) {
 			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"error":"inventory.version must be 1"}`))
+			_, _ = w.Write([]byte(`{"error":"invalid inventory"}`))
 			return
 		}
 		f.pushes++
+		f.stored = append(f.stored, req.Inventory.MachineID)
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		http.NotFound(w, r)
@@ -80,6 +117,8 @@ func cockpitTestEnv(t *testing.T) (profilePath string) {
 	t.Setenv("TEST_COCKPIT_MACHINE", testMachineToken)
 	t.Setenv("TEST_COCKPIT_OTHER", testOtherToken)
 	t.Setenv("TEST_COCKPIT_READ", testReadToken)
+	t.Setenv("TEST_COCKPIT_ADMIN", testAdminToken)
+	t.Setenv("TEST_COCKPIT_UNBOUND", testUnboundToken)
 	return filepath.Join(cfgDir, "profile.yaml")
 }
 
@@ -109,7 +148,7 @@ func TestCockpitConnectChecksTheServer(t *testing.T) {
 		wantCode   int
 		wantText   string
 	}{
-		{name: "accepted", contract: cockpitapi.ContractVersion, machineRef: "env.TEST_COCKPIT_MACHINE", machineID: "workstation", wantCode: 0, wantText: "accepts the machine token for machine workstation"},
+		{name: "accepted", contract: cockpitapi.ContractVersion, machineRef: "env.TEST_COCKPIT_MACHINE", machineID: "workstation", wantCode: 0, wantText: "the token is bound to this machine"},
 		{name: "wrong contract", contract: "2.0", machineRef: "env.TEST_COCKPIT_MACHINE", machineID: "workstation", wantCode: 1, wantText: "the first number must match"},
 		{name: "reference that does not resolve", contract: cockpitapi.ContractVersion, machineRef: "env.TEST_COCKPIT_UNKNOWN", machineID: "workstation", wantCode: 1, wantText: "does not resolve here"},
 		{name: "token for another machine 403", contract: cockpitapi.ContractVersion, machineRef: "env.TEST_COCKPIT_OTHER", machineID: "workstation", wantCode: 1, wantText: `refused the machine token for machine "workstation" (HTTP 403)`},
@@ -210,6 +249,15 @@ func TestCockpitConnectAddress(t *testing.T) {
 		{[]string{"--url", "https://user:pw@cockpit.example"}, 2},
 		{[]string{"--url", "http://127.0.0.1:8740"}, 0},
 		{[]string{"--url", "https://cockpit.example/"}, 0},
+		{[]string{"--url", "https://cockpit.example:8443"}, 0},
+		{[]string{"--url", "https://cockpit.example?"}, 2},
+		{[]string{"--url", "https://cockpit.example/?a=1"}, 2},
+		{[]string{"--url", "https://cockpit.example#"}, 2},
+		{[]string{"--url", "https://cockpit.example/a b"}, 2},
+		{[]string{"--url", "https://cockpit.example\tx"}, 2},
+		{[]string{"--url", "https://cockpit.example:"}, 2},
+		{[]string{"--url", "https://cockpit.example:0"}, 2},
+		{[]string{"--url", "https://cockpit.example:65536"}, 2},
 	} {
 		args := append([]string{"connect", "--machine-id", "workstation", "--machine-token-ref", "env.TEST_COCKPIT_MACHINE", "--no-check", "--dry-run"}, tc.args...)
 		if code, out, errOut := runCockpitCLI(t, args...); code != tc.wantCode {
@@ -280,4 +328,242 @@ func TestCockpitConnectNoCheckIsHonest(t *testing.T) {
 	if !strings.Contains(readFileOrEmpty(t, profilePath), "ingest_token_ref: credman:cockpit-machine") {
 		t.Fatalf("profile.yaml:\n%s", readFileOrEmpty(t, profilePath))
 	}
+}
+
+// TestCockpitConnectRefusesATokenNotBoundToTheMachine covers the tokens a
+// server lets name any machine (an admin token, a machine token issued without
+// a machine id) and a server that reads the document first: each answers 400
+// for both probes, so the binding is not shown, and connect refuses and writes
+// nothing.
+func TestCockpitConnectRefusesATokenNotBoundToTheMachine(t *testing.T) {
+	cases := []struct {
+		name, ref     string
+		documentFirst bool
+	}{
+		{name: "admin token", ref: "env.TEST_COCKPIT_ADMIN"},
+		{name: "unbound machine token", ref: "env.TEST_COCKPIT_UNBOUND"},
+		{name: "server answers 400 to everything", ref: "env.TEST_COCKPIT_MACHINE", documentFirst: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			profilePath := cockpitTestEnv(t)
+			fake := &fakeCockpit{contract: cockpitapi.ContractVersion, documentFirst: tc.documentFirst}
+			srv := httptest.NewServer(fake)
+			defer srv.Close()
+			code, out, errOut := runCockpitCLI(t, "connect", "--url", srv.URL, "--machine-id", "workstation", "--machine-token-ref", tc.ref)
+			if code != 1 {
+				t.Fatalf("exit %d, want 1\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
+			}
+			for _, w := range []string{"not bound to one machine", "issue a machine token for workstation", "an order this check cannot read", "--no-check", "profile.yaml was not changed"} {
+				if !strings.Contains(errOut, w) {
+					t.Errorf("refusal lacks %q:\n%s", w, errOut)
+				}
+			}
+			if strings.Contains(out, "bound to this machine") {
+				t.Errorf("the output claims a binding:\n%s", out)
+			}
+			if got := readFileOrEmpty(t, profilePath); got != "" {
+				t.Fatalf("a refused connect wrote profile.yaml:\n%s", got)
+			}
+			if fake.pushes != 0 {
+				t.Fatalf("the check stored %d node documents", fake.pushes)
+			}
+		})
+	}
+}
+
+// TestCockpitConnectNothingAnswers: when both the handshake and the machine
+// route answer 404 the address is not a Cockpit and connect refuses; when only
+// one of them is missing it is a warning and connect goes on.
+func TestCockpitConnectNothingAnswers(t *testing.T) {
+	cases := []struct {
+		name            string
+		noMeta, noNodes bool
+		wantCode        int
+		wantText        string
+	}{
+		{name: "both 404", noMeta: true, noNodes: true, wantCode: 1, wantText: "answers as a Cockpit"},
+		{name: "no handshake", noMeta: true, wantCode: 0, wantText: "warn  "},
+		{name: "no machine route", noNodes: true, wantCode: 0, wantText: "the machine token was not tested"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			profilePath := cockpitTestEnv(t)
+			srv := httptest.NewServer(&fakeCockpit{contract: cockpitapi.ContractVersion, noMeta: tc.noMeta, noNodes: tc.noNodes})
+			defer srv.Close()
+			code, out, errOut := runCockpitCLI(t, "connect", "--url", srv.URL, "--machine-id", "workstation", "--machine-token-ref", "env.TEST_COCKPIT_MACHINE")
+			if code != tc.wantCode || !strings.Contains(out+errOut, tc.wantText) {
+				t.Fatalf("exit %d, want %d with %q\nstdout:\n%s\nstderr:\n%s", code, tc.wantCode, tc.wantText, out, errOut)
+			}
+			if wrote := readFileOrEmpty(t, profilePath) != ""; wrote != (tc.wantCode == 0) {
+				t.Fatalf("profile.yaml written = %v, want %v", wrote, tc.wantCode == 0)
+			}
+		})
+	}
+	if code, _, errOut := func() (int, string, string) {
+		cockpitTestEnv(t)
+		srv := httptest.NewServer(http.NotFoundHandler())
+		defer srv.Close()
+		return runCockpitCLI(t, "connect", "--url", srv.URL, "--machine-id", "workstation", "--machine-token-ref", "env.TEST_COCKPIT_MACHINE")
+	}(); code != 1 || !strings.Contains(errOut, "nothing at http://127.0.0.1:") {
+		t.Fatalf("a server that answers 404 to everything: exit %d\n%s", code, errOut)
+	}
+}
+
+// TestCockpitUnexpectedArgumentIsNotRepeated: a stray argument may be a pasted
+// token, so no subcommand prints it.
+func TestCockpitUnexpectedArgumentIsNotRepeated(t *testing.T) {
+	cockpitTestEnv(t)
+	for _, args := range [][]string{
+		{"connect", "--url", "https://cockpit.example", "--machine-id", "workstation", "--machine-token-ref", "env.TEST_COCKPIT_MACHINE", "--no-check", testMachineToken},
+		{"status", testMachineToken},
+		{"disconnect", testMachineToken},
+	} {
+		code, out, errOut := runCockpitCLI(t, args...)
+		if code != 2 || !strings.Contains(errOut, "unexpected argument (not repeated here") {
+			t.Errorf("%s: exit %d\n%s%s", args[0], code, out, errOut)
+		}
+		if strings.Contains(out+errOut, testMachineToken) {
+			t.Errorf("%s printed the stray argument:\n%s%s", args[0], out, errOut)
+		}
+	}
+}
+
+// TestCockpitEquipReferenceThatIsNotUsed: with a different machine token
+// reference in equip.yaml, connect warns that profile.yaml's wins, and status
+// names the place in force and the hidden equip.yaml reference.
+func TestCockpitEquipReferenceThatIsNotUsed(t *testing.T) {
+	profilePath := cockpitTestEnv(t)
+	equip := filepath.Join(filepath.Dir(profilePath), "equip.yaml")
+	if err := os.WriteFile(equip, []byte("version: 1\nsecrets:\n  OPSKIT_COCKPIT_INGEST_TOKEN: env.TEST_COCKPIT_OTHER\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(&fakeCockpit{contract: cockpitapi.ContractVersion})
+	defer srv.Close()
+	code, out, errOut := runCockpitCLI(t, "connect", "--url", srv.URL, "--machine-id", "workstation", "--machine-token-ref", "env.TEST_COCKPIT_MACHINE")
+	if code != 0 {
+		t.Fatalf("connect: exit %d\n%s%s", code, out, errOut)
+	}
+	if !strings.Contains(errOut, "equip.yaml sets OPSKIT_COCKPIT_INGEST_TOKEN to env.TEST_COCKPIT_OTHER, a different reference") {
+		t.Errorf("connect does not warn about the equip.yaml reference:\n%s", errOut)
+	}
+	_, out, errOut = runCockpitCLI(t, "status")
+	for _, w := range []string{
+		"machine token: env.TEST_COCKPIT_MACHINE (profile.yaml cockpit.ingest_token_ref); resolves here",
+		"equip.yaml also has env.TEST_COCKPIT_OTHER (OPSKIT_COCKPIT_INGEST_TOKEN), not used",
+	} {
+		if !strings.Contains(out, w) {
+			t.Errorf("status lacks %q\n%s%s", w, out, errOut)
+		}
+	}
+
+	// The environment override is named as the place in force.
+	t.Setenv("OPSKIT_COCKPIT_INGEST_TOKEN_REF", "env.TEST_COCKPIT_MACHINE")
+	_, out, _ = runCockpitCLI(t, "status")
+	if !strings.Contains(out, "(environment variable OPSKIT_COCKPIT_INGEST_TOKEN_REF, which replaces profile.yaml)") {
+		t.Errorf("status does not name the environment override:\n%s", out)
+	}
+
+	// With the same reference in both places there is nothing to warn about.
+	if err := os.WriteFile(equip, []byte("version: 1\nsecrets:\n  OPSKIT_COCKPIT_INGEST_TOKEN: env.TEST_COCKPIT_MACHINE\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OPSKIT_COCKPIT_INGEST_TOKEN_REF", "")
+	_, _, errOut = runCockpitCLI(t, "connect", "--url", srv.URL, "--machine-id", "workstation", "--machine-token-ref", "env.TEST_COCKPIT_MACHINE", "--no-check")
+	if strings.Contains(errOut, "a different reference") {
+		t.Errorf("connect warns about the same reference:\n%s", errOut)
+	}
+}
+
+// TestCockpitRefusesASymlinkedProfile: connect (with and without the checks)
+// and disconnect refuse a profile.yaml that is a symbolic link, as LoadClient
+// does, and leave the file it points to unchanged.
+func TestCockpitRefusesASymlinkedProfile(t *testing.T) {
+	profilePath := cockpitTestEnv(t)
+	target := filepath.Join(t.TempDir(), "elsewhere.yaml")
+	const body = "version: 1\ncockpit_url: https://old.example\n"
+	if err := os.WriteFile(target, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, profilePath); err != nil {
+		t.Skipf("cannot make a symbolic link here: %v", err)
+	}
+	srv := httptest.NewServer(&fakeCockpit{contract: cockpitapi.ContractVersion})
+	defer srv.Close()
+	for _, args := range [][]string{
+		{"connect", "--url", srv.URL, "--machine-id", "workstation", "--machine-token-ref", "env.TEST_COCKPIT_MACHINE"},
+		{"connect", "--url", srv.URL, "--machine-id", "workstation", "--machine-token-ref", "env.TEST_COCKPIT_MACHINE", "--no-check"},
+		{"disconnect"},
+	} {
+		code, out, errOut := runCockpitCLI(t, args...)
+		// paths.RejectSymlinks names a link inside the folder, and a link that
+		// leaves it as a path that escapes the folder.
+		refused := strings.Contains(errOut, "profile.yaml: ") && (strings.Contains(errOut, "symlink") || strings.Contains(errOut, "escapes root"))
+		if code != 1 || !refused {
+			t.Errorf("%v: exit %d, want 1 with the symlink refusal\n%s%s", args, code, out, errOut)
+		}
+		// The refusal comes before any check: the probe does not read through the link.
+		if strings.Contains(out, "ok    ") {
+			t.Errorf("%v: checks ran on the linked file:\n%s", args, out)
+		}
+	}
+	if got := readFileOrEmpty(t, target); got != body {
+		t.Fatalf("the file behind the link changed:\n%s", got)
+	}
+}
+
+// TestCockpitConnectSaysWhyOverrideURLsGo: the change list names a removed
+// key's comment and says why the per-service addresses are removed.
+func TestCockpitConnectSaysWhyOverrideURLsGo(t *testing.T) {
+	profilePath := cockpitTestEnv(t)
+	before := "version: 1\ncockpit:\n  # the old server\n  api_url: https://old.example\n"
+	if err := os.WriteFile(profilePath, []byte(before), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := runCockpitCLI(t, "connect", "--url", "https://cockpit.example", "--machine-id", "workstation", "--machine-token-ref", "env.TEST_COCKPIT_MACHINE", "--no-check", "--dry-run")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s%s", code, out, errOut)
+	}
+	for _, w := range []string{"remove cockpit.api_url (was https://old.example) and its comment", "each override cockpit_url"} {
+		if !strings.Contains(out, w) {
+			t.Errorf("output lacks %q\n%s", w, out)
+		}
+	}
+}
+
+// TestCockpitConnectReportsAStoredProbe: a server that stores the probe
+// document, which the contract says it must refuse, is reported: for this
+// machine's id the daemon's push replaces the record, for the other id the
+// operator is told to remove it.
+func TestCockpitConnectReportsAStoredProbe(t *testing.T) {
+	t.Run("bound token", func(t *testing.T) {
+		cockpitTestEnv(t)
+		fake := &fakeCockpit{contract: cockpitapi.ContractVersion, lenient: true}
+		srv := httptest.NewServer(fake)
+		defer srv.Close()
+		code, out, errOut := runCockpitCLI(t, "connect", "--url", srv.URL, "--machine-id", "workstation", "--machine-token-ref", "env.TEST_COCKPIT_MACHINE")
+		if code != 0 || !strings.Contains(out, "stored a record with only one repo named "+cockpit.ProbeRepoSlug+"; the daemon's first push replaces it") {
+			t.Fatalf("exit %d\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
+		}
+		if strings.Join(fake.stored, ",") != "workstation" {
+			t.Fatalf("stored for %q", fake.stored)
+		}
+	})
+	t.Run("admin token", func(t *testing.T) {
+		profilePath := cockpitTestEnv(t)
+		fake := &fakeCockpit{contract: cockpitapi.ContractVersion, lenient: true}
+		srv := httptest.NewServer(fake)
+		defer srv.Close()
+		code, out, errOut := runCockpitCLI(t, "connect", "--url", srv.URL, "--machine-id", "workstation", "--machine-token-ref", "env.TEST_COCKPIT_ADMIN")
+		if code != 1 || !strings.Contains(errOut, "not bound to one machine") ||
+			!strings.Contains(errOut, "for machine workstation.probe and stored a record") || !strings.Contains(errOut, "remove that machine on the server") {
+			t.Fatalf("exit %d\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
+		}
+		if strings.Join(fake.stored, ",") != "workstation,workstation.probe" {
+			t.Fatalf("stored for %q", fake.stored)
+		}
+		if readFileOrEmpty(t, profilePath) != "" {
+			t.Fatal("a refused connect wrote profile.yaml")
+		}
+	})
 }

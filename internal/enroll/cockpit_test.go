@@ -2,12 +2,14 @@ package enroll
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/hive-controls/ops-kit/internal/atomicfile"
 	"github.com/hive-controls/ops-kit/internal/formats"
 )
 
@@ -211,5 +213,82 @@ func TestSetCockpitLinkWritesSafely(t *testing.T) {
 	after, _ := os.ReadFile(profilePath)
 	if strings.Contains(string(after), "cockpit") {
 		t.Fatalf("disconnect left Cockpit keys:\n%s", after)
+	}
+}
+
+// TestWriteCockpitProfileRefusesAStaleSnapshot: an edit made to profile.yaml
+// after connect read it is not overwritten, and a profile.yaml that appeared
+// after connect saw none is not replaced.
+func TestWriteCockpitProfileRefusesAStaleSnapshot(t *testing.T) {
+	svc := NewProfileService(testResolver(t))
+	profilePath, _ := svc.resolver.ProfilePath()
+
+	// A new file: the snapshot saw none, then someone else wrote one.
+	missing, err := ReadCockpitProfile(profilePath)
+	if err != nil || missing.Exists {
+		t.Fatalf("snapshot of a missing file: %+v, %v", missing, err)
+	}
+	patched, _, err := PatchCockpitLink(nil, &exampleLink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(profilePath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const theirs = "version: 1\ndefault_profile: team\n"
+	if err := os.WriteFile(profilePath, []byte(theirs), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.writeCockpitProfile(profilePath, missing, patched); !errors.Is(err, atomicfile.ErrConcurrentModification) {
+		t.Fatalf("write over a file that appeared: err = %v, want ErrConcurrentModification", err)
+	}
+	if got, _ := os.ReadFile(profilePath); string(got) != theirs {
+		t.Fatalf("the file that appeared was replaced:\n%s", got)
+	}
+
+	// An existing file: the snapshot is taken, then the file is edited.
+	snap, err := ReadCockpitProfile(profilePath)
+	if err != nil || !snap.Exists {
+		t.Fatalf("snapshot: %+v, %v", snap, err)
+	}
+	patched, _, err = PatchCockpitLink(snap.Bytes, &exampleLink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const edited = "version: 1\ndefault_profile: solo\n"
+	if err := os.WriteFile(profilePath, []byte(edited), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.writeCockpitProfile(profilePath, snap, patched); !errors.Is(err, atomicfile.ErrConcurrentModification) {
+		t.Fatalf("write with a stale snapshot: err = %v, want ErrConcurrentModification", err)
+	}
+	if got, _ := os.ReadFile(profilePath); string(got) != edited {
+		t.Fatalf("the edit made meanwhile was lost:\n%s", got)
+	}
+}
+
+// TestPatchCockpitLinkNamesARemovedComment: a removed key that carries a
+// comment says so; one without a comment does not.
+func TestPatchCockpitLinkNamesARemovedComment(t *testing.T) {
+	src := []byte("version: 1\ncockpit:\n  # the old API server\n  api_url: https://old.example\n  ingest_url: https://old-ingest.example\n  stream_url: https://old-stream.example # old stream\n")
+	out, changes, err := PatchCockpitLink(src, &exampleLink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{"cockpit.api_url": true, "cockpit.ingest_url": false, "cockpit.stream_url": true}
+	seen := 0
+	for _, c := range changes {
+		if w, ok := want[c.Key]; ok {
+			seen++
+			if c.Comment != w {
+				t.Errorf("%s: Comment = %v, want %v", c.Key, c.Comment, w)
+			}
+		}
+	}
+	if seen != len(want) {
+		t.Fatalf("changes = %+v", changes)
+	}
+	if strings.Contains(string(out), "old API server") || strings.Contains(string(out), "old stream") {
+		t.Fatalf("a removed key's comment is still in the file, so the change list should not say it goes:\n%s", out)
 	}
 }

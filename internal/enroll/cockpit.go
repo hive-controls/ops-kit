@@ -8,8 +8,11 @@ import (
 	"reflect"
 	"strings"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/hive-controls/ops-kit/internal/atomicfile"
 	"github.com/hive-controls/ops-kit/internal/formats"
+	"github.com/hive-controls/ops-kit/internal/paths"
 )
 
 // CockpitLink is what `opskit cockpit connect` writes into profile.yaml: the
@@ -23,12 +26,14 @@ type CockpitLink struct {
 }
 
 // KeyChange is one key a Cockpit edit sets or removes. To is empty when the key
-// is removed. The values are addresses, ids and secret references, never secret
-// values, so they may be printed.
+// is removed; Comment is set when a removed key had a comment of its own, which
+// goes with it. The values are addresses, ids and secret references, never
+// secret values, so they may be printed.
 type KeyChange struct {
-	Key  string
-	From string
-	To   string
+	Key     string
+	From    string
+	To      string
+	Comment bool
 }
 
 // cockpitSplitURLKeys are the per-service address keys under cockpit:. Each one
@@ -73,7 +78,7 @@ func PatchCockpitLink(src []byte, link *CockpitLink) ([]byte, []KeyChange, error
 			return
 		}
 		if to == "" {
-			changes = append(changes, KeyChange{Key: key, From: from})
+			changes = append(changes, KeyChange{Key: key, From: from, Comment: keyHasComment(work, key)})
 		} else {
 			changes = append(changes, KeyChange{Key: key, From: from, To: to})
 		}
@@ -141,6 +146,39 @@ func PatchCockpitLink(src []byte, link *CockpitLink) ([]byte, []KeyChange, error
 	return out, changes, nil
 }
 
+// keyHasComment reports whether the key at dotted path key ("cockpit_url" or
+// "cockpit.machine_id") carries a comment of its own in src: a comment above it,
+// after it on its line, or below it. A removed key takes that comment with it.
+func keyHasComment(src []byte, key string) bool {
+	var doc yaml.Node
+	if yaml.Unmarshal(src, &doc) != nil || len(doc.Content) == 0 {
+		return false
+	}
+	node := doc.Content[0]
+	parts := strings.Split(key, ".")
+	for i, part := range parts {
+		if node.Kind != yaml.MappingNode {
+			return false
+		}
+		var k, v *yaml.Node
+		for j := 0; j+1 < len(node.Content); j += 2 {
+			if node.Content[j].Value == part {
+				k, v = node.Content[j], node.Content[j+1]
+				break
+			}
+		}
+		if k == nil {
+			return false
+		}
+		if i == len(parts)-1 {
+			return k.HeadComment != "" || k.LineComment != "" || k.FootComment != "" ||
+				v.HeadComment != "" || v.LineComment != "" || v.FootComment != ""
+		}
+		node = v
+	}
+	return false
+}
+
 // hasYAMLContent reports whether b holds anything but blank lines and comments.
 func hasYAMLContent(b []byte) bool {
 	for _, line := range strings.Split(string(b), "\n") {
@@ -161,7 +199,7 @@ func (s *ProfileService) SetCockpitLink(link *CockpitLink, dryRun bool) (string,
 	if err != nil {
 		return "", nil, fmt.Errorf("cockpit profile: %w", err)
 	}
-	snap, err := atomicfile.ReadSnapshot(profilePath)
+	snap, err := ReadCockpitProfile(profilePath)
 	if err != nil {
 		return profilePath, nil, fmt.Errorf("cockpit profile: %w", err)
 	}
@@ -175,16 +213,37 @@ func (s *ProfileService) SetCockpitLink(link *CockpitLink, dryRun bool) (string,
 	if dryRun || len(changes) == 0 {
 		return profilePath, changes, nil
 	}
-	if !snap.Exists {
-		if err := os.MkdirAll(filepath.Dir(profilePath), 0o700); err != nil {
-			return profilePath, nil, fmt.Errorf("cockpit profile: %w", err)
-		}
-		err = atomicfile.WriteAtomic(profilePath, patched, 0o600, atomicfile.WriteOptions{CheckCAS: true, ExpectedSHA256: snap.SHA256})
-	} else {
-		err = s.writePatchedProfile(profilePath, snap, patched)
-	}
-	if err != nil {
+	if err := s.writeCockpitProfile(profilePath, snap, patched); err != nil {
 		return profilePath, nil, fmt.Errorf("cockpit profile %s: %w", profilePath, err)
 	}
 	return profilePath, changes, nil
+}
+
+// writeCockpitProfile writes patched over the profile.yaml that snap read, and
+// only if the file is still what snap saw (compare-and-swap): an edit made in
+// between fails with atomicfile.ErrConcurrentModification instead of being lost.
+// A file snap saw as missing is created 0600, and only if it is still missing.
+func (s *ProfileService) writeCockpitProfile(profilePath string, snap atomicfile.Snapshot, patched []byte) error {
+	if snap.Exists {
+		return s.writePatchedProfile(profilePath, snap, patched)
+	}
+	if err := os.MkdirAll(filepath.Dir(profilePath), 0o700); err != nil {
+		return err
+	}
+	return atomicfile.WriteAtomic(profilePath, patched, 0o600, atomicfile.WriteOptions{CheckCAS: true, ExpectedSHA256: snap.SHA256})
+}
+
+// ReadCockpitProfile reads profile.yaml for a Cockpit edit or check. It refuses
+// a profile.yaml that is a symbolic link, or whose folder is one, as cockpit.LoadClient
+// does, before it reads anything. A missing file is a snapshot that does not
+// exist.
+func ReadCockpitProfile(profilePath string) (atomicfile.Snapshot, error) {
+	if _, err := os.Lstat(profilePath); err == nil {
+		if err := paths.RejectSymlinks(filepath.Dir(profilePath), profilePath); err != nil {
+			return atomicfile.Snapshot{}, fmt.Errorf("profile.yaml: %w", err)
+		}
+	} else if !os.IsNotExist(err) {
+		return atomicfile.Snapshot{}, err
+	}
+	return atomicfile.ReadSnapshot(profilePath)
 }

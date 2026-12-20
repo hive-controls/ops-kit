@@ -12,10 +12,10 @@ import (
 )
 
 func TestCredentialHintsAreDistinctAndActionable(t *testing.T) {
-	h401 := cockpit.CredentialHint(401, "ws-example-01", "")
-	h403 := cockpit.CredentialHint(403, "ws-example-01", "ws-example-02")
-	h403plain := cockpit.CredentialHint(403, "ws-example-01", "")
-	h0 := cockpit.CredentialHint(0, "ws-example-01", "")
+	h401 := cockpit.CredentialHint(cockpit.Config{MachineID: "ws-example-01"}, 401, "")
+	h403 := cockpit.CredentialHint(cockpit.Config{MachineID: "ws-example-01"}, 403, "ws-example-02")
+	h403plain := cockpit.CredentialHint(cockpit.Config{MachineID: "ws-example-01"}, 403, "")
+	h0 := cockpit.CredentialHint(cockpit.Config{MachineID: "ws-example-01"}, 0, "")
 	for name, h := range map[string]string{"401": h401, "403": h403, "403 unnamed": h403plain, "no token": h0} {
 		// The documented way: equip.yaml, then a daemon restart. Not the profile key alone.
 		if !strings.Contains(h, "opskit equip secret OPSKIT_COCKPIT_INGEST_TOKEN <ref>") || !strings.Contains(h, "opskit daemon restart") {
@@ -36,7 +36,7 @@ func TestCredentialHintsAreDistinctAndActionable(t *testing.T) {
 		t.Errorf("hints for 401, 403 (named), 403 and no token must all differ: %v", hints)
 	}
 	// An id the kit would not accept is not echoed.
-	if h := cockpit.CredentialHint(403, "bad id\x1b[31m", "ws-example-02"); strings.Contains(h, "\x1b") {
+	if h := cockpit.CredentialHint(cockpit.Config{MachineID: "bad id\x1b[31m"}, 403, "ws-example-02"); strings.Contains(h, "\x1b") {
 		t.Errorf("configured id echoed raw: %q", h)
 	}
 }
@@ -117,5 +117,42 @@ func TestCredentialRefusalSurvivesTheStateFilesWithoutServerText(t *testing.T) {
 	ss, err := cockpit.ReadStreamState(dir, url)
 	if err != nil || ss.Refusal.Status != 401 {
 		t.Fatalf("stream refusal = %+v, %v", ss.Refusal, err)
+	}
+}
+
+// TestCredentialHintNamesThePlaceInForce: the hint tells the operator to change
+// the reference where it is in force (cockpit.TokenRefPlace), not a place a
+// stronger one hides.
+func TestCredentialHintNamesThePlaceInForce(t *testing.T) {
+	noEnv := func(string) (string, bool) { return "", false }
+	withEnv := func(k string) (string, bool) {
+		if k == "OPSKIT_COCKPIT_INGEST_TOKEN_REF" {
+			return "env.SOME_TOKEN", true
+		}
+		return "", false
+	}
+	equip := map[string]string{cockpit.MachineTokenSetting: "env.EQUIP_TOKEN"}
+	cases := []struct {
+		name      string
+		cfg       cockpit.Config
+		want, not string
+	}{
+		{name: "environment", cfg: cockpit.Config{IngestTokenRef: "env.SOME_TOKEN", EquipSecrets: equip, EnvLookup: withEnv},
+			want: "environment variable OPSKIT_COCKPIT_INGEST_TOKEN_REF", not: "opskit equip secret"},
+		{name: "profile", cfg: cockpit.Config{IngestTokenRef: "env.SOME_TOKEN", EquipSecrets: equip, EnvLookup: noEnv},
+			want: "opskit cockpit connect --machine-token-ref", not: "opskit equip secret"},
+		{name: "equip", cfg: cockpit.Config{EquipSecrets: equip, EnvLookup: noEnv},
+			want: "opskit equip secret OPSKIT_COCKPIT_INGEST_TOKEN", not: "environment variable"},
+		{name: "none", cfg: cockpit.Config{EnvLookup: noEnv},
+			want: "opskit equip secret OPSKIT_COCKPIT_INGEST_TOKEN", not: "environment variable"},
+	}
+	for _, tc := range cases {
+		tc.cfg.MachineID = "ws-example-01"
+		for _, status := range []int{0, 401, 403} {
+			got := cockpit.CredentialHint(tc.cfg, status, "")
+			if !strings.Contains(got, tc.want) || strings.Contains(got, tc.not) {
+				t.Errorf("%s, status %d: hint lacks %q or has %q:\n%s", tc.name, status, tc.want, tc.not, got)
+			}
+		}
 	}
 }
