@@ -287,7 +287,7 @@ func secretVerdict(res Resolution) bool {
 
 // RejectSymlinks verifies that target is contained within root and that neither target
 // nor any intermediate path component between root and target is a symbolic link or, on
-// Windows, a junction or other reparse point that redirects to another place. The root
+// Windows, a junction, a mount point or any other entry Go reports as irregular. The root
 // itself is refused only when it is a symbolic link: the caller chose it, and an owner
 // may have moved it with a junction on purpose.
 func RejectSymlinks(root, target string) error {
