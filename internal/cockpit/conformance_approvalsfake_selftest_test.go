@@ -337,7 +337,7 @@ func (f *approvalsFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if x := f.reqs[id]; x != nil {
 			f.settle(x)
-			f.reply(w, http.StatusOK, x.a)
+			f.reply(w, http.StatusOK, f.shown(x.a, "get-drops-hints"))
 			return
 		}
 		f.fail(w, http.StatusNotFound, "no such request")
@@ -378,6 +378,39 @@ func (f *approvalsFake) relaxed(u cockpitapi.ApprovalUpload) cockpitapi.Approval
 			u.ExpiresAt = c.Add(time.Minute).Format(time.RFC3339)
 		}
 	}
+	return f.relaxedHints(u)
+}
+
+// relaxedHints undoes, on the judged copy, what a broken rule of RPID and
+// CredentialIDs (contract 1.10) lets through. A stand-in id is unique by its
+// position, so it never makes two entries equal.
+func (f *approvalsFake) relaxedHints(u cockpitapi.ApprovalUpload) cockpitapi.ApprovalUpload {
+	standIn := func(i int) string { return base64.RawURLEncoding.EncodeToString([]byte{0xee, byte(i)}) }
+	if f.brk["rp-id-missing-ok"] && u.RPID == "" || f.brk["rp-id-unchecked"] && u.RPID != "" {
+		u.RPID = "relaxed.example.test"
+	}
+	switch {
+	case u.CredentialIDs == nil && f.brk["credential-ids-missing-ok"],
+		u.CredentialIDs != nil && len(u.CredentialIDs) == 0 && f.brk["credential-ids-empty-ok"]:
+		u.CredentialIDs = []string{standIn(0)}
+	case len(u.CredentialIDs) > cockpitapi.ApprovalMaxCredentialIDs && f.brk["credential-ids-no-max"]:
+		u.CredentialIDs = u.CredentialIDs[:cockpitapi.ApprovalMaxCredentialIDs]
+	}
+	ids := slices.Clone(u.CredentialIDs)
+	seen := map[string]bool{}
+	for i, id := range ids {
+		raw, err := base64.RawURLEncoding.Strict().DecodeString(id)
+		switch {
+		case f.brk["credential-id-padded-ok"] && strings.HasSuffix(id, "="),
+			f.brk["credential-id-not-base64url-ok"] && strings.ContainsAny(id, "+/"),
+			f.brk["credential-id-empty-ok"] && id == "",
+			f.brk["credential-id-no-max"] && err == nil && len(raw) > cockpitapi.ApprovalMaxCredentialIDBytes,
+			f.brk["credential-ids-duplicates-ok"] && seen[id]:
+			ids[i] = standIn(i)
+		}
+		seen[id] = true
+	}
+	u.CredentialIDs = ids
 	return u
 }
 
@@ -427,6 +460,10 @@ func (f *approvalsFake) upload(w http.ResponseWriter, r *http.Request) {
 		f.fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if f.brk["credential-ids-max-refused"] && len(u.CredentialIDs) == cockpitapi.ApprovalMaxCredentialIDs {
+		f.fail(w, http.StatusBadRequest, "off by one")
+		return
+	}
 	if tooFar(u.ExpiresAt, cockpitapi.ApprovalMaxTTLSeconds) && !f.brk["future-times-ok"] {
 		f.fail(w, http.StatusBadRequest, "expires_at is too far after the server's clock")
 		return
@@ -442,7 +479,18 @@ func (f *approvalsFake) upload(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	if x := f.reqs[u.RequestID]; x != nil {
 		f.settle(x)
-		same := reflect.DeepEqual(x.a.ApprovalUpload, u)
+		cmp := u
+		if f.brk["retry-ignores-credential-ids"] {
+			cmp.CredentialIDs = x.a.CredentialIDs
+		}
+		if f.brk["retry-ignores-rp-id"] {
+			cmp.RPID = x.a.RPID
+		}
+		if f.brk["retry-credential-ids-as-set"] && len(u.CredentialIDs) == len(x.a.CredentialIDs) &&
+			slices.Equal(slices.Sorted(slices.Values(u.CredentialIDs)), slices.Sorted(slices.Values(x.a.CredentialIDs))) {
+			cmp.CredentialIDs = x.a.CredentialIDs
+		}
+		same := reflect.DeepEqual(x.a.ApprovalUpload, cmp)
 		switch {
 		case same && f.brk["upload-repeat-409"]:
 			f.fail(w, http.StatusConflict, "held")
@@ -458,6 +506,21 @@ func (f *approvalsFake) upload(w http.ResponseWriter, r *http.Request) {
 			f.fail(w, http.StatusConflict, "that id holds another request")
 		}
 		return
+	}
+	if f.brk["hints-checked-against-enrolments"] {
+		for _, id := range u.CredentialIDs {
+			enrolled := false
+			for _, e := range f.enrolment {
+				enrolled = enrolled || e.MachineID == u.MachineID && e.Completion != nil && e.Completion.CredentialID == id
+			}
+			if !enrolled {
+				f.fail(w, http.StatusConflict, "a credential id that no enrolment of this machine holds")
+				return
+			}
+		}
+	}
+	if f.brk["credential-ids-sorted"] {
+		u.CredentialIDs = slices.Sorted(slices.Values(u.CredentialIDs))
 	}
 	for _, x := range f.reqs {
 		if x.a.Challenge == u.Challenge && !f.brk["challenge-reused-ok"] {
@@ -500,8 +563,17 @@ func (f *approvalsFake) upload(w http.ResponseWriter, r *http.Request) {
 		ReceivedAt: now.UTC().Format(time.RFC3339Nano), Uploader: uploader}, seq: f.seq}
 	f.settle(x)
 	f.reqs[u.RequestID] = x
-	f.reply(w, http.StatusCreated, x.a)
+	f.reply(w, http.StatusCreated, f.shown(x.a, "upload-reply-drops-hints"))
 	f.publish(x)
+}
+
+// shown is a as a reply shows it: with the switch brk on, without its RPID and
+// CredentialIDs.
+func (f *approvalsFake) shown(a cockpitapi.Approval, brk string) cockpitapi.Approval {
+	if f.brk[brk] {
+		a.RPID, a.CredentialIDs = "", nil
+	}
+	return a
 }
 
 func mustTime(s string) time.Time {
@@ -563,7 +635,7 @@ func (f *approvalsFake) list(w http.ResponseWriter, r *http.Request) {
 			if f.brk["list-drops-uploader"] {
 				a.Uploader = ""
 			}
-			out.Approvals = append(out.Approvals, a)
+			out.Approvals = append(out.Approvals, f.shown(a, "list-drops-hints"))
 		}
 	}
 	f.reply(w, http.StatusOK, out)
@@ -598,6 +670,10 @@ func (f *approvalsFake) decide(w http.ResponseWriter, r *http.Request, id, route
 		route == "deny" && x.a.State == cockpitapi.ApprovalStateApproved && f.brk["deny-after-approve-ok"]
 	if !allowed {
 		f.fail(w, http.StatusConflict, "already decided")
+		return
+	}
+	if route == "approve" && f.brk["approve-unlisted-credential-refused"] && !slices.Contains(x.a.CredentialIDs, as.CredentialID) {
+		f.fail(w, http.StatusConflict, "that credential is not in the request's list")
 		return
 	}
 	x.a.DecidedAt = time.Now().UTC().Format(time.RFC3339Nano)
@@ -899,6 +975,28 @@ var approvalsBrokenRules = []struct{ rule, caseName string }{
 	{"list-limit-uncapped", "the-list-filters-and-its-limit"},
 	{"list-ignores-limit", "the-list-filters-and-its-limit"},
 	{"no-time-expiry", "a-request-expires-by-the-servers-clock"},
+
+	// Contract 1.10: the upload's RPID and CredentialIDs.
+	{"credential-ids-missing-ok", "a-wrong-rp-id-or-credential-list-is-refused"},
+	{"credential-ids-empty-ok", "a-wrong-rp-id-or-credential-list-is-refused"},
+	{"credential-ids-no-max", "a-wrong-rp-id-or-credential-list-is-refused"},
+	{"credential-ids-max-refused", "a-wrong-rp-id-or-credential-list-is-refused"},
+	{"credential-id-padded-ok", "a-wrong-rp-id-or-credential-list-is-refused"},
+	{"credential-id-not-base64url-ok", "a-wrong-rp-id-or-credential-list-is-refused"},
+	{"credential-id-empty-ok", "a-wrong-rp-id-or-credential-list-is-refused"},
+	{"credential-id-no-max", "a-wrong-rp-id-or-credential-list-is-refused"},
+	{"credential-ids-duplicates-ok", "a-wrong-rp-id-or-credential-list-is-refused"},
+	{"rp-id-missing-ok", "a-wrong-rp-id-or-credential-list-is-refused"},
+	{"rp-id-unchecked", "a-wrong-rp-id-or-credential-list-is-refused"},
+	{"upload-reply-drops-hints", "the-rp-id-and-credential-ids-come-back-as-sent"},
+	{"get-drops-hints", "the-rp-id-and-credential-ids-come-back-as-sent"},
+	{"list-drops-hints", "the-rp-id-and-credential-ids-come-back-as-sent"},
+	{"credential-ids-sorted", "the-rp-id-and-credential-ids-come-back-as-sent"},
+	{"retry-ignores-credential-ids", "the-rp-id-and-credential-ids-come-back-as-sent"},
+	{"retry-ignores-rp-id", "the-rp-id-and-credential-ids-come-back-as-sent"},
+	{"retry-credential-ids-as-set", "the-rp-id-and-credential-ids-come-back-as-sent"},
+	{"hints-checked-against-enrolments", "the-rp-id-and-credential-ids-are-checked-against-nothing"},
+	{"approve-unlisted-credential-refused", "the-rp-id-and-credential-ids-are-checked-against-nothing"},
 }
 
 func TestConformanceApprovalsCasesFailWhenTheirRuleIsBroken(t *testing.T) {
@@ -978,7 +1076,7 @@ func TestConformanceApprovalsFailWithoutALoginSecret(t *testing.T) {
 			person++
 		}
 	}
-	if want := len(s.approvalsCases()) - 3; person != want { // plain text, lengths, one challenge: no person route
+	if want := len(s.approvalsCases()) - 5; person != want { // plain text, lengths, one challenge, the two hint cases: no person route
 		t.Errorf("%d cases failed without a login secret, want the %d that use a person route", person, want)
 	}
 }

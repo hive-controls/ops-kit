@@ -2,7 +2,13 @@ package cockpit_test
 
 // The contract 1.9 family: approvals (capability approvals, cockpitapi
 // approvals.go and the RouteApprovals and RouteApprovalEnrolments comments of
-// routes.go). The client has no methods for these routes, so the cases send
+// routes.go), with the upload's required RPID and CredentialIDs of contract
+// 1.10. Every upload of every case carries both. Like every family, it is
+// gated on the capability and never on the MINOR number (cockpitapi Meta): a
+// 1.9 server that advertises approvals fails the cases of 1.10's two fields,
+// because a server is tested with the suite of the kit version it pins.
+//
+// The client has no methods for these routes, so the cases send
 // them raw, built from the cockpitapi constants and types.
 //
 // The person routes (approve, deny, enrolment complete) need the run's signed-in
@@ -20,6 +26,8 @@ package cockpit_test
 // run. Five uploads of a run are made with the machine token, as the
 // conformance machine, because only the machine's own token reports a status:
 // one each in the binding and status cases and three in the machine-moves case.
+// (The hint-refusal case sends one more with the machine token; it is refused,
+// so it counts for nothing.)
 // Two enrolments of a run are the conformance machine's (the enrolment and
 // expiry cases). A server takes ApprovalMaxPerHour uploads and
 // EnrolmentMaxPerHour enrolments of one machine an hour, so one server takes
@@ -35,9 +43,10 @@ package cockpit_test
 //   - the exact Retry-After of the hourly limit (it depends on when the server
 //     received the earlier uploads; the case checks it is 1 to 3600 seconds);
 //   - every shape rule of every field: the cases send a wrong command text, a
-//     wrong digest and challenge length and a lifetime over the maximum; the
-//     other rules (cockpitapi Validate) are unit-tested in the cockpitapi
-//     package, not against a server;
+//     wrong digest and challenge length, a lifetime over the maximum, and
+//     every rule of RPID and CredentialIDs; the other rules (cockpitapi
+//     Validate) are unit-tested in the cockpitapi package, not against a
+//     server;
 //   - an upload whose expiry has already come when it arrives (it is stored
 //     as expired; a case cannot make the network that slow on purpose);
 //   - that a pending request reads expired at ReceivedAt plus
@@ -97,6 +106,9 @@ func (s *suite) approvalsCases() []roomCase {
 		{"an-enrolment-is-completed-once-by-a-person", approvalsCaps, (*suite).caseEnrolment},
 		{"the-list-filters-and-its-limit", approvalsCaps, (*suite).caseApprovalList},
 		{"a-request-expires-by-the-servers-clock", approvalsCaps, (*suite).caseApprovalExpiry},
+		{"a-wrong-rp-id-or-credential-list-is-refused", approvalsCaps, (*suite).caseApprovalHintRefusals},
+		{"the-rp-id-and-credential-ids-come-back-as-sent", approvalsCaps, (*suite).caseApprovalHintsKept},
+		{"the-rp-id-and-credential-ids-are-checked-against-nothing", approvalsCaps, (*suite).caseApprovalHintsNotTrusted},
 	}
 }
 
@@ -169,17 +181,22 @@ func randB64(t testT, n int) string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
-// newUpload is a valid upload for machineID that expires in five minutes.
+// confRPID is the RP ID the suite's uploads and intents name.
+const confRPID = "conformance.example.test"
+
+// newUpload is a valid upload for machineID that expires in five minutes. Its
+// two credential ids are held by no enrolment: the server checks them against
+// nothing.
 func (s *suite) newUpload(t testT, machineID string) cockpitapi.ApprovalUpload {
 	t.Helper()
 	now := time.Now().UTC().Truncate(time.Second)
 	return cockpitapi.ApprovalUpload{
 		ApprovalCode: randHex(t, 4), Challenge: randB64(t, cockpitapi.ApprovalChallengeBytes),
 		CommandDigest: randHex(t, 32), CommandText: "git push --force origin conf-" + s.run,
-		CreatedAt: now.Format(time.RFC3339), ExpiresAt: now.Add(5 * time.Minute).Format(time.RFC3339),
-		Folder: "src", Harness: "claude", MachineID: machineID, RepoName: "conformance-repo",
-		RequestID: randHex(t, 16), Rules: []cockpitapi.ApprovalRule{{RuleID: "git-force-push", Words: "force push"}},
-		SessionHint: randHex(t, 4),
+		CreatedAt: now.Format(time.RFC3339), CredentialIDs: []string{randB64(t, 16), randB64(t, 32)},
+		ExpiresAt: now.Add(5 * time.Minute).Format(time.RFC3339), Folder: "src", Harness: "claude",
+		MachineID: machineID, RepoName: "conformance-repo", RequestID: randHex(t, 16), RPID: confRPID,
+		Rules: []cockpitapi.ApprovalRule{{RuleID: "git-force-push", Words: "force push"}}, SessionHint: randHex(t, 4),
 	}
 }
 
@@ -363,7 +380,7 @@ func (s *suite) newIntent(t testT, machineID string) cockpitapi.EnrolmentIntent 
 	return cockpitapi.EnrolmentIntent{CreatedAt: now.Format(time.RFC3339), EnrolmentID: randHex(t, 16),
 		ExpiresAt: now.Add(time.Minute).Format(time.RFC3339), Label: "conformance", MachineID: machineID,
 		PopChallenge: randB64(t, cockpitapi.ApprovalChallengeBytes), RegChallenge: randB64(t, cockpitapi.ApprovalChallengeBytes),
-		RPID: "conformance.example.test"}
+		RPID: confRPID}
 }
 
 func (s *suite) newCompletion(t testT) cockpitapi.EnrolmentCompletion {
@@ -1106,4 +1123,145 @@ func (s *suite) caseApprovalExpiry(t testT) {
 		t.Errorf("an expired request is in the pending list")
 	}
 	wantStatus(t, s.doRaw(t, "", http.MethodPost, enrolmentPath(in.EnrolmentID, cockpitapi.EnrolmentsCompleteSuffix), mustJSON(t, s.newCompletion(t)), person), http.StatusConflict, "complete an expired enrolment")
+}
+
+// uploadBody is u as JSON with key removed (remove) or set to value.
+func uploadBody(t testT, u cockpitapi.ApprovalUpload, key string, value any, remove bool) []byte {
+	t.Helper()
+	var obj map[string]any
+	mustUnmarshal(t, mustJSON(t, u), &obj)
+	if remove {
+		delete(obj, key)
+	} else {
+		obj[key] = value
+	}
+	return mustJSON(t, obj)
+}
+
+// (1.10) An upload whose RPID or CredentialIDs breaks its rule is 400 at the
+// shape step and nothing is stored, on the admin tier and on the machine tier.
+// Values exactly at the limits are accepted.
+func (s *suite) caseApprovalHintRefusals(t testT) {
+	m := s.uniq("apm")
+	ids := func(n, size int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = randB64(t, size)
+		}
+		return out
+	}
+	set := func(f func(u *cockpitapi.ApprovalUpload)) func(cockpitapi.ApprovalUpload) []byte {
+		return func(u cockpitapi.ApprovalUpload) []byte { f(&u); return mustJSON(t, u) }
+	}
+	for _, c := range []struct {
+		what string
+		body func(u cockpitapi.ApprovalUpload) []byte
+	}{
+		{"no credential_ids key", func(u cockpitapi.ApprovalUpload) []byte { return uploadBody(t, u, "credential_ids", nil, true) }},
+		{"credential_ids null", func(u cockpitapi.ApprovalUpload) []byte { return uploadBody(t, u, "credential_ids", nil, false) }},
+		{"an empty credential_ids list", set(func(u *cockpitapi.ApprovalUpload) { u.CredentialIDs = []string{} })},
+		{"one credential id more than the limit", set(func(u *cockpitapi.ApprovalUpload) { u.CredentialIDs = ids(cockpitapi.ApprovalMaxCredentialIDs+1, 16) })},
+		{"a padded credential id", set(func(u *cockpitapi.ApprovalUpload) {
+			u.CredentialIDs[1] = base64.URLEncoding.EncodeToString([]byte{0x01, 0x02, 0x03, 0x04})
+		})},
+		{"a credential id in the standard alphabet, not base64url", set(func(u *cockpitapi.ApprovalUpload) {
+			u.CredentialIDs[1] = base64.RawStdEncoding.EncodeToString([]byte{0xfb, 0xff, 0xfe, 0x01})
+		})},
+		{"an empty credential id", set(func(u *cockpitapi.ApprovalUpload) { u.CredentialIDs[1] = "" })},
+		{"a credential id one byte over the limit", set(func(u *cockpitapi.ApprovalUpload) {
+			u.CredentialIDs[1] = randB64(t, cockpitapi.ApprovalMaxCredentialIDBytes+1)
+		})},
+		{"two equal credential ids", set(func(u *cockpitapi.ApprovalUpload) { u.CredentialIDs[1] = u.CredentialIDs[0] })},
+		{"no rp_id key", func(u cockpitapi.ApprovalUpload) []byte { return uploadBody(t, u, "rp_id", nil, true) }},
+		{"an rp_id with a capital letter", set(func(u *cockpitapi.ApprovalUpload) { u.RPID = "Conformance.example.test" })},
+		{"an rp_id that is a URL", set(func(u *cockpitapi.ApprovalUpload) { u.RPID = "https://" + confRPID })},
+		{"an rp_id one byte over the limit", set(func(u *cockpitapi.ApprovalUpload) { u.RPID = strings.Repeat("a", cockpitapi.ApprovalMaxRPIDBytes+1) })},
+	} {
+		u := s.newUpload(t, m)
+		r := s.doRaw(t, s.admin, http.MethodPost, cockpitapi.RouteApprovals, c.body(u), nil)
+		wantStatus(t, r, http.StatusBadRequest, "an upload with "+c.what)
+		s.errorBody(t, r)
+		if _, ok := s.getApproval(t, u.RequestID); ok {
+			t.Errorf("a refused upload with %s was stored", c.what)
+		}
+	}
+	// The machine tier is held to the same rule; a refusal counts for nothing.
+	own := s.newUpload(t, s.machineID)
+	r := s.doRaw(t, s.machine, http.MethodPost, cockpitapi.RouteApprovals, uploadBody(t, own, "credential_ids", nil, true), nil)
+	wantStatus(t, r, http.StatusBadRequest, "a machine upload with no credential_ids key")
+	if _, ok := s.getApproval(t, own.RequestID); ok {
+		t.Errorf("a refused machine upload with no credential_ids was stored")
+	}
+
+	at := s.newUpload(t, m)
+	at.CredentialIDs = ids(cockpitapi.ApprovalMaxCredentialIDs, 16)
+	at.CredentialIDs[0] = randB64(t, cockpitapi.ApprovalMaxCredentialIDBytes)
+	at.CredentialIDs[1] = randB64(t, 1)
+	at.RPID = strings.Repeat("a", cockpitapi.ApprovalMaxRPIDBytes)
+	wantStatus(t, s.postUpload(t, s.admin, at), http.StatusCreated, "an upload with the most credential ids, the longest and the shortest one, and the longest rp_id")
+}
+
+// (1.10) RPID and CredentialIDs come back exactly as sent, the list in the
+// order sent, from the upload's reply, the single read and the list. A retry is
+// equal only with the same values: another RPID or other CredentialIDs under a
+// held id is 409 and changes nothing.
+func (s *suite) caseApprovalHintsKept(t testT) {
+	m := s.uniq("apm")
+	u := s.newUpload(t, m)
+	u.CredentialIDs = []string{randB64(t, 16), randB64(t, 64), randB64(t, 1), randB64(t, 32)}
+	slices.SortFunc(u.CredentialIDs, func(a, b string) int { return strings.Compare(b, a) }) // descending: a server that sorts them fails
+	u.RPID = "sub-1.conformance.example.test"
+	same := func(where string, a cockpitapi.Approval) {
+		if a.RPID != u.RPID || !slices.Equal(a.CredentialIDs, u.CredentialIDs) {
+			t.Errorf("%s carries rp_id %q, credential_ids %q; want %q, %q as sent", where, a.RPID, a.CredentialIDs, u.RPID, u.CredentialIDs)
+		}
+	}
+	same("the upload's reply", s.uploadNew(t, u))
+	if a, ok := s.getApproval(t, u.RequestID); ok {
+		same("the single read", a)
+	}
+	_, list := s.listApprovals(t, url.Values{cockpitapi.QueryMachineID: {m}})
+	if len(list) != 1 {
+		t.Fatalf("the list of a machine with one request holds %d", len(list))
+	}
+	same("the list", list[0])
+
+	wantStatus(t, s.postUpload(t, s.admin, u), http.StatusOK, "the same upload again (a retry)")
+	for _, c := range []struct {
+		what string
+		f    func(x *cockpitapi.ApprovalUpload)
+	}{
+		{"one credential id fewer", func(x *cockpitapi.ApprovalUpload) { x.CredentialIDs = x.CredentialIDs[1:] }},
+		{"one credential id more", func(x *cockpitapi.ApprovalUpload) { x.CredentialIDs = append(x.CredentialIDs, randB64(t, 16)) }},
+		{"the credential ids in another order", func(x *cockpitapi.ApprovalUpload) { slices.Reverse(x.CredentialIDs) }},
+		{"another rp_id", func(x *cockpitapi.ApprovalUpload) { x.RPID = confRPID }},
+	} {
+		changed := u
+		changed.CredentialIDs = slices.Clone(u.CredentialIDs)
+		c.f(&changed)
+		wantStatus(t, s.postUpload(t, s.admin, changed), http.StatusConflict, "an upload with a held id and "+c.what)
+	}
+	if a, ok := s.getApproval(t, u.RequestID); ok {
+		same("the request after refused changes", a)
+	}
+}
+
+// (1.10) The server checks RPID and CredentialIDs against nothing: an upload
+// whose credential ids no enrolment holds is stored, and an approval whose
+// assertion names a credential that is not in the list is stored as sent. Only
+// the machine decides (checks V1 to V10).
+func (s *suite) caseApprovalHintsNotTrusted(t testT) {
+	person := s.needPerson(t)
+	u := s.newUpload(t, s.uniq("apm"))
+	u.RPID = "elsewhere.example.test"
+	s.uploadNew(t, u)
+	as := s.newAssertion(t)
+	if slices.Contains(u.CredentialIDs, as.CredentialID) {
+		t.Fatalf("the random assertion's credential id is in the list")
+	}
+	wantStatus(t, s.doRaw(t, "", http.MethodPost, approvalPath(u.RequestID, cockpitapi.ApprovalsApproveSuffix), mustJSON(t, as), person), http.StatusOK, "approve with a credential that is not in the request's list")
+	a, _ := s.getApproval(t, u.RequestID)
+	if a.State != cockpitapi.ApprovalStateApproved || a.Assertion == nil || *a.Assertion != as || !slices.Equal(a.CredentialIDs, u.CredentialIDs) {
+		t.Errorf("after an approval with an unlisted credential the request reads state %q, assertion %+v, credential_ids %q; want approved, the assertion as sent, the list unchanged", a.State, a.Assertion, a.CredentialIDs)
+	}
 }
