@@ -127,6 +127,11 @@ func runCockpitConnect(args []string, resolver paths.Resolver, stdout, stderr io
 		}
 	}
 
+	created := false
+	if p, perr := resolver.ProfilePath(); perr == nil {
+		_, statErr := os.Lstat(p)
+		created = os.IsNotExist(statErr)
+	}
 	path, changes, err := svc.SetCockpitLink(&link, *dryRun)
 	if err != nil {
 		fmt.Fprintf(stderr, "opskit cockpit connect: %v\n", err)
@@ -136,7 +141,7 @@ func runCockpitConnect(args []string, resolver paths.Resolver, stdout, stderr io
 		fmt.Fprintf(stdout, "%s already points at %s as machine %s; nothing changed\n", path, link.URL, link.MachineID)
 		return 0
 	}
-	printKeyChanges(stdout, path, changes, *dryRun)
+	printKeyChanges(stdout, path, changes, *dryRun, created)
 	if *dryRun {
 		return 0
 	}
@@ -368,11 +373,14 @@ func cockpitProbeError(err error) string {
 
 // printKeyChanges writes the change list as one block: the terminal filter
 // trims the edges of each write, so indented lines go out together.
-func printKeyChanges(w io.Writer, path string, changes []enroll.KeyChange, dryRun bool) {
+func printKeyChanges(w io.Writer, path string, changes []enroll.KeyChange, dryRun, created bool) {
 	var b strings.Builder
-	if dryRun {
+	switch {
+	case dryRun:
 		fmt.Fprintf(&b, "would change %s (--dry-run: nothing written):\n", path)
-	} else {
+	case created:
+		fmt.Fprintf(&b, "created %s (there was none):\n", path)
+	default:
 		fmt.Fprintf(&b, "updated %s (the previous file is kept in the backups folder of the data directory):\n", path)
 	}
 	overrideURLs := false
@@ -468,7 +476,7 @@ func runCockpitDisconnect(args []string, resolver paths.Resolver, stdout, stderr
 		fmt.Fprintf(stdout, "%s points at no Cockpit; nothing changed\n", path)
 		return 0
 	}
-	printKeyChanges(stdout, path, changes, *dryRun)
+	printKeyChanges(stdout, path, changes, *dryRun, false)
 	if *dryRun {
 		return 0
 	}

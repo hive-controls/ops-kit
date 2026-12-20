@@ -322,7 +322,7 @@ func TestCockpitConnectTwiceDryRunAndDisconnect(t *testing.T) {
 func TestCockpitConnectNoCheckIsHonest(t *testing.T) {
 	profilePath := cockpitTestEnv(t)
 	code, out, errOut := runCockpitCLI(t, "connect", "--url", "https://cockpit.example", "--machine-id", "workstation", "--machine-token-ref", "credman:cockpit-machine", "--no-check")
-	if code != 0 || !strings.Contains(out, "checks skipped (--no-check)") {
+	if code != 0 || !strings.Contains(out, "checks skipped (--no-check)") || !strings.Contains(out, "created ") || strings.Contains(out, "previous file") {
 		t.Fatalf("exit %d\n%s%s", code, out, errOut)
 	}
 	if !strings.Contains(readFileOrEmpty(t, profilePath), "ingest_token_ref: credman:cockpit-machine") {
