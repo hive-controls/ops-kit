@@ -1,0 +1,203 @@
+name: Install smoke
+
+# Runs the two installers, as a first-time user would, on clean GitHub runners and checks the
+# program they install. It needs a published release to download, so it cannot pass before the
+# first release exists.
+#
+# It starts three ways:
+#   - by hand (workflow_dispatch) with a release tag, for example v0.1.0-rc1;
+#   - when a release is published by a person (release: published);
+#   - when the Release workflow finishes for a tag. GoReleaser publishes with the repository's own
+#     token, and GitHub does not start workflows from events made with that token, so the
+#     release trigger alone would never fire for a normal release.
+#
+# The installers are the files in this checkout. They run anonymously (no GITHUB_TOKEN) like a
+# stranger's install, with OPSKIT_VERSION set and OPSKIT_INSTALL_DIR inside the runner's temp
+# folder. Nothing is installed anywhere else.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release tag to install, for example v0.1.0-rc1
+        required: true
+        type: string
+  release:
+    types: [published]
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Resolve version
+    # A Release run only counts when it succeeded for a pushed tag (head_branch is the tag name).
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       startsWith(github.event.workflow_run.head_branch, 'v'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      ver: ${{ steps.resolve.outputs.ver }}
+    steps:
+      - name: Resolve and check the release tag
+        id: resolve
+        shell: bash
+        env:
+          RAW_TAG: ${{ inputs.version || github.event.release.tag_name || github.event.workflow_run.head_branch }}
+        run: |
+          tag="$RAW_TAG"
+          case "$tag" in v*) ;; *) tag="v$tag" ;; esac
+          if ! printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+            echo "::error::'$RAW_TAG' is not a release tag such as v0.1.0 or v0.1.0-rc1"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "ver=${tag#v}" >> "$GITHUB_OUTPUT"
+          echo "Installing release $tag"
+
+  unix:
+    name: install.sh (${{ matrix.os }})
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    env:
+      OPSKIT_VERSION: ${{ needs.prepare.outputs.tag }}
+      EXPECT_VER: ${{ needs.prepare.outputs.ver }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run install.sh
+        shell: bash
+        run: |
+          export OPSKIT_INSTALL_DIR="$RUNNER_TEMP/opskit-bin"
+          sh ./install.sh 2>&1 | tee "$RUNNER_TEMP/install.out"
+          # The install folder is not on PATH yet, so the installer must say how to add it.
+          grep -q 'is not in your PATH' "$RUNNER_TEMP/install.out"
+          echo "$OPSKIT_INSTALL_DIR" >> "$GITHUB_PATH"
+
+      - name: opskit version is the version asked for
+        shell: bash
+        run: |
+          out="$(opskit version)"
+          echo "$out"
+          case "$out" in
+            "opskit ${EXPECT_VER} ("*) ;;
+            *) echo "::error::expected 'opskit ${EXPECT_VER} (...' but got '$out'"; exit 1 ;;
+          esac
+
+      - name: opskit doctor runs to its end
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          # A bare runner has no harness, no repository and no profile. Doctor is expected to
+          # exit 0 with a few warnings there (it did on a bare folder on a Windows PC). The
+          # only thing asserted is that it reaches its final "summary:" line, so a crash or
+          # an unreadable folder fails the job. Its own checks are not judged here.
+          export OPSKIT_CONFIG_DIR="$RUNNER_TEMP/opskit-config" OPSKIT_DATA_DIR="$RUNNER_TEMP/opskit-data"
+          set +e
+          out="$(opskit doctor 2>&1)"
+          code=$?
+          set -e
+          printf '%s\n' "$out"
+          echo "doctor exit code: $code"
+          printf '%s\n' "$out" | grep -q '^summary:'
+
+      - name: opskit upgrade --check
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        env:
+          # Only lifts GitHub's anonymous rate limit for the release lookup.
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          export OPSKIT_CONFIG_DIR="$RUNNER_TEMP/opskit-config" OPSKIT_DATA_DIR="$RUNNER_TEMP/opskit-data"
+          # A prerelease tag is only found when prereleases are included.
+          case "$OPSKIT_VERSION" in *-*) pre="--pre" ;; *) pre="" ;; esac
+          # shellcheck disable=SC2086
+          opskit upgrade --check $pre
+
+  windows:
+    name: install.ps1 (${{ matrix.shell == 'powershell' && 'Windows PowerShell 5.1' || 'PowerShell 7' }})
+    needs: prepare
+    runs-on: windows-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [powershell, pwsh]
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    env:
+      OPSKIT_VERSION: ${{ needs.prepare.outputs.tag }}
+      EXPECT_VER: ${{ needs.prepare.outputs.ver }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run install.ps1
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:OPSKIT_INSTALL_DIR = Join-Path $env:RUNNER_TEMP 'opskit-bin'
+          Write-Host "PowerShell $($PSVersionTable.PSVersion)"
+          $out = (& .\install.ps1 *>&1 | Out-String)
+          Write-Host $out
+          # The install folder is not on PATH yet, so the installer must say how to add it.
+          if ($out -notmatch 'is not in your PATH') { throw 'the installer did not print the PATH note' }
+          Add-Content -Path $env:GITHUB_PATH -Value $env:OPSKIT_INSTALL_DIR -Encoding ascii
+
+      - name: opskit version is the version asked for
+        run: |
+          $out = (& opskit version | Out-String).Trim()
+          Write-Host $out
+          if (-not $out.StartsWith("opskit $env:EXPECT_VER (")) {
+            throw "expected 'opskit $env:EXPECT_VER (...' but got '$out'"
+          }
+
+      - name: opskit doctor runs to its end
+        working-directory: ${{ runner.temp }}
+        run: |
+          # A bare runner has no harness, no repository and no profile. Doctor is expected to
+          # exit 0 with a few warnings there (it did on a bare folder on a Windows PC). The
+          # only thing asserted is that it reaches its final "summary:" line, so a crash or
+          # an unreadable folder fails the job. Its own checks are not judged here.
+          $ErrorActionPreference = 'Continue'
+          $env:OPSKIT_CONFIG_DIR = Join-Path $env:RUNNER_TEMP 'opskit-config'
+          $env:OPSKIT_DATA_DIR = Join-Path $env:RUNNER_TEMP 'opskit-data'
+          $out = (& opskit doctor 2>&1 | Out-String)
+          $code = $LASTEXITCODE
+          Write-Host $out
+          Write-Host "doctor exit code: $code"
+          if ($out -notmatch '(?m)^summary:') { throw 'doctor did not reach its summary line' }
+
+      - name: opskit upgrade --check
+        working-directory: ${{ runner.temp }}
+        env:
+          # Only lifts GitHub's anonymous rate limit for the release lookup.
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $env:OPSKIT_CONFIG_DIR = Join-Path $env:RUNNER_TEMP 'opskit-config'
+          $env:OPSKIT_DATA_DIR = Join-Path $env:RUNNER_TEMP 'opskit-data'
+          # A prerelease tag is only found when prereleases are included.
+          $flags = @('--check')
+          if ($env:OPSKIT_VERSION.Contains('-')) { $flags += '--pre' }
+          $out = (& opskit upgrade @flags 2>&1 | Out-String)
+          $code = $LASTEXITCODE
+          Write-Host $out
+          if ($code -ne 0) { throw "opskit upgrade --check exited with $code" }

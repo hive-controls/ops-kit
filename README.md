@@ -25,7 +25,31 @@
   irm https://raw.githubusercontent.com/hive-controls/ops-kit/main/install.ps1 | iex
   ```
 
-Make sure the install directory is on your `PATH`. Set `OPSKIT_VERSION` to a release tag to install that version instead of the latest. Set `GITHUB_TOKEN` or `GH_TOKEN` (the macOS/Linux installer also tries `gh auth token`) if GitHub rate-limits anonymous requests from your network; the installers do not need a token otherwise. The archives are also on the [releases page](https://github.com/hive-controls/ops-kit/releases).
+**What you need first.** The installers need no Go toolchain and no Git. macOS and Linux need `curl` and `tar`; Windows needs PowerShell 5.1 or newer, which comes with Windows. Step 2 needs **Git** installed and on your `PATH`: `opskit enroll` asks `git` for the repository's name and `opskit git-gate install` sets a git hook.
+
+**Keep the install folder on your `PATH`.** The installers never change your shell profile or the Windows registry, so `opskit` may be "not found" in a new terminal (on a new Mac account, `~/.local/bin` is not on `PATH` yet). Add the folder once, then open a new terminal. If you set `OPSKIT_INSTALL_DIR`, use that folder instead of the default.
+
+- PowerShell (adds `%LOCALAPPDATA%\ops-kit\bin` to your user `PATH`):
+
+  ```powershell
+  [Environment]::SetEnvironmentVariable('Path', "$env:LOCALAPPDATA\ops-kit\bin;" + [Environment]::GetEnvironmentVariable('Path', 'User'), 'User')
+  ```
+
+- zsh (the macOS default shell):
+
+  ```bash
+  echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
+  ```
+
+- bash (use `~/.bash_profile` instead of `~/.bashrc` on macOS):
+
+  ```bash
+  echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
+  ```
+
+**The downloads are not signed.** The release files are not code-signed or notarized. The installers check the archive's SHA-256 against `checksums.txt` from the same release, which catches a damaged or incomplete download; it does not prove who published the file. If you download an archive with a browser instead, macOS or Windows may warn that it comes from an unidentified publisher; the installers do not go through the browser.
+
+Set `OPSKIT_VERSION` to a release tag to install that version instead of the latest. Set `GITHUB_TOKEN` or `GH_TOKEN` (the macOS/Linux installer also tries `gh auth token`) if GitHub rate-limits anonymous requests from your network; the installers do not need a token otherwise. The archives are also on the [releases page](https://github.com/hive-controls/ops-kit/releases).
 
 Or install from source, with Go `1.26.12` or newer:
 
@@ -53,6 +77,42 @@ make check
 
 ---
 
+## Remove opskit
+
+There is no `opskit uninstall`. Do these steps in this order. The hooks that opskit adds to your harnesses and to your repositories run `opskit` by name, so if you delete the program first, Claude Code blocks every hooked tool call and `git commit` fails in a repository where you ran `opskit git-gate install`, until you remove those entries by hand.
+
+1. **Turn the harness hooks off.** In `profile.yaml` (folder in the table below) set the following, then run `opskit sync`. It removes the hook entries opskit added to the harness configs, such as `~/.claude/settings.json`, and leaves your own hooks alone. `opskit doctor` (the `hooks.wiring` line) says if any are left; `opskit sync --force` removes an entry you edited by hand and keeps a backup.
+
+   ```yaml
+   hooks:
+     enabled: false
+   ```
+
+2. **Take opskit's hooks out of each repository where you ran `opskit git-gate install`.** From the repository root, remove the three scripts `.githooks/pre-commit`, `.githooks/commit-msg` and `.githooks/pre-push` and run `git config --unset core.hooksPath`. If `opskit git-gate install` set one of your own hooks aside as `.githooks/<name>.legacy`, rename it back. You can also delete `.opskit.yaml` and the `.opskit/` folder, which holds `kit.lock`, the list of files opskit generated in that repository.
+3. **Stop the background service,** if you ever ran `opskit daemon install`: `opskit daemon uninstall`. `opskit daemon status` shows whether one is installed.
+4. **Delete the program, then the folders.**
+
+| | macOS and Linux | Windows |
+|---|---|---|
+| Program | `~/.local/bin/opskit` (or the folder in `OPSKIT_INSTALL_DIR`) | `%LOCALAPPDATA%\ops-kit\bin\opskit.exe` |
+| Settings (`profile.yaml`, `equip.yaml`) | `~/.config/ops-kit` (`$XDG_CONFIG_HOME/ops-kit` if set) | `%APPDATA%\ops-kit` |
+| Data (memory, messages, daemon files, backups, the machine `kit.lock`) | `~/.local/share/ops-kit` (`$XDG_DATA_HOME/ops-kit` if set) | `%LOCALAPPDATA%\ops-kit` |
+| One-time override tokens, if you ever made one | `~/.opskit` | `%USERPROFILE%\.opskit` |
+| Background service | macOS: `~/Library/LaunchAgents/com.hive-controls.opskit-daemon.plist`; Linux: `~/.config/systemd/user/opskit-daemon.service` | Task Scheduler task `opskit-daemon` |
+
+On Windows the program sits inside the data folder, so deleting `%LOCALAPPDATA%\ops-kit` removes the program too. Stop `opskit daemon` first (step 3): Windows will not delete a program that is running. If you set `OPSKIT_CONFIG_DIR` or `OPSKIT_DATA_DIR`, those folders replace the ones in the table.
+
+`opskit sync` also wrote rules, skills and MCP entries into the configs of the harnesses on this machine. They are plain files; the data folder's `kit.lock` lists them. Delete the ones you do not want.
+
+**Check that nothing is left.** In a new terminal:
+
+- `opskit` is not found (`command -v opskit` on macOS and Linux, `Get-Command opskit` in PowerShell).
+- No `opskit` entry is left in the harness configs, for example `grep opskit ~/.claude/settings.json` (PowerShell: `Select-String opskit $env:USERPROFILE\.claude\settings.json`) prints nothing.
+- The service is gone: `launchctl list | grep opskit` (macOS), `systemctl --user list-unit-files | grep opskit` (Linux) or `schtasks /Query /TN opskit-daemon` (Windows, which answers that the task cannot be found).
+- In a repository you took the hooks out of, `git config --get core.hooksPath` prints nothing.
+
+---
+
 ## Supported Harnesses
 
 | Harness | Rules & Skills | MCP Wiring | Native Hook Sync | Wake Delivery |
@@ -69,7 +129,7 @@ make check
 
 **What the policy floor is.** `opskit hook` catches agent mistakes and plain injected commands before the harness runs them. It is not a sandbox. A repository's own `.opskit.yaml` can ask to switch most of its rules off, which takes effect only once a person approves it in their own terminal (`opskit git-gate trust --policy`, which shows what each setting switches off). That terminal check, like the one on `opskit override`, stops an agent's plain shell call but not a program that opens a console or pseudo-terminal of its own. For shell commands the secret-file check covers only a fixed list of reader commands. [SECURITY.md](SECURITY.md) lists every limit.
 
-**What a failed hook does.** `opskit doctor` states it per harness (`hooks.floor.<harness>`): which tools reach the `PreToolUse` hook and whether a hook that crashes, cannot start or times out blocks the call, lets it continue, or is not known (labelled documented or measured). Claude Code's projected `PreToolUse` hook carries `"onFailure": "block"`, so a failure blocks; its `PowerShell` tool is hooked too, and `doctor` says how its text is read (every rule on what opskit's PowerShell reader parses, only protected file and secret names for the rest; text too large to read within its work budget is refused). Gemini CLI and Antigravity have no fail-closed setting. The floor is reported `armed` for all three, never `live`: that word is kept for what was verified just now, and the failure outcomes are documented (Antigravity: measured on macOS and Windows), not measured here. Because the hook runs `opskit` by name, remove the hooks before removing the binary: set `hooks.enabled: false` in `profile.yaml` and run `opskit sync` (it removes the entries `kit.lock` records and leaves your own hooks alone; a hand-edited opskit entry is reported and kept unless you pass `--force`). With the binary gone first, Claude Code blocks every hooked tool call until the `opskit` entries are deleted from `~/.claude/settings.json` by hand.
+**What a failed hook does.** `opskit doctor` states it per harness (`hooks.floor.<harness>`): which tools reach the `PreToolUse` hook and whether a hook that crashes, cannot start or times out blocks the call, lets it continue, or is not known (labelled documented or measured). Claude Code's projected `PreToolUse` hook carries `"onFailure": "block"`, so a failure blocks; its `PowerShell` tool is hooked too, and `doctor` says how its text is read (every rule on what opskit's PowerShell reader parses, only protected file and secret names for the rest; text too large to read within its work budget is refused). Gemini CLI and Antigravity have no fail-closed setting. The floor is reported `armed` for all three, never `live`: that word is kept for what was verified just now, and the failure outcomes are documented (Antigravity: measured on macOS and Windows), not measured here. Because the hook runs `opskit` by name, remove the hooks before removing the binary: set `hooks.enabled: false` in `profile.yaml` and run `opskit sync` (it removes the entries `kit.lock` records and leaves your own hooks alone; a hand-edited opskit entry is reported and kept unless you pass `--force`). With the binary gone first, Claude Code blocks every hooked tool call until the `opskit` entries are deleted from `~/.claude/settings.json` by hand. The full order is in [Remove opskit](#remove-opskit).
 
 ---
 
