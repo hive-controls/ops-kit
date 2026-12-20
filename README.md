@@ -47,7 +47,13 @@
   echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
   ```
 
-**The downloads are not signed.** The release files are not code-signed or notarized. The installers check the archive's SHA-256 against `checksums.txt` from the same release, which catches a damaged or incomplete download; it does not prove who published the file. If you download an archive with a browser instead, macOS or Windows may warn that it comes from an unidentified publisher; the installers do not go through the browser.
+**The downloads are not signed.** The release files are not code-signed or notarized. The installers check the archive's SHA-256 against `checksums.txt` from the same release, which catches a damaged or incomplete download; it does not prove who published the file. Releases from v0.2.0 on also carry a build attestation, which you can check for any file you downloaded (needs the [GitHub CLI](https://cli.github.com/)):
+
+```bash
+gh attestation verify <file> --repo hive-controls/ops-kit
+```
+
+It proves that this repository's release workflow built the file; it does not make Windows or macOS trust the binary. If you download an archive with a browser instead, macOS or Windows may still warn that it comes from an unidentified publisher; the installers do not go through the browser. They check the SHA-256 only, not the attestation.
 
 Set `OPSKIT_VERSION` to a release tag to install that version instead of the latest. Set `GITHUB_TOKEN` or `GH_TOKEN` (both installers also try `gh auth token` when the GitHub CLI is installed) if GitHub rate-limits anonymous requests from your network; the installers do not need a token otherwise. The archives are also on the [releases page](https://github.com/hive-controls/ops-kit/releases).
 

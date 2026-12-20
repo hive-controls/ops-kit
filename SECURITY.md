@@ -10,6 +10,15 @@ Include the `opskit` version (`opskit --version`), your operating system and har
 
 `opskit` is pre-1.0. Only the latest release receives security fixes. Upgrade with `opskit upgrade` before reporting.
 
+## Checking a download
+
+The release files are not code-signed or notarized. Two checks are open to you:
+
+- `checksums.txt` lists the SHA-256 of every archive. It catches a damaged or incomplete download. It comes from the same release as the archive, so it does not prove who built the file.
+- Releases from v0.2.0 on carry a build attestation signed through GitHub. `gh attestation verify <file> --repo hive-controls/ops-kit` proves that this repository's release workflow produced the file. It does not make Windows or macOS trust the binary, and it says nothing about whether the code is free of flaws.
+
+The installers and `opskit upgrade` check the SHA-256 only; they do not check the attestation.
+
 ## What the policy floor is for
 
 `opskit hook <harness> <event>` checks the shell commands and file paths an AI coding agent is about to use, before the harness runs them. This is the "policy floor". It exists to catch:
