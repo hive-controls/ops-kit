@@ -76,7 +76,8 @@ package cockpitapi
 //     instead. Members are taken in ascending handle order.
 //   - The turns the discussion makes free. While it is active, each of these
 //     turns spends no turn budget, is never refused for it, and counts once in
-//     TurnsUsed: a discussion turn; a mention turn that a seat's post starts
+//     TurnsUsed: a discussion turn, whoever wrote the message that queued it,
+//     the owner included; a mention turn that a seat's post starts
 //     with "@handle"; and the lead's turn that a seat's "@owner" ask starts
 //     (the lead rules on the Ask* states, rooms_state.go). A mention that folds
 //     into a turn already queued queues nothing and counts nothing. The turns
