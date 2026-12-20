@@ -14,11 +14,23 @@ import (
 // accepted one (ADR-0007 Decision 7.1 keeps that key) and is named only as such.
 const MachineTokenSetting = directIngestTokenEnvVar
 
-// storeMachineToken is what every credential hint ends with: where an operator
-// puts a machine token, and that a running daemon needs the restart (it reads
-// its profile and equip.yaml once, at start).
-const storeMachineToken = "store it with `opskit equip secret " + MachineTokenSetting + " <ref>` " +
-	"(cockpit.ingest_token_ref in profile.yaml is the other accepted place), then restart the daemon: `opskit daemon restart`"
+// storeMachineToken is what every credential hint ends with: where to put the
+// machine token's reference so that it is the one in force (TokenRefPlace), and
+// that a running daemon needs the restart (it reads its profile and equip.yaml
+// once, at start).
+func storeMachineToken(cfg Config) string {
+	const restart = ", then restart the daemon: `opskit daemon restart`"
+	switch TokenRefPlace(cfg, true) {
+	case TokenPlaceEnv:
+		return "change the reference in the environment variable " + ingestTokenRefEnvVar +
+			", which is in force (it replaces profile.yaml and equip.yaml)" + restart
+	case TokenPlaceProfile:
+		return "set its reference with `opskit cockpit connect --machine-token-ref <ref>` (with this machine's --url and --machine-id): " +
+			"cockpit.ingest_token_ref in profile.yaml is in force, and equip.yaml's " + MachineTokenSetting + " is not used while it is set" + restart
+	}
+	return "store it with `opskit equip secret " + MachineTokenSetting + " <ref>` " +
+		"(cockpit.ingest_token_ref in profile.yaml, set by `opskit cockpit connect`, is the other accepted place and wins when set)" + restart
+}
 
 // CredentialRefusal is what a state file records of a refused or missing
 // machine credential: the HTTP status the Cockpit answered (401 or 403, 0 when
@@ -75,7 +87,9 @@ func refusalIf(keep bool, r CredentialRefusal) CredentialRefusal {
 }
 
 // CredentialHint is the one place that says what to do about this machine's
-// Cockpit credential. configuredID is this machine's cockpit.machine_id.
+// Cockpit credential. cfg is this machine's Cockpit configuration: its
+// cockpit.machine_id, and where its token reference is in force, which the hint
+// names as the place to change.
 //
 //   - status 401: the server does not know this token (revoked, or issued by
 //     another server); issue a new one for this machine and store it.
@@ -83,31 +97,33 @@ func refusalIf(keep bool, r CredentialRefusal) CredentialRefusal {
 //     both ids are said.
 //   - any other 403: the token is known but not allowed to do this.
 //   - status 0: no token resolves at all.
-func CredentialHint(status int, configuredID, boundID string) string {
+func CredentialHint(cfg Config, status int, boundID string) string {
+	configuredID := cfg.MachineID
+	store := storeMachineToken(cfg)
 	r := CredentialRefusal{Status: status, BoundMachine: boundID}.sanitized()
 	if status != 0 && r.Status == 0 {
-		return "the Cockpit refused this machine's credential; " + storeMachineToken
+		return "the Cockpit refused this machine's credential; " + store
 	}
 	switch r.Status {
 	case http.StatusUnauthorized:
 		return "the Cockpit does not know this machine's token (it was revoked, or it was issued by another Cockpit server): " +
-			"issue a new token for this machine on the Cockpit server, then " + storeMachineToken
+			"issue a new token for this machine on the Cockpit server, then " + store
 	case http.StatusForbidden:
 		if r.BoundMachine != "" {
 			return fmt.Sprintf("this token belongs to another machine: the Cockpit says it is bound to machine id %q, but this machine is configured as %q (cockpit.machine_id). "+
 				"Either set cockpit.machine_id to %q in profile.yaml, or issue a token for %q on the Cockpit server, then %s",
-				r.BoundMachine, safeID(configuredID), r.BoundMachine, safeID(configuredID), storeMachineToken)
+				r.BoundMachine, safeID(configuredID), r.BoundMachine, safeID(configuredID), store)
 		}
 		return "the Cockpit knows this machine's token but refused it for this request " +
 			"(most often it is bound to a different machine id than this machine's cockpit.machine_id, or it is a read token used to write): " +
-			"issue a token bound to this machine's id on the Cockpit server, then " + storeMachineToken
+			"issue a token bound to this machine's id on the Cockpit server, then " + store
 	}
-	return "no machine token resolves for this machine: issue one for this machine on the Cockpit server, then " + storeMachineToken
+	return "no machine token resolves for this machine: issue one for this machine on the Cockpit server, then " + store
 }
 
 // Hint is CredentialHint for the recorded refusal.
-func (r CredentialRefusal) Hint(configuredID string) string {
-	return CredentialHint(r.Status, configuredID, r.BoundMachine)
+func (r CredentialRefusal) Hint(cfg Config) string {
+	return CredentialHint(cfg, r.Status, r.BoundMachine)
 }
 
 func safeID(id string) string {

@@ -77,7 +77,7 @@ func validateJSON(compiled *compiledSchema, data []byte, what string) error {
 		return fmt.Errorf("decode %s JSON: %w", what, err)
 	}
 	if err := s.Validate(decoded); err != nil {
-		return fmt.Errorf("validate %s: %w", what, err)
+		return schemaError(what, err)
 	}
 	return nil
 }
@@ -189,7 +189,7 @@ func loadValidatedYAML[T any](data []byte, compiled *compiledSchema, what string
 		return zero, err
 	}
 	if err := s.Validate(normalized); err != nil {
-		return zero, fmt.Errorf("validate %s: %w", what, err)
+		return zero, schemaError(what, err)
 	}
 	var cfg T
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
