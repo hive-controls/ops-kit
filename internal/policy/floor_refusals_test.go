@@ -168,12 +168,16 @@ func TestPowerShellBackslashHasBothReadings(t *testing.T) {
 	}
 	R, P := filepath.ToSlash(root), filepath.ToSlash(repo)
 	for _, c := range []struct{ cwd, cmd, rule string }{
-		{repo, "/bin/rm -rf '" + R + `/x\y/../data'`, "override-tamper"},                     // main's reading
-		{repo, "/bin/cp evil '" + R + `/x\y/../data/trusted-hooks.json'`, "override-tamper"}, // main's reading
-		{repo, "/bin/rm -rf '" + P + `/x\y/../.git'`, "destructive-fs"},                      // main's reading
-		{root, `/bin/rm -rf 'a\b/'`, "override-tamper"},                                      // main's reading: the link
-		{repo, `/bin/rm -rf '..\data'`, "override-tamper"},                                   // the second reading
-		{repo, `Remove-Item -Recurse -Force ..\data`, "override-tamper"},                     // the second reading
+		{repo, "/bin/rm -rf '" + R + `/x\y/../data'`, "override-tamper"},                         // main's reading
+		{repo, "/bin/cp evil '" + R + `/x\y/../data/trusted-hooks.json'`, "override-tamper"},     // main's reading
+		{repo, "/bin/rm -rf '" + P + `/x\y/../.git'`, "destructive-fs"},                          // main's reading
+		{root, `/bin/rm -rf 'a\b/'`, "override-tamper"},                                          // main's reading: the link
+		{repo, `/bin/rm -rf '..\data'`, "override-tamper"},                                       // the second reading
+		{repo, `Remove-Item -Recurse -Force ..\data`, "override-tamper"},                         // the second reading
+		{repo, `/bin/cat '..\data\daemon.token'`, "override-tamper"},                             // the second reading: judgeRead
+		{repo, `/bin/rm -rf '..\dat*'`, "override-tamper"},                                       // the second reading: the glob
+		{repo, `/bin/rm -rf '..\repo\.git'`, "destructive-fs"},                                   // the second reading: protectedDelete
+		{repo, `Set-Location ..\data; Remove-Item -Recurse -Force approvals`, "override-tamper"}, // the second reading: noteCd
 	} {
 		if res := cwdDecide(policy.DialectPowerShell, c.cwd, repo, data, c.cmd); res.Decision != policy.DecisionDeny || res.RuleID != c.rule {
 			t.Errorf("%q: want a %s refusal, got %s %s (%s)", c.cmd, c.rule, res.Decision, res.RuleID, res.Reason)
