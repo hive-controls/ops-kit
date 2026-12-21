@@ -19,8 +19,8 @@ func TestFolderSpellsACdTargetAsTheResolverDoes(t *testing.T) {
 		{"windows", `C:\work\repo`, "", `D:\`, "D:/", true},
 		{"windows", `C:\work\repo`, "", `..\..\..`, "C:/", true},
 		{"windows", `C:\work\repo`, `C:\profiles\u`, `~\proj`, "C:/profiles/u/proj", true},
-		{"windows", `C:\work\repo`, "", "D:x", "", false},                // the current folder of drive D
-		{"windows", `C:\work\repo`, "", "HKLM:/x", "", false},            // a provider path
+		{"windows", `C:\work\repo`, "", "D:x", "", false},                   // the current folder of drive D
+		{"windows", `C:\work\repo`, "", "HKLM:/x", "", false},               // a provider path
 		{"windows", `C:\work\repo`, `C:\profiles\u`, "~other/x", "", false}, // another user's home
 		{"linux", "/work/repo", "/var/u", "../data", "/work/data", true},
 		{"linux", "/work/repo", "/var/u", "/c/work", "/c/work", true}, // only Windows reads the drive forms
