@@ -83,6 +83,10 @@ func TestBacktickNameBothReadings(t *testing.T) {
 // Program Files, the working directory however spelled, and the HKLM: and HKCR: hives. What an ordinary user
 // owns under a system path stays deletable.
 func TestProtectedDeleteTargets(t *testing.T) {
+	// A home folder of the test's own: the answers do not depend on the machine's own overrides folder.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	B, P := policy.DialectBash, policy.DialectPowerShell
 	deny := []shellCase{
 		{B, `rm -rf .git`}, {B, `rm -rf .git/`}, {B, `rm -rf .git/*`}, {B, `rm -rf ./sub/../.git`},

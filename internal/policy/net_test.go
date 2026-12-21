@@ -21,8 +21,16 @@ const netMinRows = 40000
 
 // netException is one row the floor may now read differently from main, on purpose. testdata/net/exceptions.txt holds
 // one per line: "<mode> <id> <prefix> <reason>", where id is the first 16 hex digits of sha256(text) and prefix is
-// netTextPrefix(text) as a Go quoted string. It starts empty.
+// netTextPrefix(text) as a Go quoted string. Only one class of row may be listed (countOnly): main refused it by
+// analysis-budget alone.
 type netException struct{ mode, id, prefix, reason string }
+
+// countOnly reports main's reading of a row that may be listed in exceptions.txt: refused by analysis-budget alone, its
+// only finding. The added phase's cap was too tight for two full glob listings in one call (its glob words were counted
+// again as reads); those texts are now read in full. No other row may be read differently from main.
+func countOnly(was netResult) bool {
+	return was.Decision == "deny" && was.Rule == "analysis-budget" && !was.Overridable && slices.Equal(was.Findings, []string{"analysis-budget|"})
+}
 
 func netTextID(text string) string {
 	sum := sha256.Sum256([]byte(text))
@@ -169,8 +177,10 @@ func TestRecordedNet(t *testing.T) {
 					}
 					key := m + " " + netTextID(row.Text)
 					mu.Lock()
-					if _, ok := exceptions[key]; ok {
+					if _, ok := exceptions[key]; ok && countOnly(row.Results[i]) {
 						used[key] = true
+					} else if ok {
+						misses = append(misses, miss{key, row.Text, loss + " (listed in exceptions.txt, but main did not refuse it by analysis-budget alone)"})
 					} else {
 						misses = append(misses, miss{key, row.Text, loss})
 					}

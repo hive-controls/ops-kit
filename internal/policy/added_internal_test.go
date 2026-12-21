@@ -57,9 +57,9 @@ func TestAddedPhaseJudgesEachPathOnceAndAtMostTheCap(t *testing.T) {
 		over[i] = fmt.Sprintf("t%d", i)
 	}
 	globs := strings.Repeat("many/* ", 100)
-	psCount := n + 1
+	psCount := n
 	if runtime.GOOS != "windows" {
-		psCount = n + 2
+		psCount = n + 1
 	}
 	for _, c := range []struct {
 		name    string
@@ -68,21 +68,23 @@ func TestAddedPhaseJudgesEachPathOnceAndAtMostTheCap(t *testing.T) {
 		paths   int // judged paths
 		refused bool
 	}{
-		// Each name a glob lists is judged once, whatever the repeats; and the word many/* once, as a read (a glob
-		// can list a guard file's name).
-		{"find", DialectBash, "find " + globs + "-delete", n + 1, false},
-		{"rm", DialectBash, "rm -rf " + globs, n + 1, false},
+		// Each name a glob lists is judged once, whatever the repeats. The word many/* is not judged again as a read:
+		// each name it lists is judged as a write (inFull).
+		{"find", DialectBash, "find " + globs + "-delete", n, false},
+		{"rm", DialectBash, "rm -rf " + globs, n, false},
 		// The same glob in two commands of one call: the second is judged from the memo.
-		{"rm twice", DialectBash, "rm -rf many/*; rm -rf many/*", n + 1, false},
+		{"rm twice", DialectBash, "rm -rf many/*; rm -rf many/*", n, false},
+		// cp only reads its sources: the word many/* is judged as a read, besides the n names copied into build.
+		{"cp", DialectBash, "cp -r " + globs + "build", n + 1, false},
 		// Distinct plain names past the cap in a removal: refused before its writes are listed.
 		{"rm of many words", DialectBash, "rm -f " + strings.Join(over, " ") + " " + strings.Join(over, " "), 0, true},
-		// On Linux and macOS "many\*" as written lists nothing (one name), and its second reading lists the n names,
-		// each judged as removed only: a command that only removes makes none of them (psCount).
+		// On Linux and macOS "many\*" as written lists nothing (one name, removed), and its second reading lists the n
+		// names, each judged as removed only: a command that only removes makes none of them (psCount).
 		{"Remove-Item", DialectPowerShell, "Remove-Item -Recurse -Force " + strings.Repeat(`many\*, `, 99) + `many\*`, psCount, false},
 		// mklink: the link "a", and each listed name, linked (an absolute name: only as written).
-		{"mklink", DialectBash, "mklink /J a " + globs, n + 2, false},
+		{"mklink", DialectBash, "mklink /J a " + globs, n + 1, false},
 		// ln -s into build: each new name build/<name>, and each listed name, linked.
-		{"ln -s", DialectBash, "ln -s " + globs + "build", 2*n + 1, false},
+		{"ln -s", DialectBash, "ln -s " + globs + "build", 2 * n, false},
 		// More distinct writes than the cap: refused before any is judged.
 		{"over the cap", DialectBash, "touch " + strings.Join(over, " "), 0, true},
 		// The cap is the call's: a second command whose new paths pass what the first left is refused before it is

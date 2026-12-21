@@ -23,7 +23,9 @@ import (
 
 // addedMaxPaths caps the paths the added phase judges in one call, each once (judged); a path judged again
 // costs nothing. Past it a write or link operand left unjudged refuses the call. It is twice the 4,096 names
-// one glob lists at most (globOne), so a call that writes one full listing and names as many again is judged.
+// one glob lists at most (globOne): a call that removes two full listings is judged (each listed name is one write,
+// and the glob words are not counted again as reads: inFull); three are refused, and so is a copy, move or link of
+// two, which writes each listed name and a name for it at the destination.
 const addedMaxPaths = 8192
 
 // addedMaxLookups caps the file-system lookups of one added Canonicalizer: two for each path the phase may judge, so
@@ -54,8 +56,10 @@ type addedPhase struct {
 
 	// mainRes holds main's finished resolutions (baseDir, path): the added phase reads them instead of looking again.
 	mainRes map[string]string
-	// globs holds the glob listings of the call, by pattern: main's are reused, not listed again.
+	// globs holds the glob listings of the call, by pattern: main's are reused, not listed again; cut holds the
+	// patterns whose listing stopped at 4,096 names.
 	globs map[string][]string
+	cut   map[string]bool
 
 	judged     map[judgedKey]judgedResult // (kind, place, path, state) already judged in the added phase
 	paths      int                        // paths judged
@@ -89,7 +93,7 @@ func (s *scan) setWalkState(w walkState) {
 
 func (s *scan) phase() *addedPhase {
 	if s.x == nil {
-		s.x = &addedPhase{mainRes: map[string]string{}, globs: map[string][]string{}}
+		s.x = &addedPhase{mainRes: map[string]string{}, globs: map[string][]string{}, cut: map[string]bool{}}
 	}
 	return s.x
 }
@@ -219,6 +223,9 @@ func (s *scan) writeKey(baseDir string, w written) judgedKey {
 			kind |= 1 << i
 		}
 	}
+	if w.tree {
+		kind |= 1 << 7
+	}
 	return s.key(kind, baseDir, w.path)
 }
 
@@ -290,6 +297,76 @@ func (s *scan) addedRead(baseDir, p string) (string, bool) {
 		return s.judgeRead(baseDir, p)
 	}
 	return s.judged(s.key(1<<6, baseDir, p), true, func() (string, bool) { return s.judgeRead(baseDir, p) })
+}
+
+// inFull drops from reads each glob word whose names, in every reading, are all among the writes ws, from listings
+// none of which stopped at 4,096 names (globOne): each name it lists is judged as a write, which finds what reading
+// the word would. A word of a cut listing stays a read, judged and counted, so a guard file past the cut is still
+// found.
+func (s *scan) inFull(baseDir string, ws []written, reads []string) []string {
+	var written map[string]bool
+	kept := reads[:0:0]
+	for _, p := range reads {
+		if !strings.ContainsAny(p, "*?[") || !readNamesGuard(p) {
+			kept = append(kept, p)
+			continue
+		}
+		if written == nil {
+			written = make(map[string]bool, len(ws))
+			for _, w := range ws {
+				written[w.path] = true
+			}
+		}
+		if !s.listedInFull(baseDir, p, written) {
+			kept = append(kept, p)
+		}
+	}
+	return kept
+}
+
+// listedInFull reports that every name word stands for, in every reading (as expandNames lists them), is in written,
+// and that no listing of it was cut.
+func (s *scan) listedInFull(baseDir, word string, written map[string]bool) bool {
+	alts := []string{word}
+	if !s.noBraces {
+		alts = expandBraces(word, 64)
+	}
+	for _, alt := range alts {
+		for i, r := range s.pathReadings(alt) {
+			names, listed, cut := s.globOne(baseDir, r)
+			if cut {
+				return false
+			}
+			if i > 0 && !listed { // a second reading that lists nothing names nothing (expandNames)
+				continue
+			}
+			for _, n := range names {
+				if !written[n] {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+// holdsGuarded judges a folder whose whole tree a copy links (tree): one above the data directory or the overrides
+// folder holds it, so its files would get second names outside the guard. The data directory, the approvals folder
+// and the overrides folder themselves are judged as any linked name is (judgeWriteMain, isOverridesFolder).
+func (s *scan) holdsGuarded(baseDir, p string) (string, bool) {
+	if !s.placeKnown(p) {
+		return "", false
+	}
+	r := foldPath(s.resolved(baseDir, p)) + "/"
+	if dd := s.dataDirCanon(baseDir); dd != "" && strings.HasPrefix(foldPath(dd), r) {
+		return "data directory's place", true
+	}
+	for _, d := range s.overridesFolders(baseDir) {
+		if strings.HasPrefix(d, r) {
+			return "override token folder's place", true
+		}
+	}
+	return "", false
 }
 
 // readNamesGuard reports a read operand that can read a guard file: a guard file's name, or the override tokens'.
