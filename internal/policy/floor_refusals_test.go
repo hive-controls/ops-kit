@@ -3,6 +3,7 @@ package policy_test
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -167,14 +168,17 @@ func TestMklinkLinkIsAWrite(t *testing.T) {
 		cmd string
 	}
 	forms := func(sw, link, target string) []row {
-		return []row{
+		rows := []row{
 			{bash, "cmd /c mklink " + sw + link + " " + target},
-			{bash, "cmd /c mklink " + sw + "'" + bs(link) + "' '" + bs(target) + "'"},
 			{bash, "mklink " + sw + link + " " + target},
 			{ps, "cmd /c mklink " + sw + link + " " + target},
 			{ps, "cmd /c mklink " + sw + bs(link) + " " + bs(target)},
 			{ps, "mklink " + sw + bs(link) + " " + bs(target)},
 		}
+		if runtime.GOOS == "windows" { // bash on Linux and macOS keeps "\" in a name: there it names another file
+			rows = append(rows, row{bash, "cmd /c mklink " + sw + "'" + bs(link) + "' '" + bs(target) + "'"})
+		}
+		return rows
 	}
 	switches := []string{"/J ", "/D ", "/H ", "", "/j ", "/h "}
 	var refused, allowed []row
