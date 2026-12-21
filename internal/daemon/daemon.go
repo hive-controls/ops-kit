@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/hive-controls/ops-kit/cockpitapi"
+	"github.com/hive-controls/ops-kit/internal/approvals"
 	"github.com/hive-controls/ops-kit/internal/cockpit"
 	"github.com/hive-controls/ops-kit/internal/formats"
 	"github.com/hive-controls/ops-kit/internal/harness"
@@ -76,6 +77,17 @@ type Options struct {
 	WakeHub              *WakeHub
 	SkipWakeHTTPListen   bool
 	Now                  func() time.Time
+	// OverridesDir is where the remote token of a phone approval is written, beside the terminal's override
+	// tokens (default <home>/.opskit).
+	OverridesDir string
+	// ApprovalsDerive is the hook's own reading of a call (hookrt.Rederive), for the intake of the phone-approval
+	// inbox. Nil turns the daemon's phone-approval side off.
+	ApprovalsDerive approvals.DeriveFunc
+	// ApprovalsState replaces approvals.StateOf; ApprovalsBeforeCounter runs before the counter write-back;
+	// ApprovalsTick replaces the one-second pass interval. Test seams: the opskit binary never sets them.
+	ApprovalsState         approvals.StateFunc
+	ApprovalsBeforeCounter func()
+	ApprovalsTick          time.Duration
 }
 
 // HealthSnapshot reports read-only runtime health for `opskit daemon --check`.
@@ -145,6 +157,7 @@ type Daemon struct {
 	outboxSync            queueSync // bus outbox delivery: its own schedule and backoff
 	memorySync            queueSync // memory push: its own schedule and backoff
 	deliveryState         cockpit.DeliveryState
+	approvals             *approvalsLoop // phone approval: inbox, upload, pull, checks, token, reports
 }
 
 // CheckStatus inspects daemon lock, persisted state, spool backlog, legacy v6 relay lock,
@@ -418,6 +431,7 @@ func New(opts Options) (*Daemon, error) {
 		seatLocks:             make(map[string]*sync.Mutex),
 	}
 	d.nodePush = newNodePusher(d)
+	d.approvals = newApprovalsLoop(opts, homeDir)
 	// What the last run recorded about each delivery queue is where this one
 	// starts: a stop that is still true keeps its history, and the first pass that
 	// completes without one logs the recovery and clears the record, even when a
@@ -588,6 +602,16 @@ func (d *Daemon) Run(ctx context.Context, once bool) error {
 		go func() {
 			defer streamWg.Done()
 			d.runStreamLoop(ctx)
+		}()
+	}
+
+	var approvalsWg sync.WaitGroup
+	defer approvalsWg.Wait()
+	if d.approvals != nil && d.approvals.derive != nil {
+		approvalsWg.Add(1)
+		go func() {
+			defer approvalsWg.Done()
+			d.runApprovalsLoop(ctx)
 		}()
 	}
 

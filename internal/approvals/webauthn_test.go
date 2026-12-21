@@ -37,7 +37,7 @@ func testRequest(t *testing.T) Request {
 	t.Helper()
 	in := Input{
 		Tool: "Bash", Command: "git push --force origin feature", Cwd: "C:/work/repo", RepoRoot: "C:/work/repo",
-		Harness: "claude", SessionID: "s-1", MachineID: testMachineID, Dialect: policy.DialectBash, Now: vNow,
+		Harness: "claude", SessionID: "session-1", MachineID: testMachineID, Dialect: policy.DialectBash, Now: vNow,
 	}
 	r, err := newRequest(in, []Covered{{RuleID: "git-force-push", ActionKey: "git:push:force", ActionDigest: policy.ActionDigest("git-force-push", "git:push:force", "/work/repo")}}, DefaultRequestTTL)
 	if err != nil {

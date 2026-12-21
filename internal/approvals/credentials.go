@@ -388,6 +388,10 @@ type ApprovalCheck struct {
 	Trust     Trust
 	Assertion cockpitapi.ApprovalAssertion
 	Now       time.Time
+	// signFloor, when set, replaces the pinned credential's counter for V9: a check again of an answer this
+	// machine already took (after its counter was written back, or at the retry) holds the answer's counter
+	// against the counter the trust file had when the answer was first checked.
+	signFloor *uint32
 }
 
 // Verified is what a passed check saw, for the audit line and the counter update.
@@ -451,6 +455,9 @@ func checkApproval(in ApprovalCheck) (Verified, []*CheckError) {
 	}
 	if matches != 1 || cred.Revoked() || chErr != nil {
 		return Verified{}, fails
+	}
+	if in.signFloor != nil {
+		cred.SignCount = *in.signFloor
 	}
 	w := wantFor(cred, challenge)
 	seen, more := runAssertion(w, in.Assertion)

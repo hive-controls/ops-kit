@@ -114,7 +114,7 @@ func runApprovalsStatus(args []string, dataDir string, now func() time.Time, std
 		if len(t.Rules) > 0 {
 			rules = strings.Join(t.Rules, ", ")
 		}
-		fmt.Fprintf(stdout, "Enabled: %t\nRules a phone may approve: %s\nEnrolled phones: %d\n", t.Enabled, rules, t.ActiveCredentials())
+		fmt.Fprintf(stdout, "Enabled: %t\nRules a phone may approve: %s\nEnrolled phones: %d\n", t.Enabled, rules, len(t.UsableCredentials()))
 		fmt.Fprintf(stdout, "Limits: a request lasts %s; %d requests an hour; one request at a time; %s cooldown after a refusal\n",
 			t.RequestTTL, t.MaxPerHour, approvals.RefusalCooldown)
 		for _, line := range credentialLines(t) {

@@ -9,17 +9,20 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/hive-controls/ops-kit/cockpitapi"
+	"github.com/hive-controls/ops-kit/internal/approvals"
 	"github.com/hive-controls/ops-kit/internal/cockpit"
 	"github.com/hive-controls/ops-kit/internal/daemon"
 	"github.com/hive-controls/ops-kit/internal/formats"
 	"github.com/hive-controls/ops-kit/internal/harness/hermes"
 	"github.com/hive-controls/ops-kit/internal/harness/notify"
 	"github.com/hive-controls/ops-kit/internal/harness/t3"
+	"github.com/hive-controls/ops-kit/internal/hookrt"
 	"github.com/hive-controls/ops-kit/internal/paths"
 	"github.com/hive-controls/ops-kit/internal/service"
 )
@@ -153,6 +156,13 @@ func runDaemonRun(args []string, stdout, stderr io.Writer) (code int) {
 	binSHA := daemon.CurrentBinarySHA256()
 	updateCheckDisabled := loadDaemonUpdateCheckDisabled(resolver)
 
+	// Every harness session the daemon launches (a session start or a relay turn) inherits this mark, and the hook
+	// never offers phone approval in such a session (ADR-0008, owner decision O4).
+	if err := os.Setenv(approvals.DaemonSessionEnv, "1"); err != nil {
+		fmt.Fprintf(stderr, "opskit daemon: %v\n", err)
+		return 1
+	}
+
 	d, err := daemon.New(daemon.Options{
 		DataDir:             dataDir,
 		HomeDir:             homeDir,
@@ -171,6 +181,8 @@ func runDaemonRun(args []string, stdout, stderr io.Writer) (code int) {
 		DoctorSummary:       machineDoctorSummary(homeDir, resolver),
 		Adapters:            adapters,
 		Notify:              notify.New(),
+		OverridesDir:        filepath.Join(homeDir, ".opskit"),
+		ApprovalsDerive:     hookrt.Rederive(hookrt.Options{HomeDir: homeDir, DataDir: dataDir}),
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "opskit daemon: %v\n", err)
