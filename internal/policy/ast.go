@@ -48,6 +48,7 @@ type scan struct {
 	dataDir   string // machine data directory, for guardFile
 	dataDirC  string // its comparable form, once resolved
 	canons    map[string]*paths.Canonicalizer
+	psSpell   bool // the text being read is PowerShell's: "\" separates names on every system (canon)
 	cwdMoved  bool // a cd or pushd ran earlier in the call: later relative paths have no known place
 	// cwdInApprovals: a cd earlier in the call went into the approvals folder (or may have): every later write whose
 	// place is not known is refused.
@@ -98,6 +99,9 @@ func (s *scan) addAll(fs []*ruleFinding) {
 }
 
 func (s *scan) evalShell(command string, env map[string]string, depth int, baseDir string) {
+	prevSpell := s.psSpell
+	s.psSpell = false
+	defer func() { s.psSpell = prevSpell }()
 	if depth > maxASTDepth {
 		s.add(&ruleFinding{
 			RuleID:    "indirect-shell-exec",

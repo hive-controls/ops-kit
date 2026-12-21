@@ -258,6 +258,9 @@ func (e *psEnv) fetchedIn(scs []*psScript) bool {
 
 // evalPowerShell judges PowerShell text in env.
 func (s *scan) evalPowerShell(text string, env *psEnv, depth int, baseDir string) {
+	prevSpell := s.psSpell
+	s.psSpell = true
+	defer func() { s.psSpell = prevSpell }()
 	if !s.spend(len(text)) {
 		return
 	}

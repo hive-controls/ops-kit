@@ -99,6 +99,9 @@ type written struct {
 	path    string
 	creates bool // it creates or replaces the name, not only deletes or moves it away
 	into    bool // it writes names not known in advance into the directory path (archive extraction)
+	// makes: it only makes a directory where nothing is (mkdir): it cannot replace the data directory or a folder
+	// above it, so only a guard file's own path or the approvals folder counts.
+	makes bool
 }
 
 // isOverrideTokenPath reports whether p names the override token directory, in any position.
@@ -223,7 +226,11 @@ func (s *scan) canon(baseDir string) *paths.Canonicalizer {
 	if s.canons == nil {
 		s.canons = map[string]*paths.Canonicalizer{}
 	}
-	if c, ok := s.canons[baseDir]; ok {
+	key := baseDir
+	if s.psSpell {
+		key = "ps\x00" + baseDir
+	}
+	if c, ok := s.canons[key]; ok {
 		return c
 	}
 	cwd := baseDir
@@ -231,8 +238,8 @@ func (s *scan) canon(baseDir string) *paths.Canonicalizer {
 		cwd = abs
 	}
 	home, _ := os.UserHomeDir()
-	c := paths.NewCanonicalizer(paths.Options{Cwd: cwd, Home: home, Deadline: time.Now().Add(paths.DefaultTimeout), Memo: s.lookups()})
-	s.canons[baseDir] = c
+	c := paths.NewCanonicalizer(paths.Options{Cwd: cwd, Home: home, Backslash: s.psSpell, Deadline: time.Now().Add(paths.DefaultTimeout), Memo: s.lookups()})
+	s.canons[key] = c
 	return c
 }
 
@@ -341,7 +348,7 @@ func (s *scan) judgeWrite(baseDir string, w written) (string, bool) {
 	}
 	dataDir := s.dataDirCanon(baseDir)
 	if !s.placeKnown(p) || dataDir == "" {
-		if s.namesDataDir(p) {
+		if s.namesDataDir(p) && !w.makes {
 			return "data directory", true
 		}
 		if what, ok := guardNameOf(guardBase(p)); ok && !w.into {
@@ -356,7 +363,7 @@ func (s *scan) judgeWrite(baseDir string, w written) (string, bool) {
 	}
 	r, dd := foldPath(s.resolved(baseDir, p)), foldPath(dataDir)
 	switch {
-	case r == dd:
+	case r == dd && !w.makes:
 		return "data directory", true
 	case inApprovals(r, dd):
 		return "protected approvals folder", true
@@ -369,7 +376,7 @@ func (s *scan) judgeWrite(baseDir string, w written) (string, bool) {
 		if what, ok := guardFileNames[guardBase(r)]; ok {
 			return "protected " + what, true
 		}
-	case w.creates && strings.HasPrefix(dd, r+"/"):
+	case w.creates && !w.makes && strings.HasPrefix(dd, r+"/"):
 		return "data directory's place", true
 	}
 	return "", false
@@ -572,9 +579,14 @@ func (s *scan) writes(norm string, args []string, baseDir string) []written {
 		for _, op := range ops {
 			out = append(out, written{path: op})
 		}
-	case "tee", "touch", "truncate", "set-content", "sc", "add-content", "ac", "out-file", "new-item", "ni":
+	case "tee", "touch", "truncate", "set-content", "sc", "add-content", "ac", "out-file", "new-item", "ni",
+		"mkfifo", "mknod": // a FIFO or a device node at a guard file's path is a write to it
 		for _, op := range ops {
 			out = append(out, written{path: op, creates: true})
+		}
+	case "mkdir", "md":
+		for _, op := range ops {
+			out = append(out, written{path: op, creates: true, makes: true})
 		}
 	case "sed", "perl":
 		for _, a := range args {
@@ -597,6 +609,14 @@ func (s *scan) writes(norm string, args []string, baseDir string) []written {
 		valueAfter("-O", "--output-document")
 	case "invoke-webrequest", "iwr", "invoke-restmethod", "irm":
 		valueAfter("", "-OutFile")
+	case "find":
+		// find -delete, or -exec / -execdir / -ok / -okdir with a remover, deletes what it finds under each folder it
+		// starts from: a write to each (the data directory itself, the approvals folder, a guard file).
+		if findDeletes(args) {
+			for _, p := range findStarts(args) {
+				add(p, false)
+			}
+		}
 	case "tar", "bsdtar", "unzip":
 		short, long := "-C", "--directory"
 		if norm == "unzip" {
@@ -607,6 +627,47 @@ func (s *scan) writes(norm string, args []string, baseDir string) []written {
 		for i := before; i < len(out); i++ {
 			out[i].into = true
 		}
+	}
+	return out
+}
+
+// findDeletes reports a find that deletes what it finds: -delete, or -exec, -execdir, -ok or -okdir running a
+// remover.
+func findDeletes(args []string) bool {
+	for i, a := range args {
+		switch a {
+		case "-delete":
+			return true
+		case "-exec", "-execdir", "-ok", "-okdir":
+			if i+1 < len(args) {
+				switch normalizeCommandName(args[i+1]) {
+				case "rm", "rmdir", "unlink", "shred":
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// findStarts are the folders a find starts from: the words after its -H, -L, -P, -D and -O options and before its
+// expression, "." when there are none.
+func findStarts(args []string) []string {
+	i := 0
+	for ; i < len(args); i++ {
+		a := args[i]
+		if a == "-D" {
+			i++
+		} else if !(a == "-H" || a == "-L" || a == "-P" || strings.HasPrefix(a, "-O")) {
+			break
+		}
+	}
+	var out []string
+	for ; i < len(args) && !strings.HasPrefix(args[i], "-") && args[i] != "(" && args[i] != "!" && args[i] != ","; i++ {
+		out = append(out, args[i])
+	}
+	if len(out) == 0 {
+		out = []string{"."}
 	}
 	return out
 }

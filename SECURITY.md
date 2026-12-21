@@ -45,7 +45,7 @@ The floor is **not a sandbox**. It does not stop a determined human, and it does
 3. **Calls that never reach the hook.** Tools the harness does not send to the hook (`opskit doctor` lists, per harness, which tools reach it), harnesses without hook support (the README marks several as diagnostic or experimental), and hooks you or a profile have turned off.
 4. **Failure of the hook itself.** What happens when a hook times out or crashes depends on the harness, and in some of them the tool call proceeds. `opskit doctor` reports hook state; do not read a green check as a guarantee.
 5. **Anything outside an agent tool call**, and anything that already runs with your own operating-system rights, including your shell start-up files.
-6. **Shell constructs not analysed.** The current analyser allows some shell text it cannot parse or does not recognise, unless a keyword check fires. ADR-0009 planned a walk that asks or denies on anything it does not understand; built and measured, it would ask too often, so it was dropped and today's reading stays, with small fixes. So a plainly written harmful command is the case the floor is built for, and a cleverly written one may pass. PowerShell is read by opskit's own reader: what it does not read is only checked for protected names. [Details](#details-powershell-limit-6).
+6. **Shell constructs not analysed.** The current analyser allows some shell text it cannot parse or does not recognise, unless a keyword check fires. ADR-0009 planned a walk that asks or denies on anything it does not understand; built and measured, it would ask too often, so it was dropped and today's reading stays, with small fixes. So a plainly written harmful command is the case the floor is built for, and a cleverly written one may pass. PowerShell is read by opskit's own reader: what it does not read is only checked for protected names. The floor reads only the text, never the repository's state, so a push whose destination is not in the text (`git push`, `git push origin`, `git push origin HEAD` while a protected branch is checked out) is not refused as a direct push to a protected branch. [Details](#details-powershell-limit-6).
 7. **A repository can ask to switch most rules off, and an agent can write that request.** The repository's own `.opskit.yaml` can switch off most destructive-command rules, allow direct pushes to a protected branch and turn git-gate off. Each takes effect only after a person approves exactly that setting at a terminal; until then it is ignored. A person who approves without reading the file approves whatever an agent wrote into it. [Details](#details-repository-settings-limit-7).
 8. **Secret reads through the shell are caught for a fixed list of commands.** `cat .env` and `Get-Content .env` are denied, but `sort .env` or `cut -d= -f1 .env` is allowed, because those commands are not on the list. A secret kept under an ordinary name is not seen. [Details](#details-secret-reads-limit-8).
 9. **The guard's files are protected for a fixed list of writer commands.** A command that is not on the list, and any program that writes files itself, can still change the override tokens, the trust ledgers, the phone-approval files and the daemon token. [Details](#details-the-guards-files-limit-9).
@@ -160,6 +160,23 @@ Each command it reads meets the same rules as a bash command. A download kept in
 - A word split across lines by a backtick.
 - Text run through `wsl`, and scripts run with `-File` or `& .\script.ps1` (limit 1).
 
+### Details: git commands (limit 6)
+
+**How it decides.** The floor reads a git command line: its global options (`-c`, `-C`, `--git-dir`), its subcommand and that subcommand's options. A long option counts in any shortened form git accepts (`--forc`), and a one-letter option counts inside a group of them (`-uf`). An `ext::` URL runs a program, so it is judged as that program's command line in three places: as an argument (a remote, a clone source); as the value of a `-c` or `git config` setting; and as the base of a `url.<base>.insteadOf` or `url.<base>.pushInsteadOf` setting made with `-c`, `--config-env` or `git config`.
+
+**Not covered.** The floor never reads the repository's state, its config, the user's or system config, or the environment.
+
+- A push whose destination is not in the text ([limit 6](#limits)).
+- A force push set up outside the command line:
+  - by config in the repository, the user's or system config, or the environment (`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_PARAMETERS`);
+  - by `--config-env=remote.<name>.push=...`, or `-c remote.<name>.mirror` with no `=`;
+  - by `git remote add --mirror=push`, or by an alias that pushes (`git config alias.p 'push --force'`, then `git p`).
+- `git send-pack --force`.
+- A global option that takes a value the floor does not know about: `git --attr-source HEAD push --force` is read as the subcommand `HEAD`.
+- A program git runs from an option or setting: `--upload-pack`, `clone -u`, `--receive-pack`, `push --exec`, `remote.<name>.uploadpack`, `core.gitProxy`, `GIT_SSH`, `core.fsmonitor`, `diff.<driver>.textconv`, `filter.<driver>.clean` and `smudge`, and `gpg.program`.
+- An `ext::` URL or `insteadOf` rewrite that comes from config or the environment.
+- Working-tree commands that can discard changes: `git checkout <path>` without `--`, `git checkout-index -f`, and `git read-tree --reset` with `-u` grouped with other letters (`-vu`). `git rm -f` is allowed: it deletes no more than `rm -rf` of the same files, which is allowed too. `git branch -f` and `-M` on a protected branch are allowed: the remote keeps its history.
+
 ### Details: protected delete targets
 
 **What is protected** (rule `destructive-fs`). The same list holds for bash, PowerShell and `cmd /c` text. A recursive delete (`rm -r`, `Remove-Item -Recurse`, `rd /s`, and a `Get-ChildItem` listing piped on), or `find -delete`, may not reach:
@@ -172,7 +189,7 @@ Each command it reads meets the same rules as a bash command. A download kept in
 
 What an ordinary user owns under a system folder stays deletable: anything inside `/usr/local`, `/var/tmp`, `/var/folders`, `/var/home`, `/dev/shm`, their `/private/var` forms on macOS, and `C:\Windows\Temp` (the folder itself is protected). `/opt/<name>` and `/tmp/<name>` are not protected either.
 
-**How it decides.** A target is judged as written and as the path resolver resolves it: links, Windows 8.3 short names (`C:\PROGRA~1`), and the MSYS, Cygwin and WSL drive forms (`/c/Windows`) lead to the place they name. Names are compared without regard to case.
+**How it decides.** A target is judged as written and as the path resolver resolves it: links, Windows 8.3 short names (`C:\PROGRA~1`), and the MSYS, Cygwin and WSL drive forms (`/c/Windows`) lead to the place they name. Names are compared without regard to case. In PowerShell text, `\` separates names as `/` does on every system, as PowerShell reads it: `..\data` names the same folder on Linux and macOS as on Windows. Before this version, Linux and macOS read such a PowerShell path as one file name.
 
 **Not covered.** A target whose value is not known (a variable set outside the text, a command's output other than `pwd`), and a delete made by a program or script (limit 1).
 
@@ -190,8 +207,10 @@ What an ordinary user owns under a system folder stays deletable: anything insid
 | a redirection | its target |
 | `cp`, `mv`, `ln`, `install`, `rsync`, `scp`, `xcopy`, `robocopy`, and the PowerShell copy, move and rename commands | the destination: into a directory, each source under its own name; for a copied directory, its contents under their top-level names |
 | `rm`, `mv`, and the PowerShell remove commands | what they remove |
-| `tee`, `touch`, `truncate`, `dd of=`, `sed -i`, `perl -i`, `curl -o`, `wget -O`, `Invoke-WebRequest -OutFile`, and the PowerShell write commands | what they write |
+| `tee`, `touch`, `truncate`, `mkfifo`, `mknod`, `dd of=`, `sed -i`, `perl -i`, `curl -o`, `wget -O`, `Invoke-WebRequest -OutFile`, and the PowerShell write commands | what they write |
+| `mkdir` | the directory it makes, at one of these files' paths or in the `approvals` folder (it cannot replace the data directory or a folder above it) |
 | `tar -C`, `unzip -d` | the directory they extract into |
+| `find` with `-delete`, or with `-exec`, `-execdir`, `-ok` or `-okdir` running `rm`, `rmdir`, `unlink` or `shred` | each folder it starts from |
 | a file tool other than a read, list or search tool | any path it is given |
 
 Globs and braces are expanded against the working directory as the shell would. So `cp build/* dist/` is judged by what `build/` holds. A glob under a network path (a UNC path, a network drive or mount) is never listed: it is judged as written.
@@ -220,6 +239,7 @@ Reading is denied only for these files in the data directory, also through a glo
 - A write of a guard file name after `cd` into the data directory in an earlier command, when the harness does not report that directory as the working directory.
 - A read of a bare name after `cd` in the same command. It is judged by its text.
 - A file name produced by command substitution or by another program.
+- A special file (a FIFO) made at the repository's `.opskit.yaml`: that file is not one of these files.
 - Deleting a parent of the data directory, which `destructive-fs` judges, or deleting or moving the data directory by a relative name after a `cd` into its parent (`cd <data>/.. && rm -rf data`), which is not refused at all. Either deletes the approvals and the phone-approval files with it.
 
 ## Phone approval: built, off and unable to approve
