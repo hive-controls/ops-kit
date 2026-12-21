@@ -23,10 +23,12 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
-    env:
-      OPSKIT_CONFIG_DIR: ${{ runner.temp }}/oc
-      OPSKIT_DATA_DIR: ${{ runner.temp }}/od
     steps:
+      - name: Scratch folders for opskit's configuration and data
+        shell: bash
+        run: |
+          echo "OPSKIT_CONFIG_DIR=$RUNNER_TEMP/oc" >> "$GITHUB_ENV"
+          echo "OPSKIT_DATA_DIR=$RUNNER_TEMP/od" >> "$GITHUB_ENV"
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
