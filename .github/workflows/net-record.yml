@@ -1,8 +1,8 @@
 name: Record floor net (do not merge)
 
-# Throwaway: records main's floor net at f1cf13a on Linux and macOS with the generator of fix/floor-refusals,
-# checks the branch against it, breaks fixes of the branch to name the tests that catch each, and times large
-# PowerShell texts with many "\" on both trees. Not for merging.
+# Throwaway: records main's floor net at f76f741 on Linux and macOS with the generator of fix/floor-refusals,
+# checks the branch against it, counts the new refusals, breaks fixes of the branch to name the tests that catch
+# each, and times large PowerShell texts with many "\" on both trees. Not for merging.
 
 on:
   pull_request:
@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 env:
-  NET_COMMIT: f1cf13a12d093e8229f72252da2ba992ac2586c2
+  NET_COMMIT: f76f741ca2286ee506b60f2e47729dfdd0ee6393
 
 jobs:
   net:
@@ -87,6 +87,11 @@ jobs:
             -e '"/bin/rm -rf '"'"'<ROOT>/repo/x\\y/../.git'"'"'"' -e '"/bin/rm -rf '"'"'<ROOT>/a\\b/'"'"'"' \
             -e '"/bin/rm -rf '"'"'..\\data'"'"'"' "$RUNNER_TEMP/net.jsonl"
           echo "rows holding mklink: $(grep -c mklink "$RUNNER_TEMP/net.jsonl")"
+          echo "task 1 and 2 rows (main's answers):"
+          grep -F -e '"t":"ln -s x <ROOT>/data/approvals"' -e '"t":"ln <ROOT>/data/approvals/limits.json mine"' \
+            -e '"t":"fsutil hardlink create <ROOT>/repo/r.json <ROOT>/data/approvals"' -e '"t":"mv ~/.opskit x"' \
+            -e '"t":"ln -s mine ~/.opskit"' "$RUNNER_TEMP/net.jsonl" | cut -c1-400
+          echo "rows naming approvals: $(grep -c approvals "$RUNNER_TEMP/net.jsonl"), rows naming .opsk: $(grep -c '\.opsk' "$RUNNER_TEMP/net.jsonl")"
       - name: Check the branch against the net
         shell: bash
         run: |
@@ -94,17 +99,18 @@ jobs:
           cp "$RUNNER_TEMP"/net1/net_*.jsonl.gz internal/policy/testdata/net/
           go test -count=1 ./internal/policy/ ./internal/paths/ ./internal/hookrt/
           go test -count=1 -run 'TestRecordedNet$|TestPowerShellBackslash' -v ./internal/policy/ | grep -E '^(=== RUN|--- |    net_test)' | head -20
+          OPSKIT_COUNT=1 go test -count=1 -run TestZZCountNewRows -v ./internal/policy/ | grep -o 'COUNT .*' | sort
       - name: Break each fix once and name the tests that fail
         shell: bash
         run: |
           set +e -uo pipefail # a caught break makes go test fail: that must not end the script
           survived=0
           brk() {
-            name=$1 file=$2 expr=$3
+            name=$1 file=$2 expr=$3 pkgs=${4:-./internal/policy/ ./internal/paths/}
             cp "$file" "$RUNNER_TEMP/orig"
             perl -0pi -e "$expr" "$file"
             if cmp -s "$file" "$RUNNER_TEMP/orig"; then echo "BREAK $name: NOT APPLIED"; survived=1; return; fi
-            out=$(go test -count=1 ./internal/policy/ ./internal/paths/ 2>&1)
+            out=$(go test -count=1 $pkgs 2>&1)
             cp "$RUNNER_TEMP/orig" "$file"
             fails=$(echo "$out" | grep -E '^\s*--- FAIL' | sed 's/ (.*//' | sort -u | tr '\n' ' ')
             losses=$(echo "$out" | grep -cE 'net_test.go:[0-9]+: (bash|powershell|write) ')
@@ -122,6 +128,15 @@ jobs:
           brk cd-one-reading internal/policy/guardfiles.go 's/for _, t := range s\.pathReadings\(target\) \{/for _, t := range []string{target} {/'
           brk m1-undone internal/policy/rules.go 's/if strings\.HasPrefix\(kv, "-"\) \|\| !strings\.Contains\(kv, "="\) \{/if false {/'
           brk g-not-dropped internal/policy/rules.go "s/\(rest\[i\+1\] == 'G' \|\| rest\[i\+1\] == 'V'\)/false/"
+          all='./internal/policy/ ./internal/paths/ ./internal/hookrt/'
+          brk t1-ln-sources-off internal/policy/guardfiles.go 's/if norm == "ln" \|\| norm == "link" \|\| norm == "cp" && cpLinks\(args\) \{/if false {/' "$all"
+          brk t1-cplinks-off internal/policy/guardfiles.go 's/func cpLinks\(args \[\]string\) bool \{/func cpLinks(args []string) bool {\n\treturn false/' "$all"
+          brk t1-mklink-target-off internal/policy/guardfiles.go 's/out = append\(out, linkedNames\(p, link\)\.\.\.\)/_ = p/' "$all"
+          brk t1-fsutil-off internal/policy/guardfiles.go 's/strings\.EqualFold\(args\[0\], "hardlink"\)/false/' "$all"
+          brk t1-newitem-value-off internal/policy/powershell_judge.go 's/linkItem := name == "new-item" && psNewItemMakesLink\(words, env\)/linkItem := false && psNewItemMakesLink(words, env)/' "$all"
+          brk t1-symlink-relative-off internal/policy/guardfiles.go 's/for _, dir := range \[\]string\{path\.Dir\(l\), l\} \{/for _, dir := range []string{} {/' "$all"
+          brk t2-overrides-folder-off internal/policy/guardfiles.go 's/\(w\.creates \|\| w\.linked \|\| !w\.expanded\) && s\.isOverridesFolder\(baseDir, p\)/false/' "$all"
+          brk t2-glob-rule-off internal/policy/guardfiles.go 's/\(w\.creates \|\| w\.linked \|\| !w\.expanded\) && //' "$all"
           git diff --exit-code -- '*.go'
           exit $survived
       - name: Time large PowerShell texts with many "\" on both trees
