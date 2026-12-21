@@ -152,6 +152,11 @@ type RemoteChecker struct {
 // (listRecordsBounded: nothing at all when the records folder and the inbox hold more than MaxRecordFiles files),
 // and only that one request's token file is then read. A record is authority enough to name a file, never to
 // allow: Check runs every check of the token and the record again.
+//
+// More than one such record names none (review S-3). The code keeps one request in flight and reuses it for the
+// same command, so two applied records for one call were not made by it: a copy was written into the records
+// folder. Trying each would let every copy be tried in turn; naming none denies the call (the approval waits, unspent)
+// and says why in the audit log.
 func (c RemoteChecker) Lookup(now time.Time) (string, bool) {
 	if c.OverridesDir != "" && checkOverrides(c.OverridesDir) != nil {
 		return "", false
@@ -164,11 +169,20 @@ func (c RemoteChecker) Lookup(now time.Time) (string, bool) {
 	if err != nil {
 		return "", false
 	}
+	var matches []string
 	for _, r := range recs {
 		if r.State == StateApplied && r.EffectiveState(now) == StateApplied && !r.Test && r.MachineID == c.MachineID && r.CommandDigest == digest {
-			return r.RequestID, true
+			matches = append(matches, r.RequestID)
 		}
 	}
+	switch len(matches) {
+	case 0:
+		return "", false
+	case 1:
+		return matches[0], true
+	}
+	_ = appendAudit(c.DataDir, AuditEvent{At: now.UTC().Format(time.RFC3339), Event: "rejected",
+		Reason: fmt.Sprintf("%d applied requests match this call (%s); none is used, the call is refused", len(matches), strings.Join(matches, ", "))})
 	return "", false
 }
 

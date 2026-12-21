@@ -386,7 +386,7 @@ func runApprovalsTrust(args []string, dataDir string, gate humanGate, now func()
 	if !gate.confirm("approvals trust", grant, stderr) {
 		return 1
 	}
-	limitsWas := approvals.LimitsProblem(dataDir)
+	limitsWas := approvals.LimitsProblem(dataDir, now())
 	t, err := approvals.WriteTrust(dataDir, approvals.TrustEdit{Enabled: true, Rules: picked}, cur.SHA256, now())
 	if err != nil {
 		if errors.Is(err, atomicfile.ErrConcurrentModification) {
@@ -398,7 +398,7 @@ func runApprovalsTrust(args []string, dataDir string, gate humanGate, now func()
 	}
 	state, why := approvals.StateOf(t, nil)
 	fmt.Fprintf(stdout, "phone approval is on; rules: %s; state: %s (%s)\n", listed, state, why)
-	if limitsWas != "" && approvals.LimitsProblem(dataDir) == "" {
+	if limitsWas != "" && approvals.LimitsProblem(dataDir, now()) == "" {
 		// The person is told when the limits start again (the hourly count and every cooldown), never silently.
 		fmt.Fprintf(stdout, "limits: a fresh limits file was written (%s); the hourly count and every cooldown start again\n", limitsWas)
 	}

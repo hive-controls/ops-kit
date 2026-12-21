@@ -102,16 +102,24 @@ func MarkVerified(dataDir string, now time.Time) error {
 
 // StateOfMachine is the honest state: base (StateOf in the shipped binary) for the trust file, then, when that is
 // armed, the daemon's report: present-inert while there is none, while it is stale or while the Cockpit dropped the
-// 1.10 fields; live when an answer was verified within LiveWindow.
+// 1.10 fields; live when an answer was verified within LiveWindow. It checks the approvals folders only; the hook,
+// which also reads the overrides folder, uses StateOfMachineWith.
 func StateOfMachine(dataDir string, t Trust, loadErr error, now time.Time, base StateFunc) (State, string) {
+	return StateOfMachineWith(dataDir, "", t, loadErr, now, base)
+}
+
+// StateOfMachineWith is StateOfMachine that also checks the overrides folder overridesDir ("" for none) with
+// FolderProblem (review S-5): while it is not a plain folder the state is present-inert, as the daemon's pass will
+// make it, so the hook prints no offer in the meantime.
+func StateOfMachineWith(dataDir, overridesDir string, t Trust, loadErr error, now time.Time, base StateFunc) (State, string) {
 	st, why := stateFn(base)(t, loadErr)
 	if st != StateArmed && st != StateLive {
 		return st, why
 	}
-	if why := FolderProblem(dataDir, ""); why != "" {
+	if why := FolderProblem(dataDir, overridesDir); why != "" {
 		return StatePresentInert, why
 	}
-	if why := LimitsProblem(dataDir); why != "" {
+	if why := LimitsProblem(dataDir, now); why != "" {
 		return StatePresentInert, why + ": nothing is offered until " + LimitsClear
 	}
 	ms, ok, err := LoadMachineState(dataDir)

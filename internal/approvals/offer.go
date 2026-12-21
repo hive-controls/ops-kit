@@ -225,7 +225,7 @@ func readLocalExcept(dataDir string, cooldownKey string, now time.Time, except s
 			break
 		}
 	}
-	lim, _, err := loadLimits(dataDir)
+	lim, _, err := loadLimits(dataDir, now)
 	if err != nil {
 		return l, err
 	}
@@ -306,7 +306,7 @@ func admit(dataDir string, wait time.Duration, in Input, build func() (Request, 
 			out = Outcome{Reason: "a request could not be made: " + oneLine(err.Error())}
 			return nil
 		}
-		lim, sha, err := loadLimits(dataDir)
+		lim, sha, err := loadLimits(dataDir, in.Now)
 		if err != nil {
 			out = Outcome{Reason: "the approval records cannot be read: " + oneLine(err.Error())}
 			return nil
