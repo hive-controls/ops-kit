@@ -23,11 +23,15 @@ import (
 
 // addedMaxPaths caps the paths the added phase judges in one call, each once (judged); a path judged again
 // costs nothing. Past it a write or link operand left unjudged refuses the call. It is twice the 4,096 names
-// one glob lists at most (globOne), so a call that writes one full listing and names as many again is judged.
+// one glob lists at most (globOne): a call that removes two full listings is judged (each listed name is one write,
+// and a glob word whose listed names are all judged as writes is read but not counted again: inFull); three are
+// refused, and so is a copy, move or link of two, which writes each listed name and a name for it at the destination.
+// Glob words not counted again are bounded by addedMaxLookups and addedTimeout instead.
 const addedMaxPaths = 8192
 
-// addedMaxLookups caps the file-system lookups of one added Canonicalizer: two for each path the phase may judge, so
-// a call within addedMaxPaths is not stopped by it. A lookup costs about 45 µs on Windows (measured: 4,096 existing
+// addedMaxLookups caps the file-system lookups of one added Canonicalizer: two for each path the phase may count, so
+// the counted paths alone do not reach it; the free reads (inFull), which are not counted, can, and a call they take
+// past it is refused as too large to read. A lookup costs about 45 µs on Windows (measured: 4,096 existing
 // names in 0.17–0.19 s) and less elsewhere. A variable only so that a test can make a resolution stop part way.
 var addedMaxLookups = 2 * addedMaxPaths
 
@@ -54,8 +58,10 @@ type addedPhase struct {
 
 	// mainRes holds main's finished resolutions (baseDir, path): the added phase reads them instead of looking again.
 	mainRes map[string]string
-	// globs holds the glob listings of the call, by pattern: main's are reused, not listed again.
+	// globs holds the glob listings of the call, by pattern: main's are reused, not listed again; cut holds the
+	// patterns whose listing stopped at 4,096 names.
 	globs map[string][]string
+	cut   map[string]bool
 
 	judged     map[judgedKey]judgedResult // (kind, place, path, state) already judged in the added phase
 	paths      int                        // paths judged
@@ -89,7 +95,7 @@ func (s *scan) setWalkState(w walkState) {
 
 func (s *scan) phase() *addedPhase {
 	if s.x == nil {
-		s.x = &addedPhase{mainRes: map[string]string{}, globs: map[string][]string{}}
+		s.x = &addedPhase{mainRes: map[string]string{}, globs: map[string][]string{}, cut: map[string]bool{}}
 	}
 	return s.x
 }
@@ -178,8 +184,9 @@ func (s *scan) key(kind uint8, baseDir, p string) judgedKey {
 // judged runs the added judgement of one path once per key: a path judged before in the same state gives the same
 // result without being judged again. Past the phase's caps it judges nothing, and marks the call for refusal when
 // must is set; after a judgement that found nothing, a resolution it could not finish does the same. Once the call is
-// marked for refusal nothing more is judged (stop).
-func (s *scan) judged(k judgedKey, must bool, judge func() (string, bool)) (string, bool) {
+// marked for refusal nothing more is judged (stop). A free judgement (a glob word whose names are all judged as
+// writes: inFull) is not counted and passes the cap on paths, not the deadline: there is one per word of the text.
+func (s *scan) judged(k judgedKey, must, free bool, judge func() (string, bool)) (string, bool) {
 	x := s.x
 	if r, ok := x.judged[k]; ok {
 		return r.what, r.hit
@@ -187,12 +194,14 @@ func (s *scan) judged(k judgedKey, must bool, judge func() (string, bool)) (stri
 	if x.refuse {
 		return "", false
 	}
-	if x.paths >= addedMaxPaths || !time.Now().Before(x.deadline) {
+	if !free && x.paths >= addedMaxPaths || !time.Now().Before(x.deadline) {
 		x.refuse = x.refuse || must
-		x.late = x.late || must && x.paths < addedMaxPaths
+		x.late = x.late || must && (free || x.paths < addedMaxPaths)
 		return "", false
 	}
-	x.paths++
+	if !free {
+		x.paths++
+	}
 	x.unfinished = false
 	what, hit := judge()
 	if !hit && x.unfinished && must {
@@ -208,7 +217,7 @@ func (s *scan) stop() bool { return s.extra && (s.x.refuse || s.overBudget) }
 // addedWrite judges a write in the added phase, once per path and state; an operand it could not resolve in full,
 // or could not judge at all, refuses the call.
 func (s *scan) addedWrite(baseDir string, w written) (string, bool) {
-	return s.judged(s.writeKey(baseDir, w), true, func() (string, bool) { return s.judgeWrite(baseDir, w) })
+	return s.judged(s.writeKey(baseDir, w), true, false, func() (string, bool) { return s.judgeWrite(baseDir, w) })
 }
 
 // writeKey is the judged memo's key for a write judged in the added phase.
@@ -218,6 +227,9 @@ func (s *scan) writeKey(baseDir string, w written) judgedKey {
 		if f {
 			kind |= 1 << i
 		}
+	}
+	if w.tree {
+		kind |= 1 << 7
 	}
 	return s.key(kind, baseDir, w.path)
 }
@@ -255,9 +267,9 @@ func (s *scan) overCapByWords(norm string, args []string) bool {
 }
 
 // overCap reports, before any of them is judged, that the paths one command leaves to judge (each write, and each
-// guard-named read, not judged before in the call) would pass addedMaxPaths, and marks the call for refusal: the
-// refusal the cap would give after the work, given before it.
-func (s *scan) overCap(baseDir string, ws []written, reads []string) bool {
+// guard-named read, not judged before in the call, and not free: inFull) would pass addedMaxPaths, and marks the call
+// for refusal: the refusal the cap would give after the work, given before it.
+func (s *scan) overCap(baseDir string, ws []written, reads []string, free map[string]bool) bool {
 	x := s.x
 	left := addedMaxPaths - x.paths
 	seen := map[judgedKey]bool{}
@@ -274,7 +286,7 @@ func (s *scan) overCap(baseDir string, ws []written, reads []string) bool {
 		}
 	}
 	for _, p := range reads {
-		if readNamesGuard(p) && over(s.key(1<<6, baseDir, p)) {
+		if readNamesGuard(p) && !free[p] && over(s.key(1<<6, baseDir, p)) {
 			x.refuse = true
 			return true
 		}
@@ -284,12 +296,84 @@ func (s *scan) overCap(baseDir string, ws []written, reads []string) bool {
 
 // addedRead judges a read in the added phase. Only a guard-named operand reads a guard file (judgeReadAs): any other
 // is judged by its text alone, with no lookup and not counted; a guard-named one once per path and state, and one
-// that could not be resolved refuses the call.
-func (s *scan) addedRead(baseDir, p string) (string, bool) {
+// that could not be resolved refuses the call. A free read (inFull) is judged the same way, but not counted.
+func (s *scan) addedRead(baseDir, p string, free bool) (string, bool) {
 	if !readNamesGuard(p) {
 		return s.judgeRead(baseDir, p)
 	}
-	return s.judged(s.key(1<<6, baseDir, p), true, func() (string, bool) { return s.judgeRead(baseDir, p) })
+	return s.judged(s.key(1<<6, baseDir, p), true, free, func() (string, bool) { return s.judgeRead(baseDir, p) })
+}
+
+// inFull returns the guard-named glob words of reads whose names, in every reading, are all among the writes ws, from
+// listings none of which stopped at 4,096 names (globOne): free reads, still judged as reads but not counted at the
+// cap, so a call that removes two full listings is judged in full. The word itself is still read: Go's listing
+// matches case where PowerShell does not, and some writes (into, makes) are judged more weakly than a read. A word of
+// a cut listing is not free: judged and counted.
+func (s *scan) inFull(baseDir string, ws []written, reads []string) map[string]bool {
+	var written, free map[string]bool
+	for _, p := range reads {
+		if !strings.ContainsAny(p, "*?[") || !readNamesGuard(p) {
+			continue
+		}
+		if written == nil {
+			written = make(map[string]bool, len(ws))
+			for _, w := range ws {
+				written[w.path] = true
+			}
+		}
+		if s.listedInFull(baseDir, p, written) {
+			if free == nil {
+				free = map[string]bool{}
+			}
+			free[p] = true
+		}
+	}
+	return free
+}
+
+// listedInFull reports that every name word stands for, in every reading (as expandNames lists them), is in written,
+// and that no listing of it was cut.
+func (s *scan) listedInFull(baseDir, word string, written map[string]bool) bool {
+	alts := []string{word}
+	if !s.noBraces {
+		alts = expandBraces(word, 64)
+	}
+	for _, alt := range alts {
+		for i, r := range s.pathReadings(alt) {
+			names, listed, cut := s.globOne(baseDir, r)
+			if cut {
+				return false
+			}
+			if i > 0 && !listed { // a second reading that lists nothing names nothing (expandNames)
+				continue
+			}
+			for _, n := range names {
+				if !written[n] {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+// holdsGuarded judges a folder whose whole tree a copy links (tree): one above the data directory or the overrides
+// folder holds it, so its files would get second names outside the guard. The data directory, the approvals folder
+// and the overrides folder themselves are judged as any linked name is (judgeWriteMain, isOverridesFolder).
+func (s *scan) holdsGuarded(baseDir, p string) (string, bool) {
+	if !s.placeKnown(p) {
+		return "", false
+	}
+	r := foldPath(s.resolved(baseDir, p)) + "/"
+	if dd := s.dataDirCanon(baseDir); dd != "" && strings.HasPrefix(foldPath(dd), r) {
+		return "data directory's place", true
+	}
+	for _, d := range s.overridesFolders(baseDir) {
+		if strings.HasPrefix(d, r) {
+			return "override token folder's place", true
+		}
+	}
+	return "", false
 }
 
 // readNamesGuard reports a read operand that can read a guard file: a guard file's name, or the override tokens'.

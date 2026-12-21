@@ -39,6 +39,10 @@ func psDecide(t *testing.T, repo, dataDir, cmd string) policy.Result {
 // what bash would make of it: most of them are allowed when the text is read as bash (the reading the hook gave
 // every tool before dialects), which is why the PowerShell front-end exists.
 func TestPowerShellDenies(t *testing.T) {
+	// A home folder of the test's own: the answers do not depend on the machine's own overrides folder.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	repo := t.TempDir()
 	dataDir := filepath.Join(t.TempDir(), "ops-kit")
 	cases := []struct{ cmd, rule string }{

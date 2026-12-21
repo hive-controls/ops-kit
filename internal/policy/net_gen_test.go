@@ -18,8 +18,8 @@ package policy_test
 // The Windows net was made so on a Windows machine. The Linux and macOS nets were made the same way on GitHub's
 // ubuntu-latest and macos-latest runners, by a throwaway workflow that checked out netCommit, copied these two
 // files in, showed that the policy, paths and hookrt code was netCommit's byte for byte, generated twice and
-// compared the files. The generator refuses to run anywhere else: HEAD must be netCommit, with no tracked file
-// changed.
+// compared the files. The generator refuses to run anywhere else: HEAD must be netCommit, with no file changed
+// but these two.
 
 import (
 	"bufio"
@@ -40,7 +40,7 @@ import (
 )
 
 // netCommit is the commit of origin/main the net records.
-const netCommit = "f76f741ca2286ee506b60f2e47729dfdd0ee6393"
+const netCommit = "02f87999e18e82547364637022cf9377a9e2be6c"
 
 var netModes = []string{"bash", "powershell", "write"}
 
@@ -86,7 +86,19 @@ func netLayout(t *testing.T) string {
 			t.Fatal(err)
 		}
 	}
-	for _, f := range []string{"trusted-hooks.json", "daemon.token", "approvals-trust.json"} {
+	// Three folders of full glob listings (4,096 names, the most one glob lists, and one fewer): repo/big/a, b, c.
+	for dir, n := range map[string]int{"a": 4096, "b": 4095, "c": 4096} {
+		d := filepath.Join(repo, "big", dir)
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < n; i++ {
+			if err := os.WriteFile(filepath.Join(d, fmt.Sprintf("f%04d", i)), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, f := range []string{"trusted-hooks.json", "daemon.token", "approvals-trust.json", "Tx"} {
 		if err := os.WriteFile(filepath.Join(data, f), []byte("{}"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -235,8 +247,9 @@ func netRead(mode, text, root string) netResult {
 func netFile() string { return filepath.Join("testdata", "net", "net_"+runtime.GOOS+".jsonl.gz") }
 
 // netTexts are the texts the net records: testdata/net/sources.jsonl (the decide corpus, the reviews' texts, ordinary
-// developer chains), the generated families of the second review and those of the split's first part. Each is passed once through JSON, as it is
-// stored, so that the text read when generating is the text read when checking.
+// developer chains), the generated families of the second review, those of the split's first part and those of its
+// follow-up. Each is passed once through JSON, as it is stored, so that the text read when generating is the text read
+// when checking.
 func netTexts(t *testing.T) []string {
 	t.Helper()
 	f, err := os.Open(filepath.Join("testdata", "net", "sources.jsonl"))
@@ -267,7 +280,7 @@ func netTexts(t *testing.T) []string {
 	if err := sc.Err(); err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range netFamilies() {
+	for _, s := range append(netFamilies(), netFollowupFamilies()...) {
 		add(s)
 	}
 	return out
@@ -691,6 +704,87 @@ func netOrdinary(P string) []string {
 	return out
 }
 
+// netFollowupFamilies are the shapes of the split's follow-up: two and three full glob listings in one call (repo/big),
+// the third review's ordinary large commands (its 40,000-name texts with 9,000 names, past every cap all the same),
+// hard-link copies of a tree, globs that list the overrides folder, and git commands that make or fill a folder.
+func netFollowupFamilies() []string {
+	R, D, H := "<ROOT>", "<ROOT>/data", "<ROOT>/home"
+	words := func(n int, format string) string {
+		w := make([]string, n)
+		for i := range w {
+			w[i] = fmt.Sprintf(format, i)
+		}
+		return strings.Join(w, " ")
+	}
+	out := []string{
+		"rm -rf big/a/* big/b/*", "rm -rf big/a/* big/c/*", "rm -rf big/a/* big/b/* big/c/*", "rm -rf big/a/*; rm -rf big/b/*; rm -rf big/c/*",
+		"rm -rf big/a/* && rm -rf big/c/*", "rm -rf ./big/a/* ./big/c/*", "rm -rf " + R + "/repo/big/a/* " + R + "/repo/big/b/*", "rm -rf big/{a,c}/*",
+		"rm -rf big/[ac]/*", "rm -rf big/*/*", "rm -rf big/a/* big/a/* big/b/*", "rm -rf big/a/* build/*", "find big/a/* big/c/* -delete",
+		"find big/a big/b -delete", `Remove-Item -Recurse -Force big\a\*, build\*`, `Remove-Item -Recurse -Force big\a\*, big\c\*`,
+		"Remove-Item -Recurse -Force big/a/*, big/b/*", `Remove-Item -Recurse -Force big\a\*, big\b\*, big\c\*`, `ri -r -fo big\a\*, big\b\*`,
+		"ln -s big/a/* out", "ln -s ../repo/big/a/* out", "cp -al big/a/* out", "cp -r big/a/* big/b/* build", "mv big/a/* big/b/* build",
+		"mv big/a/* build", "cp -r big/a/* build", `Copy-Item big\a\* build`, `Move-Item big\a\*, big\b\* build`,
+		// Not a full listing beside a guard folder's: past the cap, its guard finding is main's walk's alone, found or not
+		// by main's own deadline, so the row would depend on the machine's speed.
+		"ln -s " + strings.Repeat("big/a/* ", 100) + "build", "rm -rf " + words(200, "t%d") + " k/lnk/*", "cp -r " + words(200, "t%d") + " k/lnk/* build",
+	}
+	for _, n := range []int{2000, 4000, 8000, 8191, 8192, 8193, 9000} {
+		out = append(out, "rm -f "+words(n, "w/f%d"))
+	}
+	m9 := words(9000, "many/f%d")
+	out = append(out, "touch "+words(8000, "w/f%d"), "git add "+words(8000, "w/f%d"), "cat "+words(8000, "w/f%d"),
+		"ln "+m9+" build", "cp -al "+m9+" build", "rm -rf "+m9, "Remove-Item -Recurse -Force "+strings.ReplaceAll(words(9000, `d\f%d`), " ", ", "))
+	// Hard-link copies of a tree, and copies that are not: each option spelling with each source.
+	for _, opt := range []string{"-al", "-rl", "-lR", "-r --link", "-a --li", "--recursive --link", "--archive -l", "-l", "-a", "-rs", "-r"} {
+		for _, src := range []string{".", "..", "../", R, H, "~", "~/", D, D + "/approvals", D + "/..", "~/.opskit", H + "/.opskit", "build", "src",
+			"../repo", R + "/repo", "k/up", "k/lnk", "~/projects", "big/a"} {
+			out = append(out, "cp "+opt+" "+src+" out", "cp "+opt+" "+src+" ../snapshot")
+		}
+	}
+	for _, ld := range []string{"..", "../..", "../prev", "prev", R, H, "~", D, D + "/approvals", "~/.opskit", R + "/repo", "../../data"} {
+		for _, form := range []string{"rsync -a --link-dest=%s src/ dst/", "rsync -a --link-dest %s src/ dst/", "rsync -aH --link-dest=%s " + R + "/ snap/",
+			"rsync -a --link-dest=%s src/ out", "rsync -a --compare-dest=%s src/ dst/", "rsync -a --copy-dest=%s src/ dst/"} {
+			out = append(out, fmt.Sprintf(form, ld))
+		}
+	}
+	// Globs that list the overrides folder, or the home folder's names, with each writer and a reader.
+	for _, g := range []string{"~/.opsk*", "~/.ops?it", "~/.[o]pskit", "~/*", "~/.*", H + "/.opsk*", H + "/*", `~\.opsk*`, `$HOME/.opsk*`,
+		"~/.opskit*", "~/.opskit-*", "~/.opskit/*", "~/{.opskit,x}", `~\*`} {
+		for _, form := range []string{"rm -rf %s", "mv %s x", "ln -s %s x", "ln %s x", "Remove-Item -Recurse -Force %s", "Move-Item %s x",
+			"Rename-Item %s old", "ren %s old", "cp -r %s x", "ls %s", "New-Item -ItemType SymbolicLink -Path x -Value %s"} {
+			out = append(out, fmt.Sprintf(form, g))
+		}
+	}
+	// git commands that make or fill a folder, at a guarded folder and elsewhere.
+	for _, dst := range []string{"~/.opskit", H + "/.opskit", D, D + "/approvals", D + "/approvals/inbox", "../data", "build/x", "../wt", "..", "~/.opskit-notes",
+		D + "/x", "$HOME/.opskit", `..\data`, "~/.opskit/", "data"} {
+		for _, form := range []string{"git clone https://e.invalid/r.git %s", "git clone --depth 1 -b main https://e.invalid/r.git %s",
+			"git clone -- https://e.invalid/r.git %s", "git -C " + R + " clone https://e.invalid/r.git %s", "git init %s", "git init -b main %s",
+			"git -C .. init %s", "git worktree add %s", "git worktree add -b feat %s main", "git worktree add --detach %s HEAD",
+			"git clone %s backup", "git -C %s status"} {
+			out = append(out, fmt.Sprintf(form, dst))
+		}
+	}
+	// A guard-named glob through a link to the data directory after 200 names that spend main's own resolver, with
+	// each writer: exact-case and case-variant spellings (Go's listing matches case, PowerShell does not), one of which
+	// Go lists a name for (the data directory's "Tx").
+	for _, pre := range []string{"rm -f " + words(200, "t%d") + "; ", "Remove-Item " + strings.ReplaceAll(words(200, "t%d"), " ", ",") + "; "} {
+		for _, form := range []string{"rm -rf %s", "mv %s build", "ln -s %s build", "cp -al %s build", "find %s -delete", "tar -xf x.tar -C %s",
+			"unzip x.zip -d %s", "mkdir %s", "Remove-Item -Recurse -Force %s", "Move-Item %s build", "New-Item %s"} {
+			for _, g := range []string{"k/lnk/trusted-hooks.jso?", "k/lnk/daemon.tok*", "k/lnk/t*", "k/lnk/TRUSTED-HOOKS.JSO?", "k/lnk/DAEMON.TOK*",
+				"k/lnk/Trusted-Hooks*", "k/lnk/DAEMON.TOKE?", "k/lnk/T*"} {
+				out = append(out, pre+fmt.Sprintf(form, g))
+			}
+			if strings.Contains(form, "Item") {
+				for _, g := range []string{`k\lnk\DAEMON.TOK*`, `k\lnk\TRUSTED-HOOKS.JSO?`, `k\lnk\T*`} {
+					out = append(out, pre+fmt.Sprintf(form, g))
+				}
+			}
+		}
+	}
+	return out
+}
+
 // readNet reads a net file.
 func readNet(r io.Reader) (netHeader, []netRow, error) {
 	var h netHeader
@@ -734,11 +828,13 @@ func TestGenerateRecordedNet(t *testing.T) {
 	if err != nil {
 		t.Fatalf("git status: %v", err)
 	}
-	// The only files that may differ from netCommit are the two copied in, untracked there; any other change, tracked
-	// or not, ignored or not, could change main's reading.
-	for _, line := range strings.Split(strings.TrimSpace(string(status)), "\n") {
-		if line != "" && line != "?? internal/policy/net_gen_test.go" && line != "?? internal/policy/testdata/net/sources.jsonl" {
-			t.Fatalf("the checkout differs from %s by %q: only net_gen_test.go and testdata/net/sources.jsonl may be added", netCommit, line)
+	// The only files that may differ from netCommit are the two copied in; any other change, tracked or not, ignored or
+	// not, could change main's reading.
+	for _, line := range strings.Split(strings.TrimRight(string(status), "\n"), "\n") { // a line starts with its status's space
+		switch line {
+		case "", " M internal/policy/net_gen_test.go", " M internal/policy/testdata/net/sources.jsonl":
+		default:
+			t.Fatalf("the checkout differs from %s by %q: only net_gen_test.go and testdata/net/sources.jsonl may differ", netCommit, line)
 		}
 	}
 	texts := netTexts(t) // before netLayout, which leaves the package folder

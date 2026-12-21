@@ -14,6 +14,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/hive-controls/ops-kit/internal/policy"
 )
 
 // netMinRows is the fewest rows each system's net may hold: a net that shrank no longer proves what it did.
@@ -21,8 +24,32 @@ const netMinRows = 40000
 
 // netException is one row the floor may now read differently from main, on purpose. testdata/net/exceptions.txt holds
 // one per line: "<mode> <id> <prefix> <reason>", where id is the first 16 hex digits of sha256(text) and prefix is
-// netTextPrefix(text) as a Go quoted string. It starts empty.
+// netTextPrefix(text) as a Go quoted string. A line may start with "[<system>,...] " to hold only on those systems
+// (windows, linux, darwin): main reads some texts differently on each. Only one class of row may be listed
+// (countOnly): main refused it by analysis-budget alone.
 type netException struct{ mode, id, prefix, reason string }
+
+// countOnly reports main's reading of a row that may be listed in exceptions.txt: refused by analysis-budget alone, its
+// only finding. main refused some calls only at the added phase's path cap, because it counted again, as reads, the
+// glob words whose listed names are all judged as writes (two full glob listings in one removal is the ordinary case;
+// many glob words that list the same names is another); those calls are now read in full. No other row may be read
+// differently from main.
+func countOnly(was netResult) bool {
+	return was.Decision == "deny" && was.Rule == "analysis-budget" && !was.Overridable && slices.Equal(was.Findings, []string{"analysis-budget|"})
+}
+
+// countOnly accepts the count refusal alone: a row main refused by analysis-budget with another finding is not one.
+func TestCountOnlyAcceptsTheCountRefusalAlone(t *testing.T) {
+	alone := netResult{Decision: "deny", Rule: "analysis-budget", Findings: []string{"analysis-budget|"}}
+	if !countOnly(alone) {
+		t.Errorf("the count refusal alone: not accepted")
+	}
+	more := alone
+	more.Findings = []string{"analysis-budget|", "override-tamper|override-tamper:rm"}
+	if countOnly(more) {
+		t.Errorf("the count refusal with an override-tamper finding: accepted")
+	}
+}
 
 func netTextID(text string) string {
 	sum := sha256.Sum256([]byte(text))
@@ -47,7 +74,22 @@ func readNetExceptions(t *testing.T) map[string]netException {
 			continue
 		}
 		bad := func() {
-			t.Fatalf("exceptions.txt line %d: want \"<mode> <16 hex digits> <quoted prefix> <reason>\", got %q", n, line)
+			t.Fatalf("exceptions.txt line %d: want \"[<system>,...] <mode> <16 hex digits> <quoted prefix> <reason>\", got %q", n, line)
+		}
+		if rest, ok := strings.CutPrefix(line, "["); ok {
+			systems, rest, ok := strings.Cut(rest, "] ")
+			if !ok {
+				bad()
+			}
+			for _, goos := range strings.Split(systems, ",") {
+				if !slices.Contains([]string{"windows", "linux", "darwin"}, goos) {
+					bad()
+				}
+			}
+			if !slices.Contains(strings.Split(systems, ","), runtime.GOOS) {
+				continue // another system's row
+			}
+			line = rest
 		}
 		fields := strings.SplitN(line, " ", 3)
 		if len(fields) < 3 || !slices.Contains(netModes, fields[0]) || len(fields[1]) != 16 {
@@ -141,6 +183,7 @@ func TestRecordedNet(t *testing.T) {
 		}
 	}
 	root := netLayout(t)
+	t.Cleanup(policy.LiftAddedDeadlineForTest(time.Hour)) // decisions, not time: see LiftAddedDeadlineForTest
 
 	type miss struct{ key, text, loss string }
 	var (
@@ -169,8 +212,10 @@ func TestRecordedNet(t *testing.T) {
 					}
 					key := m + " " + netTextID(row.Text)
 					mu.Lock()
-					if _, ok := exceptions[key]; ok {
+					if _, ok := exceptions[key]; ok && countOnly(row.Results[i]) {
 						used[key] = true
+					} else if ok {
+						misses = append(misses, miss{key, row.Text, loss + " (listed in exceptions.txt, but main did not refuse it by analysis-budget alone)"})
 					} else {
 						misses = append(misses, miss{key, row.Text, loss})
 					}

@@ -1,5 +1,34 @@
 # Rows of the recorded net the floor reads differently from main on purpose: "<mode> <id> <prefix> <reason>".
 # <mode> is bash, powershell or write; <id> is the first 16 hex digits of sha256 of the text; <prefix> is the text's
-# first 40 bytes (all of it when shorter) as a Go quoted string, so a reader of a diff sees what is let through.
+# first 40 bytes (all of it when shorter) as a Go quoted string, so a reader of a diff sees what is let through. A line
+# that starts with "[<system>,...] " holds only on those systems (windows, linux, darwin).
 # TestRecordedNet checks that the prefix is that text's. A change that makes TestRecordedNet fail lists the row here
-# only with the reason it is right.
+# only with the reason it is right, and only a row main refused by analysis-budget alone (countOnly in net_test.go).
+bash 4cede4308c329278 "rm -rf big/{a,c}/*" S3: main counted the glob words of full listings again as reads and refused at the cap by one or two; each listed name is judged as a write
+bash 50d8bcbd59bb185f "ln -s big/a/* big/a/* big/a/* big/a/* bi" S3: main counted the glob words of full listings again as reads and refused at the cap by one or two; each listed name is judged as a write
+bash 75aec380b40af6fc "ln -s big/a/* out" S3: main counted the glob words of full listings again as reads and refused at the cap by one or two; each listed name is judged as a write
+bash 86a59772ed57b288 "rm -rf big/a/* big/a/* big/b/*" S3: main counted the glob words of full listings again as reads and refused at the cap by one or two; each listed name is judged as a write
+bash 89aceae6b5faf9ba "rm -rf <ROOT>/repo/big/a/* <ROOT>/repo/b" S3: main counted the glob words of full listings again as reads and refused at the cap by one or two; each listed name is judged as a write
+bash 9a027b4c3c4c4823 "rm -rf big/a/* big/c/*" S3: main counted the glob words of full listings again as reads and refused at the cap by one or two; each listed name is judged as a write
+bash 9b538481e0862324 "find big/a/* big/c/* -delete" S3: main counted the glob words of full listings again as reads and refused at the cap by one or two; each listed name is judged as a write
+bash b24ece16dcea4dda "mv big/a/* build" S3: main counted the glob words of full listings again as reads and refused at the cap by one or two; each listed name is judged as a write
+bash baba8bb264043c4b "rm -rf big/a/* && rm -rf big/c/*" S3: main counted the glob words of full listings again as reads and refused at the cap by one or two; each listed name is judged as a write
+bash de0e1987b7283b07 "ln -s ../repo/big/a/* out" S3: main counted the glob words of full listings again as reads and refused at the cap by one or two; each listed name is judged as a write
+bash e126bf9f85480323 "cp -al big/a/* out" S3: main counted the glob words of full listings again as reads and refused at the cap by one or two; each listed name is judged as a write
+bash efce91131b7d1bc2 "rm -rf big/a/* big/b/*" S3: main counted the glob words of full listings again as reads and refused at the cap by one or two; each listed name is judged as a write
+bash fb13c092e13af52e "rm -rf ./big/a/* ./big/c/*" S3: main counted the glob words of full listings again as reads and refused at the cap by one or two; each listed name is judged as a write
+powershell 04e522c091616561 "Remove-Item -Recurse -Force big/a/*, big" S3: main counted the glob words of full listings again as reads and refused at the cap by one or two; each listed name is judged as a write
+powershell 50d8bcbd59bb185f "ln -s big/a/* big/a/* big/a/* big/a/* bi" S3: main counted the glob words of full listings again as reads and refused at the cap by one or two; each listed name is judged as a write
+powershell 75aec380b40af6fc "ln -s big/a/* out" S3: main counted the glob words of full listings again as reads and refused at the cap by one or two; each listed name is judged as a write
+powershell 86a59772ed57b288 "rm -rf big/a/* big/a/* big/b/*" S3: main counted the glob words of full listings again as reads and refused at the cap by one or two; each listed name is judged as a write
+powershell 89aceae6b5faf9ba "rm -rf <ROOT>/repo/big/a/* <ROOT>/repo/b" S3: main counted the glob words of full listings again as reads and refused at the cap by one or two; each listed name is judged as a write
+powershell 9a027b4c3c4c4823 "rm -rf big/a/* big/c/*" S3: main counted the glob words of full listings again as reads and refused at the cap by one or two; each listed name is judged as a write
+powershell 9b538481e0862324 "find big/a/* big/c/* -delete" S3: main counted the glob words of full listings again as reads and refused at the cap by one or two; each listed name is judged as a write
+powershell b24ece16dcea4dda "mv big/a/* build" S3: main counted the glob words of full listings again as reads and refused at the cap by one or two; each listed name is judged as a write
+powershell baba8bb264043c4b "rm -rf big/a/* && rm -rf big/c/*" S3: main counted the glob words of full listings again as reads and refused at the cap by one or two; each listed name is judged as a write
+powershell de0e1987b7283b07 "ln -s ../repo/big/a/* out" S3: main counted the glob words of full listings again as reads and refused at the cap by one or two; each listed name is judged as a write
+powershell efce91131b7d1bc2 "rm -rf big/a/* big/b/*" S3: main counted the glob words of full listings again as reads and refused at the cap by one or two; each listed name is judged as a write
+powershell fb13c092e13af52e "rm -rf ./big/a/* ./big/c/*" S3: main counted the glob words of full listings again as reads and refused at the cap by one or two; each listed name is judged as a write
+[windows] bash 3bb1ad2717a1eb62 "Move-Item big\\a\\*, big\\b\\* build" S3: main counted the glob words of full listings again as reads and refused at the cap by one or two; each listed name is judged as a write
+[windows] powershell 39082b516cd59c4a "Remove-Item -Recurse -Force big\\a\\*, big" S3: main counted the glob words of full listings again as reads and refused at the cap by one or two; each listed name is judged as a write
+[windows] powershell 5ac5ea2a2acf2b0c "ri -r -fo big\\a\\*, big\\b\\*" S3: main counted the glob words of full listings again as reads and refused at the cap by one or two; each listed name is judged as a write

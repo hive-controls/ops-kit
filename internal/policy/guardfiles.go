@@ -112,6 +112,9 @@ type written struct {
 	// second: only the second reading's glob listed the name (pathReadings); it is judged as a destination and a
 	// source besides, never in place of main's destination.
 	second bool
+	// tree: a folder whose whole tree a copy gives second names by hard links (cp -al, rsync --link-dest): a folder
+	// above the data directory or the overrides folder counts too (holdsGuarded).
+	tree bool
 }
 
 // isOverrideTokenPath reports whether p names the override token directory, in any position.
@@ -478,9 +481,12 @@ func (s *scan) judgeWriteAs(baseDir string, w written) (string, bool) {
 	if what, ok := s.judgeWriteMain(baseDir, p, w); ok {
 		return what, true
 	}
-	// A removal or a move away counts when the word names the folder itself; a name made or linked there always does.
-	if s.extra && !w.makes && (w.creates || w.linked || !w.expanded) && s.isOverridesFolder(baseDir, p) {
+	// The folder itself, named or listed by a glob, removed, moved away, replaced or linked.
+	if s.extra && !w.makes && s.isOverridesFolder(baseDir, p) {
 		return "override token folder", true
+	}
+	if s.extra && w.tree {
+		return s.holdsGuarded(baseDir, p)
 	}
 	return "", false
 }
@@ -586,7 +592,7 @@ func (s *scan) guardFile(baseDir, p string, pos guardPosition) (string, bool) {
 		return "", false
 	}
 	if pos == guardRead {
-		return s.addedRead(baseDir, p)
+		return s.addedRead(baseDir, p, false)
 	}
 	first, second := s.expandNames(baseDir, p)
 	for _, e := range first {
@@ -656,12 +662,12 @@ func (s *scan) expandNames(baseDir, word string) (first []expName, second []stri
 	}
 	for _, alt := range alts {
 		readings := s.pathReadings(alt)
-		names, listed := s.globOne(baseDir, readings[0])
+		names, listed, _ := s.globOne(baseDir, readings[0])
 		for _, n := range names {
 			first = append(first, expName{n, listed})
 		}
 		for _, r := range readings[1:] {
-			if names, listed := s.globOne(baseDir, r); listed {
+			if names, listed, _ := s.globOne(baseDir, r); listed {
 				second = append(second, names...)
 			}
 		}
@@ -669,12 +675,13 @@ func (s *scan) expandNames(baseDir, word string) (first []expName, second []stri
 	return first, second
 }
 
-// globOne lists one spelling of a word's glob against the working directory; listed reports that it matched names.
-// main's listings are kept for the added phase, which reads them instead of listing again.
-func (s *scan) globOne(baseDir, alt string) ([]string, bool) {
+// globOne lists one spelling of a word's glob against the working directory; listed reports that it matched names,
+// cut that it matched more than the 4,096 it lists. main's listings are kept for the added phase, which reads them
+// instead of listing again.
+func (s *scan) globOne(baseDir, alt string) (names []string, listed, cut bool) {
 	// No path is longer than maxGlobBytes, so a longer word (JSON text, say) is never globbed.
 	if !strings.ContainsAny(alt, "*?[") || len(alt) > maxGlobBytes || !s.placeKnown(alt) {
-		return []string{alt}, false
+		return []string{alt}, false, false
 	}
 	pattern := homeRelative(alt)
 	if strings.HasPrefix(pattern, "~") {
@@ -685,23 +692,25 @@ func (s *scan) globOne(baseDir, alt string) ([]string, bool) {
 	}
 	if s.extra {
 		if matches, ok := s.x.globs[pattern]; ok {
-			return matches, true
+			return matches, true, s.x.cut[pattern]
 		}
 	}
 	// A glob is never listed on the network (a UNC path, a network drive or mount): the resolver's rule, so that
 	// text cannot make the hook wait on, or send credentials to, another host.
 	if s.canon(baseDir).Canonicalize(globDir(pattern)).Reason == paths.ReasonNetwork {
-		return []string{alt}, false
+		return []string{alt}, false, false
 	}
 	matches, err := filepath.Glob(pattern)
 	if err != nil || len(matches) == 0 {
-		return []string{alt}, false
+		return []string{alt}, false, false
 	}
+	x := s.phase()
 	if len(matches) > 4096 {
-		matches = matches[:4096]
+		matches, cut = matches[:4096], true
+		x.cut[pattern] = true
 	}
-	s.phase().globs[pattern] = matches // the added phase's own listings (a second reading's) are kept too
-	return matches, true
+	x.globs[pattern] = matches // the added phase's own listings (a second reading's) are kept too
+	return matches, true, cut
 }
 
 // topNames are the top-level names of directory dir, for a copy of its contents ("dir/." or rsync's "dir/").
@@ -836,12 +845,25 @@ func (s *scan) writes(norm string, args []string, baseDir string) []written {
 			if len(srcs) == 0 && targetDir == "" && len(ops) == 1 { // ln <target>: the link is ./<its name>
 				linkedFrom, at = ops, ""
 			}
+			tree := norm == "cp" && cpHardLinkTree(args)
 			for _, src := range linkedFrom {
-				out = append(out, linkedNames(src, at)...)
+				ln := linkedNames(src, at)
+				ln[0].tree = tree // the source as written: its whole tree gets second names
+				out = append(out, ln...)
+			}
+		}
+		// rsync --link-dest=<dir>: the files it leaves unchanged are hard links to <dir>'s, read from the destination
+		// when relative.
+		if norm == "rsync" && dest != "" {
+			for _, d := range rsyncLinkDests(args) {
+				if !isAbsAnyOS(d) {
+					d = strings.TrimRight(dest, `/\`) + "/" + d
+				}
+				out = append(out, written{path: d, linked: true, tree: true})
 			}
 		}
 		// Copy-Item and Move-Item -Destination that is not an existing folder: the name the item gets.
-		if destination != "" && (norm == "copy-item" || norm == "cpi" || norm == "move-item" || norm == "mi") && !isDir(baseDir, destination) {
+		if destination != "" && (norm == "copy-item" || norm == "cpi" || norm == "move-item" || norm == "mi") && !s.localDir(baseDir, destination) {
 			add(destination, true)
 		}
 		// rename, ren and Rename-Item give a new name without a separator in the source's own folder.
@@ -920,6 +942,14 @@ func (s *scan) writes(norm string, args []string, baseDir string) []written {
 		valueAfter("-O", "--output-document")
 	case "invoke-webrequest", "iwr", "invoke-restmethod", "irm":
 		valueAfter("", "-OutFile")
+	case "git":
+		// git clone <url> <dir>, git init <dir>, git worktree add <dir>: the folder it fills or makes, named plainly,
+		// judged as a write to that name (not to the folders above it, which it neither makes nor replaces).
+		if s.extra {
+			for _, d := range gitDestinations(args) {
+				add(d, false)
+			}
+		}
 	case "find":
 		// find -delete, or -exec / -execdir / -ok / -okdir with a remover, deletes what it finds under each folder it
 		// starts from: a write to each (the data directory itself, the approvals folder, a guard file).
@@ -976,11 +1006,120 @@ func cpLinks(args []string) bool {
 			continue
 		}
 		group := a[1:]
-		if strings.Trim(group, "abdfHiLlnPpRrsuvx") == "" && strings.ContainsAny(group, "ls") {
+		if strings.Trim(group, cpShortOptions) == "" && strings.ContainsAny(group, "ls") {
 			return true
 		}
 	}
 	return false
+}
+
+// cpShortOptions are the letters of cp's short options a group may hold (cpLinks): those that take no value. A group
+// holding -t or -S, which take one, is not read.
+const cpShortOptions = "abdfHiLlnPpRrsTuvxZ"
+
+// cpHardLinkTree reports a cp that makes hard links of a whole tree: -l or --link with -r, -R, -a, --recursive or
+// --archive, also inside a group of short options (-al, -rl) or cut to a prefix no other cp option starts with.
+func cpHardLinkTree(args []string) bool {
+	link, tree := false, false
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		switch {
+		case len(a) >= len("--l") && strings.HasPrefix("--link", a):
+			link = true
+		case len(a) >= len("--rec") && strings.HasPrefix("--recursive", a), len(a) >= len("--ar") && strings.HasPrefix("--archive", a):
+			tree = true
+		case len(a) >= 2 && a[0] == '-' && a[1] != '-' && strings.Trim(a[1:], cpShortOptions) == "":
+			link = link || strings.ContainsRune(a[1:], 'l')
+			tree = tree || strings.ContainsAny(a[1:], "rRa")
+		}
+	}
+	return link && tree
+}
+
+// rsyncLinkDests are the folders of rsync's --link-dest options, as written.
+func rsyncLinkDests(args []string) []string {
+	var out []string
+	for i, a := range args {
+		if a == "--" {
+			break
+		}
+		if v, ok := strings.CutPrefix(a, "--link-dest="); ok && v != "" {
+			out = append(out, v)
+		} else if a == "--link-dest" && i+1 < len(args) {
+			out = append(out, args[i+1])
+		}
+	}
+	return out
+}
+
+// gitDestinations are the folders a git command makes or fills, as named on its command line: clone's directory
+// (the words after its repository), init's directory, and worktree add's path. A relative one is read from the
+// folder -C names. A name git derives from the repository (git clone <url> alone) is not among them.
+func gitDestinations(args []string) []string {
+	dir, sub := "", -1
+	for i := 0; i < len(args) && sub < 0; i++ {
+		switch a := args[i]; {
+		case a == "-C" && i+1 < len(args):
+			if v := args[i+1]; isAbsAnyOS(v) || dir == "" {
+				dir = v
+			} else {
+				dir = path.Join(strings.ReplaceAll(dir, `\`, "/"), strings.ReplaceAll(v, `\`, "/"))
+			}
+			i++
+		case a == "-c" || a == "--git-dir" || a == "--work-tree" || a == "--namespace" || a == "--config-env":
+			i++
+		case !strings.HasPrefix(a, "-"):
+			sub = i
+		}
+	}
+	if sub < 0 {
+		return nil
+	}
+	rest := args[sub+1:]
+	var pos []string
+	switch strings.ToLower(args[sub]) {
+	case "clone":
+		if pos = gitOperands(rest, "-b", "--branch", "-o", "--origin", "-u", "--upload-pack", "--reference", "--reference-if-able",
+			"--separate-git-dir", "--depth", "--shallow-since", "--shallow-exclude", "-c", "--config", "--template", "-j", "--jobs",
+			"--filter", "--server-option", "--bundle-uri", "--ref-format"); len(pos) > 0 {
+			pos = pos[1:] // the repository is read, not made
+		}
+	case "init":
+		pos = gitOperands(rest, "--template", "--separate-git-dir", "--object-format", "--ref-format", "-b", "--initial-branch")
+	case "worktree":
+		if len(rest) > 0 && strings.EqualFold(rest[0], "add") {
+			if pos = gitOperands(rest[1:], "-b", "-B", "--reason"); len(pos) > 1 {
+				pos = pos[:1] // worktree add <path> [<commit-ish>]
+			}
+		}
+	}
+	out := make([]string, 0, len(pos))
+	for _, p := range pos {
+		if dir != "" && !isAbsAnyOS(p) {
+			p = path.Join(strings.ReplaceAll(dir, `\`, "/"), strings.ReplaceAll(p, `\`, "/"))
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// gitOperands are the words of a git subcommand that are not options, skipping the value of each option in valued
+// written as a word of its own; after "--" every word is one.
+func gitOperands(args []string, valued ...string) []string {
+	var out []string
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == "--":
+			return append(out, args[i+1:]...)
+		case slices.Contains(valued, a):
+			i++
+		case !strings.HasPrefix(a, "-"):
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 // linkedNames are the names a link from link to target lets later writes reach: target as written (from the working
@@ -1084,30 +1223,42 @@ func isDir(baseDir, p string) bool {
 	if !isAbsAnyOS(p) && baseDir != "" {
 		p = filepath.Join(baseDir, p)
 	}
-	fi, err := os.Stat(p)
+	fi, err := statDir(p)
 	return err == nil && fi.IsDir()
+}
+
+// statDir is os.Stat, a variable only so that a test can see which paths isDir looks at.
+var statDir = os.Stat
+
+// localDir is isDir for a path not on the network: a network path (the resolver's rule, as for a glob) is never
+// looked at, so that text cannot make the hook wait on, or send credentials to, another host.
+func (s *scan) localDir(baseDir, p string) bool {
+	if s.canon(baseDir).Canonicalize(homeRelative(strings.TrimSpace(p))).Reason == paths.ReasonNetwork {
+		return false
+	}
+	return isDir(baseDir, p)
 }
 
 // guardArgs checks what a command writes and reads, and records the first guard file it touches.
 func (s *scan) guardArgs(norm string, args []string, baseDir string) {
-	finding := func(verb, what, arg string) {
+	finding := func(verb, what, arg string, listed bool) {
 		s.add(&ruleFinding{
 			RuleID:    ruleOverrideTamper,
 			Reason:    fmt.Sprintf("command %q %s %s %q", norm, verb, what, arg),
 			ActionKey: "override-tamper:" + norm,
-			Guidance:  guardGuidance,
+			Guidance:  writeGuidance(what, listed),
 		})
 	}
 	if !s.extra { // main's judgement, with main's resolver; the added one runs after main's whole reading (added.go)
 		for _, w := range s.writes(norm, args, baseDir) {
 			if what, ok := s.judgeWrite(baseDir, w); ok {
-				finding("writes", what, w.path)
+				finding("writes", what, w.path, w.expanded)
 				return
 			}
 		}
 		for _, a := range args {
 			if what, ok := s.judgeRead(baseDir, a); ok {
-				finding("reads", what, a)
+				finding("reads", what, a, false)
 				return
 			}
 		}
@@ -1128,6 +1279,7 @@ func (s *scan) guardArgs(norm string, args []string, baseDir string) {
 	}
 	ws := s.writes(norm, args, baseDir)
 	reads := append(append([]string(nil), args...), targets...)
+	free := s.inFull(baseDir, ws, reads)
 	for _, w := range ws {
 		if w.second {
 			reads = append(reads, w.path)
@@ -1150,7 +1302,7 @@ func (s *scan) guardArgs(norm string, args []string, baseDir string) {
 			ws = append(ws, written{path: p, creates: true, linked: true, expanded: true, second: true})
 		}
 	}
-	if s.overCap(baseDir, ws, reads) {
+	if s.overCap(baseDir, ws, reads, free) {
 		return
 	}
 	for _, w := range ws {
@@ -1158,15 +1310,15 @@ func (s *scan) guardArgs(norm string, args []string, baseDir string) {
 			continue
 		}
 		if what, ok := s.addedWrite(baseDir, w); ok {
-			finding("writes", what, w.path)
+			finding("writes", what, w.path, w.expanded)
 			return
 		} else if s.stop() {
 			return
 		}
 	}
 	for _, a := range reads {
-		if what, ok := s.addedRead(baseDir, a); ok {
-			finding("reads", what, a)
+		if what, ok := s.addedRead(baseDir, a, free[a]); ok {
+			finding("reads", what, a, false)
 			return
 		} else if s.stop() {
 			return
@@ -1177,12 +1329,22 @@ func (s *scan) guardArgs(norm string, args []string, baseDir string) {
 			continue
 		}
 		if what, ok := s.addedWrite(baseDir, w); ok {
-			finding("links", what, w.path)
+			finding("links", what, w.path, w.expanded)
 			return
 		} else if s.stop() {
 			return
 		}
 	}
+}
+
+// writeGuidance is the guidance of a finding about what: for the overrides folder or the data directory itself listed
+// by a glob, what to do instead; else guardGuidance.
+func writeGuidance(what string, listed bool) string {
+	folder := map[string]string{"override token folder": "overrides folder", "data directory": "data directory"}[what]
+	if !listed || folder == "" {
+		return guardGuidance
+	}
+	return "the glob lists opskit's " + folder + ": name the folders you mean instead of the glob, or run the command yourself"
 }
 
 // readOnlyToolPrefixes start the names of file tools that only read, list or search (Read, Grep, read_file,
