@@ -212,6 +212,38 @@ func (s *scan) writeKey(baseDir string, w written) judgedKey {
 	return s.key(kind, baseDir, w.path)
 }
 
+// overCapByWords reports, before its writes are even listed, that a command that removes, moves or links each of its
+// operands names more distinct plain operands (no glob, no brace, no option) than the paths left under the cap, and
+// marks the call for refusal. Each such operand is a write of its own, so the cap is passed whatever the writes are;
+// one word is kept in hand for a destination.
+func (s *scan) overCapByWords(norm string, args []string) bool {
+	switch norm {
+	case "rm", "del", "erase", "rmdir", "rd", "unlink", "shred", "remove-item", "ri",
+		"mv", "move", "move-item", "mi", "ln", "link":
+	case "cp":
+		if !cpLinks(args) {
+			return false
+		}
+	default:
+		return false
+	}
+	left := addedMaxPaths - s.x.paths
+	if len(args) <= left+1 {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, a := range args {
+		if !strings.HasPrefix(a, "-") && !strings.ContainsAny(a, "*?[{") {
+			seen[a] = true
+		}
+	}
+	if len(seen) > left+1 {
+		s.x.refuse = true
+		return true
+	}
+	return false
+}
+
 // overCap reports, before any of them is judged, that the paths one command leaves to judge (each write, and each
 // guard-named read, not judged before in the call) would pass addedMaxPaths, and marks the call for refusal: the
 // refusal the cap would give after the work, given before it.

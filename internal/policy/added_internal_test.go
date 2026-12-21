@@ -72,6 +72,10 @@ func TestAddedPhaseJudgesEachPathOnceAndAtMostTheCap(t *testing.T) {
 		// can list a guard file's name).
 		{"find", DialectBash, "find " + globs + "-delete", n + 1, false},
 		{"rm", DialectBash, "rm -rf " + globs, n + 1, false},
+		// The same glob in two commands of one call: the second is judged from the memo.
+		{"rm twice", DialectBash, "rm -rf many/*; rm -rf many/*", n + 1, false},
+		// Distinct plain names past the cap in a removal: refused before its writes are listed.
+		{"rm of many words", DialectBash, "rm -f " + strings.Join(over, " ") + " " + strings.Join(over, " "), 0, true},
 		// On Linux and macOS "many\*" as written lists nothing (one name), and its second reading lists the n names,
 		// each judged as removed only: a command that only removes makes none of them (psCount).
 		{"Remove-Item", DialectPowerShell, "Remove-Item -Recurse -Force " + strings.Repeat(`many\*, `, 99) + `many\*`, psCount, false},
@@ -80,10 +84,10 @@ func TestAddedPhaseJudgesEachPathOnceAndAtMostTheCap(t *testing.T) {
 		// ln -s into build: each new name build/<name>, and each listed name, linked.
 		{"ln -s", DialectBash, "ln -s " + globs + "build", 2*n + 1, false},
 		// More distinct writes than the cap: refused before any is judged.
-		{"over the cap", DialectBash, "rm -f " + strings.Join(over, " "), 0, true},
+		{"over the cap", DialectBash, "touch " + strings.Join(over, " "), 0, true},
 		// The cap is the call's: a second command whose new paths pass what the first left is refused before it is
 		// judged, after the first was judged in full.
-		{"over the cap in two", DialectBash, "rm -f " + strings.Join(over[:5000], " ") + "; rm -f " + strings.Join(over[5000:], " "), 5000, true},
+		{"over the cap in two", DialectBash, "touch " + strings.Join(over[:5000], " ") + "; touch " + strings.Join(over[5000:], " "), 5000, true},
 	} {
 		s := addedScan(c.d, c.cmd, repo, data)
 		if s.x == nil {

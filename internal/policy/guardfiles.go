@@ -746,11 +746,19 @@ func (s *scan) writes(norm string, args []string, baseDir string) []written {
 	listed := map[string]bool{} // names a glob listed, so the word as written did not name them
 	targetDir, destination := "", ""
 	flagsDone := false
+	var last map[string]int // the added phase reads a word written again once, at its last place (the destination's)
+	if s.extra {
+		last = make(map[string]int, len(args))
+		for i, a := range args {
+			last[a] = i
+		}
+	}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
 		case norm == "robocopy": // it matches its own wildcards in the source directory
 			ops = append(ops, a)
+		case s.extra && last[a] != i && (flagsDone || !strings.HasPrefix(a, "-")):
 		case flagsDone || !strings.HasPrefix(a, "-") || a == "-":
 			first, sec := s.expandNames(baseDir, a)
 			for _, e := range first {
@@ -1112,6 +1120,9 @@ func (s *scan) guardArgs(norm string, args []string, baseDir string) {
 	}
 	targets := s.psLinkTargets // New-Item -Value of a link: the target the link leads to
 	if s.stop() || !s.chargeReadings(append(append([]string(nil), args...), targets...)) {
+		return
+	}
+	if s.overCapByWords(norm, args) {
 		return
 	}
 	ws := s.writes(norm, args, baseDir)
