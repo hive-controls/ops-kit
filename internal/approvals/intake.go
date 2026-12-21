@@ -68,21 +68,14 @@ type IntakeResult struct {
 // written, so every step is safe to repeat: a record that already exists for the id only removes the file.
 func Intake(o IntakeOptions) (IntakeResult, error) {
 	res := IntakeResult{Dropped: map[string]string{}}
-	dir := InboxDir(o.DataDir)
-	if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
-		return res, nil
-	}
-	if err := paths.RejectSymlinks(o.DataDir, dir); err != nil {
-		return res, errLinkOnTheWay("approvals/" + InboxDirName)
-	}
-	entries, err := os.ReadDir(dir)
+	entries, err := readFolder(o.DataDir, InboxDir(o.DataDir), inboxFolderName)
 	if err != nil {
-		return res, fmt.Errorf("the inbox cannot be read (%v)", pathErrCause(err))
+		return res, err
 	}
 	var ids []string
 	for _, e := range entries {
 		name := e.Name()
-		if e.IsDir() || !strings.HasSuffix(name, ".json") || !ValidRequestID(strings.TrimSuffix(name, ".json")) {
+		if e.IsDir() || !requestFileName(name) {
 			continue
 		}
 		ids = append(ids, strings.TrimSuffix(name, ".json"))
@@ -106,11 +99,8 @@ func Intake(o IntakeOptions) (IntakeResult, error) {
 }
 
 func removeInbox(dataDir, id string) error {
-	err := os.Remove(filepath.Join(InboxDir(dataDir), id+".json"))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("an inbox file cannot be removed (%v)", pathErrCause(err))
-	}
-	return nil
+	_, err := removeName(dataDir, InboxDir(dataDir), inboxFolderName, id+".json", requestFileName)
+	return err
 }
 
 // intakeOne handles one inbox file. It returns the reason the file was dropped, "" when it was recorded (or a

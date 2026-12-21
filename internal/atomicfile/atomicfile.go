@@ -45,6 +45,10 @@ type WriteOptions struct {
 	BackupDir      string // optional centralized backup directory (e.g. <data-dir>/backups)
 	MaxBackups     int    // optional retention cap per target file when BackupDir is set
 	Now            func() time.Time
+	// NoFollow writes to the name itself: a symbolic link (or any entry that is not a regular file) there is
+	// replaced by the rename, never followed, and for CAS it counts as a file whose bytes are unknown. The rename
+	// also replaces a hard link's name without touching the other names' bytes. WriteAtomic only.
+	NoFollow bool
 }
 
 // NormalizeLF converts CRLF line endings to LF for deterministic cross-OS hashing.
@@ -79,6 +83,22 @@ func ReadSnapshot(path string) (Snapshot, error) {
 		SHA256: SHA256Hex(data),
 		Mode:   info.Mode().Perm(),
 	}, nil
+}
+
+// readSnapshotNoFollow is ReadSnapshot of the name itself: an entry there that is not a regular file exists, with
+// no bytes and no digest, and is never read through.
+func readSnapshotNoFollow(path string) (Snapshot, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return Snapshot{Path: path}, nil
+	}
+	if err != nil {
+		return Snapshot{}, fmt.Errorf("lstat %s: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return Snapshot{Path: path, Exists: true}, nil
+	}
+	return ReadSnapshot(path)
 }
 
 func resolveSymlinkTarget(path string) (string, error) {
@@ -184,12 +204,17 @@ func writeBackupIfNeeded(target string, current Snapshot, opts WriteOptions) err
 // If target is a symlink, it resolves the symlink target so existing symlinks aren't broken;
 // it never creates symlinks itself.
 func WriteAtomic(path string, data []byte, perm os.FileMode, opts WriteOptions) error {
-	target, err := resolveSymlinkTarget(path)
-	if err != nil {
-		return err
+	target := path
+	var current Snapshot
+	var err error
+	if opts.NoFollow {
+		current, err = readSnapshotNoFollow(path)
+	} else {
+		if target, err = resolveSymlinkTarget(path); err != nil {
+			return err
+		}
+		current, err = ReadSnapshot(target)
 	}
-
-	current, err := ReadSnapshot(target)
 	if err != nil {
 		return err
 	}

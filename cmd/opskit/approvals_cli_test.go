@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/hive-controls/ops-kit/internal/approvals"
+	"github.com/hive-controls/ops-kit/internal/hookrt"
 	"github.com/hive-controls/ops-kit/internal/policy"
 	"github.com/hive-controls/ops-kit/internal/proctree"
 )
@@ -113,16 +115,22 @@ func TestApprovalsTrustHumanGate(t *testing.T) {
 	if rules, _ := raw["rules"].([]any); len(rules) != 2 || rules[0] != "git-force-push" || rules[1] != "git-no-verify" {
 		t.Fatalf("rules: %s", b)
 	}
-	// No --rule lists none (O5: none by default).
+	if !strings.Contains(stdout.String(), "limits: a fresh limits file was written (limits.json is missing)") {
+		t.Fatalf("the first switch-on did not say it wrote the limits file: %s", stdout.String())
+	}
+	// No --rule lists none (O5: none by default). The limits file is usable now, so it is kept and not mentioned.
 	stdout.Reset()
 	gate.answers = strings.NewReader("yes\n")
-	if code := runApprovalsWithDeps([]string{"trust"}, data, gate, now, time.Millisecond, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "rules: none") {
+	if code := runApprovalsWithDeps([]string{"trust"}, data, gate, now, time.Millisecond, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "rules: none") || strings.Contains(stdout.String(), "limits:") {
 		t.Fatalf("trust with no rule: %d %s", code, stdout.String())
 	}
 }
 
 func approvalsCLIRequest(t *testing.T, data string, now time.Time) *approvals.Request {
 	t.Helper()
+	if _, err := approvals.EnsureLimits(data, now); err != nil {
+		t.Fatal(err)
+	}
 	out := approvals.Offer(data, approvals.Input{
 		State:    approvals.StateArmed,
 		Trust:    approvals.Trust{Present: true, Version: 1, Enabled: true, Rules: []string{"git-force-push"}, RequestTTL: approvals.DefaultRequestTTL, MaxPerHour: approvals.DefaultMaxPerHour},
@@ -155,7 +163,7 @@ func TestApprovalsVerbs(t *testing.T) {
 		t.Fatalf("help: %d %s", code, stdout.String())
 	}
 	data := t.TempDir()
-	if code, out, _ := run(data, "status"); code != 0 || !strings.Contains(out, "Phone approval: absent") {
+	if code, out, _ := run(data, "status"); code != 0 || !strings.Contains(out, "Phone approval: absent") || !strings.Contains(out, "Shells: "+hookrt.PhoneApprovalShellLine(runtime.GOOS)) {
 		t.Fatalf("status: %d %s", code, out)
 	}
 	if code, out, _ := run(data, "list"); code != 0 || !strings.Contains(out, "no requests") {

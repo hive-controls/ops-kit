@@ -56,16 +56,30 @@ func (c *e2eClock) now() time.Time          { return time.Now().UTC().Add(time.D
 func (c *e2eClock) advance(d time.Duration) { c.off.Add(int64(d)) }
 
 // e2eTransport is the daemon's way to the fake: down makes every call fail as an unreachable server would; forge
-// rewrites the list of decided requests the fake answers.
+// rewrites the list of decided requests the fake answers; with record, every request's URL and body is kept in
+// sent.
 type e2eTransport struct {
-	down  atomic.Bool
-	mu    sync.Mutex
-	forge func([]cockpitapi.Approval) []cockpitapi.Approval
+	down   atomic.Bool
+	record atomic.Bool
+	mu     sync.Mutex
+	forge  func([]cockpitapi.Approval) []cockpitapi.Approval
+	sent   [][]byte
 }
 
 func (tr *e2eTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if tr.down.Load() {
 		return nil, errors.New("connection refused (test)")
+	}
+	if tr.record.Load() {
+		var b []byte
+		if r.Body != nil {
+			b, _ = io.ReadAll(r.Body)
+			_ = r.Body.Close()
+			r.Body = io.NopCloser(bytes.NewReader(b))
+		}
+		tr.mu.Lock()
+		tr.sent = append(tr.sent, append([]byte(r.URL.String()+"\n"), b...))
+		tr.mu.Unlock()
 	}
 	resp, err := http.DefaultTransport.RoundTrip(r)
 	tr.mu.Lock()
@@ -643,7 +657,8 @@ func TestPhoneApprovalCockpitDropsTheHints(t *testing.T) {
 
 // The Cockpit's list carries requests this machine does not act on: another machine's, an admin upload (even with
 // a valid passkey answer for this machine's own pending request), and an id this machine never made. Each is
-// ignored and audited, and the machine's own pending request stays pending.
+// ignored, the pull's ignored entries are counted in one audit line, and the machine's own pending request stays
+// pending.
 func TestPhoneApprovalIgnoresWhatIsNotItsOwn(t *testing.T) {
 	f := newPhoneFixture(t)
 	f.pass()
@@ -668,14 +683,14 @@ func TestPhoneApprovalIgnoresWhatIsNotItsOwn(t *testing.T) {
 	if _, err := approvals.LoadRequest(f.data, strings.Repeat("ab", 16)); err == nil {
 		t.Fatal("a record was made for an id this machine never made")
 	}
-	n := 0
+	var ignored []approvals.AuditEvent
 	for _, ev := range f.audit() {
 		if ev.Event == "ignored" {
-			n++
+			ignored = append(ignored, ev)
 		}
 	}
-	if n != 3 {
-		t.Fatalf("%d ignored events, want 3", n)
+	if len(ignored) != 1 || !strings.HasPrefix(ignored[0].Reason, "3 decided request(s)") {
+		t.Fatalf("ignored events %+v, want one line counting 3", ignored)
 	}
 }
 

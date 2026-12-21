@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hive-controls/ops-kit/internal/atomicfile"
 	"github.com/hive-controls/ops-kit/internal/policy"
 )
 
@@ -49,8 +48,14 @@ func WriteRemoteToken(overridesDir string, r Request, exp, now time.Time) error 
 	if strings.TrimSpace(overridesDir) == "" {
 		return errors.New("no overrides folder for the remote token")
 	}
+	if err := checkOverrides(overridesDir); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(overridesDir, 0o700); err != nil {
-		return fmt.Errorf("the overrides folder cannot be made (%v)", pathErrCause(err))
+		return fmt.Errorf("the overrides folder cannot be made (%v)", osCause(err))
+	}
+	if err := checkOverrides(overridesDir); err != nil {
+		return err
 	}
 	tok := RemoteToken{
 		Kind: RemoteTokenKind, Version: 1, RequestID: r.RequestID, MachineID: r.MachineID, CommandDigest: r.CommandDigest,
@@ -72,10 +77,16 @@ func WriteRemoteToken(overridesDir string, r Request, exp, now time.Time) error 
 		}
 		sha = s
 	}
-	if err := atomicfile.WriteAtomic(path, append(b, '\n'), 0o600, atomicfile.WriteOptions{CheckCAS: true, ExpectedSHA256: sha}); err != nil {
-		return fmt.Errorf("the remote token cannot be written (%v)", pathErrCause(err))
+	if err := writeFile(path, append(b, '\n'), true, sha); err != nil {
+		return fmt.Errorf("the remote token cannot be written (%v)", err)
 	}
 	return nil
+}
+
+// tokenFileName reports whether name is override-remote.<request id>.json, the one shape of a remote token.
+func tokenFileName(name string) bool {
+	id, ok := strings.CutPrefix(name, policy.RemoteTokenPrefix)
+	return ok && requestFileName(id)
 }
 
 // EnsureRemoteToken makes the token of an applied record the one the record names: it writes it, from the record
@@ -118,20 +129,47 @@ func readRemoteTokenFile(overridesDir, id string) ([]byte, error) {
 	return raw, err
 }
 
-// RemoveRemoteToken deletes the token of id, if there is one.
+// RemoveRemoteToken deletes the token of id, if there is one, from an overrides folder checkOverrides passes.
 func RemoveRemoteToken(overridesDir, id string) {
 	if strings.TrimSpace(overridesDir) == "" || !ValidRequestID(id) {
 		return
 	}
-	_ = os.Remove(RemoteTokenPath(overridesDir, id))
+	_, _ = removeName(filepath.Dir(overridesDir), overridesDir, overridesFolderName, policy.RemoteTokenPrefix+id+".json", tokenFileName)
 }
 
 // RemoteChecker is the hook's check of remote tokens for one call (policy.RemoteTokens).
 type RemoteChecker struct {
 	DataDir   string
 	MachineID string
-	Call      CommandInput
-	State     StateFunc
+	// OverridesDir is the folder the token is read from: Lookup names no request while it is not a plain folder.
+	OverridesDir string
+	Call         CommandInput
+	State        StateFunc
+}
+
+// Lookup names this call's own approval from the machine's records (review S6): the applied, unexpired record of
+// this machine, not a test, whose command digest is the call's. The records are read by the hook's bounded read
+// (listRecordsBounded: nothing at all when the records folder and the inbox hold more than MaxRecordFiles files),
+// and only that one request's token file is then read. A record is authority enough to name a file, never to
+// allow: Check runs every check of the token and the record again.
+func (c RemoteChecker) Lookup(now time.Time) (string, bool) {
+	if c.OverridesDir != "" && checkOverrides(c.OverridesDir) != nil {
+		return "", false
+	}
+	digest, err := CommandDigest(c.Call)
+	if err != nil || strings.TrimSpace(c.MachineID) == "" {
+		return "", false
+	}
+	recs, err := listRecordsBounded(c.DataDir)
+	if err != nil {
+		return "", false
+	}
+	for _, r := range recs {
+		if r.State == StateApplied && r.EffectiveState(now) == StateApplied && !r.Test && r.MachineID == c.MachineID && r.CommandDigest == digest {
+			return r.RequestID, true
+		}
+	}
+	return "", false
 }
 
 var _ policy.RemoteTokens = RemoteChecker{}
@@ -195,7 +233,7 @@ func (c RemoteChecker) Check(raw []byte, findings []policy.Finding, now time.Tim
 // Spend uses the approval of request id once: applied to consumed, by the one state machine. A second use, by
 // this or any other process, finds it consumed and is refused.
 func (c RemoteChecker) Spend(id string, now time.Time) error {
-	if _, err := Transition(c.DataDir, id, StateApplied, StateConsumed, now, nil); err != nil {
+	if _, err := transitionWait(c.DataDir, HookLockWait, id, StateApplied, StateConsumed, now, nil); err != nil {
 		if errors.Is(err, ErrMoved) {
 			return errors.New("the phone approval was already used")
 		}

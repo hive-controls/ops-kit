@@ -1,7 +1,9 @@
 package hookrt
 
 import (
+	"fmt"
 	"runtime"
+	"strings"
 
 	"github.com/hive-controls/ops-kit/internal/policy"
 )
@@ -68,4 +70,36 @@ func ShellDialects(harnessName, goos string) []ShellDialect {
 		}
 	}
 	return out
+}
+
+// MeasuredShells returns the rows measured on goos: the only harness tools whose calls phone approval can offer.
+func MeasuredShells(goos string) []ShellDialect {
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	var out []ShellDialect
+	for _, r := range shellDialects {
+		if r.Evidence == "measured" && (r.GOOS == "" || r.GOOS == goos) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// PhoneApprovalShellLine says plainly, for opskit doctor and opskit approvals status, where on goos phone approval
+// can be offered and why nowhere else: a request is offered only for a call whose shell was measured.
+func PhoneApprovalShellLine(goos string) string {
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	const why = "a phone approves a command's text, and only where the shell that runs it was measured is that text known to be what runs"
+	rows := MeasuredShells(goos)
+	if len(rows) == 0 {
+		return fmt.Sprintf("not offered on this host: no harness's shell is measured on %s (%s)", goos, why)
+	}
+	names := make([]string, 0, len(rows))
+	for _, r := range rows {
+		names = append(names, r.Harness+" "+r.Tool)
+	}
+	return fmt.Sprintf("offered only for %s on %s; not offered for any other harness or tool, whose shell is not measured (%s)", strings.Join(names, ", "), goos, why)
 }

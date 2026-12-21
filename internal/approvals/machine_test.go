@@ -168,9 +168,13 @@ func TestStatusChain(t *testing.T) {
 }
 
 func TestStateOfMachine(t *testing.T) {
-	dir := t.TempDir()
 	armed := func(Trust, error) (State, string) { return StateArmed, "" }
 	tr := Trust{Present: true}
+	// No limits file while phone approval is on: nothing is offered, and the reason says how a person clears it.
+	if st, why := StateOfMachine(t.TempDir(), tr, nil, testNow, armed); st != StatePresentInert || !strings.Contains(why, LimitsFileName+" is missing") || !strings.Contains(why, "opskit approvals trust") {
+		t.Fatalf("no limits file: %s %s", st, why)
+	}
+	dir := armedDir(t)
 	if st, why := StateOfMachine(dir, tr, nil, testNow, armed); st != StatePresentInert || !strings.Contains(why, "has not reached the Cockpit") {
 		t.Fatalf("no report: %s %s", st, why)
 	}

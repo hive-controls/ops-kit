@@ -141,7 +141,7 @@ func writeTrustRaw(dataDir string, raw map[string]json.RawMessage, expectedSHA25
 	if err := ensureDir(dataDir, backups); err != nil {
 		return err
 	}
-	return trustWriteErr(atomicfile.WriteAtomic(TrustPath(dataDir), out, 0o600, atomicfile.WriteOptions{
+	return trustWriteErr(writeFileWith(TrustPath(dataDir), out, atomicfile.WriteOptions{
 		CheckCAS: true, ExpectedSHA256: expectedSHA256, Backup: true, BackupDir: backups, MaxBackups: atomicfile.DefaultMaxBackups,
 	}))
 }

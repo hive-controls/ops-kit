@@ -79,32 +79,20 @@ func LoadMachineState(dataDir string) (MachineState, bool, error) {
 
 // UpdateMachineState changes the daemon's report under the records lock.
 func UpdateMachineState(dataDir string, now time.Time, change func(*MachineState)) error {
-	release, err := lockRecords(dataDir)
-	if err != nil {
-		return err
-	}
-	defer release()
-	ms, _, err := LoadMachineState(dataDir)
-	if err != nil {
-		ms = MachineState{}
-	}
-	change(&ms)
-	ms.Version = 1
-	ms.UpdatedAt = now.UTC().Format(time.RFC3339)
-	b, err := json.MarshalIndent(ms, "", "  ")
-	if err != nil {
-		return err
-	}
-	path := MachineStatePath(dataDir)
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {
-		return fmt.Errorf("%s cannot be written (%v)", MachineStateFileName, pathErrCause(err))
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("%s cannot be written (%v)", MachineStateFileName, pathErrCause(err))
-	}
-	return nil
+	return withRecords(dataDir, recordsLockWait, func() error {
+		ms, _, err := LoadMachineState(dataDir)
+		if err != nil {
+			ms = MachineState{}
+		}
+		change(&ms)
+		ms.Version = 1
+		ms.UpdatedAt = now.UTC().Format(time.RFC3339)
+		b, err := json.MarshalIndent(ms, "", "  ")
+		if err != nil {
+			return err
+		}
+		return writeFile(MachineStatePath(dataDir), append(b, '\n'), false, "")
+	})
 }
 
 // MarkVerified records that an answer was verified now.
@@ -119,6 +107,12 @@ func StateOfMachine(dataDir string, t Trust, loadErr error, now time.Time, base 
 	st, why := stateFn(base)(t, loadErr)
 	if st != StateArmed && st != StateLive {
 		return st, why
+	}
+	if why := FolderProblem(dataDir, ""); why != "" {
+		return StatePresentInert, why
+	}
+	if why := LimitsProblem(dataDir); why != "" {
+		return StatePresentInert, why + ": nothing is offered until " + LimitsClear
 	}
 	ms, ok, err := LoadMachineState(dataDir)
 	switch {
@@ -146,6 +140,20 @@ func StateOfMachine(dataDir string, t Trust, loadErr error, now time.Time, base 
 // testRuleID is the one rule a test request covers (`opskit approvals test`): it is no rule of the policy floor.
 const testRuleID = "approvals-test"
 
+// The call a test request names: no repository, nothing runs there.
+const (
+	testHarness = "opskit"
+	testSession = "terminal-test"
+	testRoot    = "/opskit-approvals-test"
+	testTool    = "test"
+	testCommand = "opskit approvals test"
+)
+
+// testInput is the test request's call, as admit checks it.
+func testInput(machineID string, t Trust, now time.Time) Input {
+	return Input{Trust: t, Tool: testTool, Command: testCommand, Cwd: testRoot, RepoRoot: testRoot, Harness: testHarness, SessionID: testSession, MachineID: machineID, Now: now}
+}
+
 // NewTestRequest builds the record of a test request: no command runs and no token is minted, but the answer is
 // checked in full (V1 to V10). It is built by this machine, with its own id, and written by the caller through
 // Transition.
@@ -154,9 +162,9 @@ func NewTestRequest(machineID, harness, sessionID, repoRoot string, t Trust, now
 	if ttl <= 0 {
 		ttl = DefaultRequestTTL
 	}
-	sum := CooldownDigest(CommandInput{Tool: "test", Command: "opskit approvals test"})
+	sum := CooldownDigest(CommandInput{Tool: testTool, Command: testCommand})
 	covers := []Covered{{RuleID: testRuleID, ActionKey: "test", ActionDigest: sum}}
-	in := Input{MachineID: machineID, Harness: harness, SessionID: sessionID, Tool: "test", Command: "opskit approvals test", Cwd: repoRoot, RepoRoot: repoRoot, Now: now}
+	in := Input{MachineID: machineID, Harness: harness, SessionID: sessionID, Tool: testTool, Command: testCommand, Cwd: repoRoot, RepoRoot: repoRoot, Now: now}
 	r, err := newRequest(in, covers, ttl)
 	if err != nil {
 		return Request{}, err
@@ -178,49 +186,63 @@ const (
 
 // Prune removes decided records older than PruneDecidedAfter (by their decision time), the remote token of every
 // record no longer applied, and inbox files older than MaxRequestTTL (by modification time). It returns how many
-// files it removed.
+// files it removed. It removes only names of the shapes this code writes (<request id>.json in the records folder
+// and the inbox, override-remote.<request id>.json in the overrides folder), each in a folder checkFolder passed
+// just before; a folder that does not pass is left alone and named in the error.
 func Prune(dataDir, overridesDir string, now time.Time) (int, error) {
 	n := 0
 	recs, err := ListRequests(dataDir)
 	if err != nil {
 		return 0, err
 	}
-	release, err := lockRecords(dataDir)
+	err = withRecords(dataDir, recordsLockWait, func() error {
+		for _, r := range recs {
+			st := r.EffectiveState(now)
+			final := st == StateDenied || st == StateConsumed || st == StateExpired || st == StateRejected
+			if !final {
+				continue
+			}
+			if r.State != StateApplied {
+				RemoveRemoteToken(overridesDir, r.RequestID)
+			}
+			decided, derr := time.Parse(time.RFC3339, r.DecidedAt)
+			if derr != nil {
+				decided = r.Expiry()
+			}
+			if r.State != final2(r.State) || now.Sub(decided) < PruneDecidedAfter || !reportsDone(r.Request) {
+				continue
+			}
+			removed, err := removeName(dataDir, RequestsDir(dataDir), requestsFolderName, r.RequestID+".json", requestFileName)
+			if err != nil {
+				return err
+			}
+			if removed {
+				n++
+			}
+		}
+		return nil
+	})
 	if err != nil {
-		return 0, err
+		return n, err
 	}
-	for _, r := range recs {
-		st := r.EffectiveState(now)
-		final := st == StateDenied || st == StateConsumed || st == StateExpired || st == StateRejected
-		if !final {
-			continue
-		}
-		if r.State != StateApplied {
-			RemoveRemoteToken(overridesDir, r.RequestID)
-		}
-		decided, derr := time.Parse(time.RFC3339, r.DecidedAt)
-		if derr != nil {
-			decided = r.Expiry()
-		}
-		if r.State != final2(r.State) || now.Sub(decided) < PruneDecidedAfter || !reportsDone(r.Request) {
-			continue
-		}
-		if os.Remove(filepath.Join(RequestsDir(dataDir), r.RequestID+".json")) == nil {
-			n++
-		}
-	}
-	release()
 	dir := InboxDir(dataDir)
-	entries, err := os.ReadDir(dir)
+	entries, err := readFolder(dataDir, dir, inboxFolderName)
 	if err != nil {
-		return n, nil
+		return n, err
 	}
 	for _, e := range entries {
+		if !requestFileName(e.Name()) {
+			continue
+		}
 		info, ierr := e.Info()
 		if ierr != nil || !info.Mode().IsRegular() || now.Sub(info.ModTime()) < MaxRequestTTL {
 			continue
 		}
-		if os.Remove(filepath.Join(dir, e.Name())) == nil {
+		removed, err := removeName(dataDir, dir, inboxFolderName, e.Name(), requestFileName)
+		if err != nil {
+			return n, err
+		}
+		if removed {
 			n++
 		}
 	}

@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 )
@@ -20,14 +19,15 @@ import (
 // RemoteTokenPrefix names a phone-approval token file.
 const RemoteTokenPrefix = "override-remote."
 
-// MaxRemoteTokens bounds how many phone-approval token files one decision reads; MaxRemoteTokenBytes bounds each.
-const (
-	MaxRemoteTokens     = 8
-	MaxRemoteTokenBytes = 64 << 10
-)
+// MaxRemoteTokenBytes bounds the one phone-approval token file a decision reads.
+const MaxRemoteTokenBytes = 64 << 10
 
 // RemoteTokens checks and spends phone-approval tokens for one call.
 type RemoteTokens interface {
+	// Lookup names the one request whose token may cover the call, from the machine's own records (the applied
+	// request for this exact call), and false when there is none. Only that request's token file is read: other
+	// files in the folder cost nothing and cannot crowd it out.
+	Lookup(now time.Time) (id string, ok bool)
 	// Check says whether the token bytes raw cover the call, whose findings are findings, at now, and returns the
 	// request id the token names.
 	Check(raw []byte, findings []Finding, now time.Time) (string, error)
@@ -69,37 +69,24 @@ func readRemoteToken(path string) ([]byte, error) {
 	return b, nil
 }
 
-// findRemote returns the first phone-approval token in dir that covers the call, or nil. It reads at most
-// MaxRemoteTokens files, in name order.
+// findRemote returns the phone-approval token in dir that covers the call, or nil. It reads exactly one file: the
+// token of the request the checker's Lookup names (override-remote.<id>.json), and lists nothing.
 func findRemote(dir string, checker RemoteTokens, findings []Finding, now time.Time) *remoteGrant {
-	entries, err := os.ReadDir(dir)
+	id, ok := checker.Lookup(now)
+	if !ok || id == "" || strings.ContainsAny(id, `/\.`) || strings.TrimSpace(id) != id {
+		return nil
+	}
+	name := RemoteTokenPrefix + id + ".json"
+	path := filepath.Join(dir, name)
+	raw, err := readRemoteToken(path)
 	if err != nil {
 		return nil
 	}
-	var names []string
-	for _, e := range entries {
-		name := e.Name()
-		if strings.HasPrefix(name, RemoteTokenPrefix) && strings.HasSuffix(name, ".json") {
-			names = append(names, name)
-		}
+	got, err := checker.Check(raw, findings, now)
+	if err != nil || got != id {
+		return nil
 	}
-	sort.Strings(names)
-	if len(names) > MaxRemoteTokens {
-		names = names[:MaxRemoteTokens]
-	}
-	for _, name := range names {
-		path := filepath.Join(dir, name)
-		raw, err := readRemoteToken(path)
-		if err != nil {
-			continue
-		}
-		id, err := checker.Check(raw, findings, now)
-		if err != nil || RemoteTokenPrefix+id+".json" != name {
-			continue
-		}
-		return &remoteGrant{checker: checker, path: path, raw: raw, id: id, findings: findings}
-	}
-	return nil
+	return &remoteGrant{checker: checker, path: path, raw: raw, id: id, findings: findings}
 }
 
 // commit spends the grant: it reads the token again, checks it again at a clock reading taken now, and spends the
