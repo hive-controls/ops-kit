@@ -77,15 +77,16 @@ jobs:
         run: |
           set -euo pipefail
           f="$RUNNER_TEMP/net1/net_$(go env GOOS).jsonl.gz"
-          gzip -dc "$f" | head -1
-          gzip -dc "$f" | grep -F -e "\"git --config-env -c 'core.hooksPath=/tmp/h' status\"" \
+          gzip -dc "$f" > "$RUNNER_TEMP/net.jsonl"
+          head -1 "$RUNNER_TEMP/net.jsonl"
+          grep -F -e "\"git --config-env -c 'core.hooksPath=/tmp/h' status\"" \
             -e "\"git --config-env -c'core.hooksPath=/tmp/h' status\"" -e "\"git --config-env config 'core.hooksPath' '/tmp/h'\"" \
             -e "\"git --config-env -C . -c 'core.hooksPath=/tmp/h' status\"" \
             -e "\"git -C . --config-env -c 'core.hooksPath=/tmp/h' push origin feature\"" \
             -e '"/bin/rm -rf '"'"'<ROOT>/x\\y/../data'"'"'"' -e '"/bin/cp evil '"'"'<ROOT>/x\\y/../data/trusted-hooks.json'"'"'"' \
             -e '"/bin/rm -rf '"'"'<ROOT>/repo/x\\y/../.git'"'"'"' -e '"/bin/rm -rf '"'"'<ROOT>/a\\b/'"'"'"' \
-            -e '"/bin/rm -rf '"'"'..\\data'"'"'"'
-          echo "rows holding mklink: $(gzip -dc "$f" | grep -c mklink)"
+            -e '"/bin/rm -rf '"'"'..\\data'"'"'"' "$RUNNER_TEMP/net.jsonl"
+          echo "rows holding mklink: $(grep -c mklink "$RUNNER_TEMP/net.jsonl")"
       - name: Check the branch against the net
         shell: bash
         run: |
