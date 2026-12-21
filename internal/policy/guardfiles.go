@@ -744,7 +744,7 @@ func (s *scan) writes(norm string, args []string, baseDir string) []written {
 		second = append(second, sec...)
 	}
 	var ops, opsSecond []string // the operands in main's reading, and the names only their second reading's glob listed
-	opsWritten, links := false, false
+	opsWritten, links, removes := false, false, false
 	listed := map[string]bool{} // names a glob listed, so the word as written did not name them
 	targetDir, destination := "", ""
 	flagsDone := false
@@ -847,7 +847,7 @@ func (s *scan) writes(norm string, args []string, baseDir string) []written {
 		for _, op := range ops {
 			out = append(out, written{path: op, expanded: listed[op]})
 		}
-		opsWritten = true
+		opsWritten, removes = true, true
 	case "tee", "touch", "truncate", "set-content", "sc", "add-content", "ac", "out-file", "new-item", "ni":
 		for _, op := range ops {
 			out = append(out, written{path: op, creates: true})
@@ -917,6 +917,7 @@ func (s *scan) writes(norm string, args []string, baseDir string) []written {
 		// find -delete, or -exec / -execdir / -ok / -okdir with a remover, deletes what it finds under each folder it
 		// starts from: a write to each (the data directory itself, the approvals folder, a guard file).
 		if s.extra && findDeletes(args) {
+			removes = true
 			for _, p := range findStarts(args) {
 				add(p, false)
 			}
@@ -935,10 +936,13 @@ func (s *scan) writes(norm string, args []string, baseDir string) []written {
 	if opsWritten { // the operands' second names: only a command that writes its operands writes them
 		second = append(opsSecond, second...)
 	}
-	// A name only the second reading's glob listed is judged as removed or moved away, as written to, and for a link
-	// as linked; it never takes main's destination's place.
+	// A name only the second reading's glob listed is judged as removed or moved away, as written to (unless the command
+	// only removes), and for a link as linked; it never takes main's destination's place.
 	for _, n := range second {
-		out = append(out, written{path: n, expanded: true, second: true}, written{path: n, creates: true, expanded: true, second: true})
+		out = append(out, written{path: n, expanded: true, second: true})
+		if !removes {
+			out = append(out, written{path: n, creates: true, expanded: true, second: true})
+		}
 		if links {
 			out = append(out, written{path: n, linked: true, expanded: true, second: true})
 		}
