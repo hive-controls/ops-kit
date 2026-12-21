@@ -1,0 +1,120 @@
+name: Record floor net 4 (do not merge)
+
+# Throwaway: records main's floor net at NET_COMMIT on Linux and macOS, then, on fix/floor-followup's code (this
+# branch's parent commit), runs the floor's tests against that net, lists the rows read differently from main and
+# checks with main's code that each is a count refusal, counts the rows newly refused, and breaks the overrides-folder
+# glob rule once. Not for merging.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+env:
+  NET_COMMIT: 02f87999e18e82547364637022cf9377a9e2be6c
+
+jobs:
+  net:
+    name: Net, checks, break (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - name: Scratch folders for opskit's configuration and data
+        shell: bash
+        run: |
+          echo "OPSKIT_CONFIG_DIR=$RUNNER_TEMP/oc" >> "$GITHUB_ENV"
+          echo "OPSKIT_DATA_DIR=$RUNNER_TEMP/od" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/out"
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Check out the net's commit beside this one and copy the generator in
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "branch code: $(git rev-parse HEAD^) (this run's head $(git rev-parse HEAD))"
+          git worktree add --detach "$RUNNER_TEMP/main" "$NET_COMMIT"
+          m="$RUNNER_TEMP/main"
+          cp internal/policy/net_gen_test.go "$m/internal/policy/"
+          cp internal/policy/testdata/net/sources.jsonl "$m/internal/policy/testdata/net/"
+          cd "$m"
+          test "$(git rev-parse HEAD)" = "$NET_COMMIT"
+          echo "git status in the net's checkout (only the generator files may differ):"
+          git status --porcelain --untracked-files=all --ignored
+          test -z "$(git status --porcelain --untracked-files=all --ignored | grep -v '^ M internal/policy/net_gen_test.go$' | grep -v '^ M internal/policy/testdata/net/sources.jsonl$' || true)"
+      - name: Generate the net twice and compare
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/main"
+          for n in 1 2; do
+            OPSKIT_NET_GENERATE="$RUNNER_TEMP/net$n" go test -count=1 -run 'TestGenerateRecordedNet$' -v -timeout 30m ./internal/policy/ | tail -3
+          done
+          f="net_$(go env GOOS).jsonl.gz"
+          cmp "$RUNNER_TEMP/net1/$f" "$RUNNER_TEMP/net2/$f"
+          shasum -a 256 "$RUNNER_TEMP/net1/$f" "$RUNNER_TEMP/net2/$f"
+          ls -l "$RUNNER_TEMP/net1/$f"
+      - name: Upload the net
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: net-${{ matrix.os }}
+          path: ${{ runner.temp }}/net1/
+          if-no-files-found: error
+      - name: The rows the branch reads differently from main, and main's reason for each
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp "$RUNNER_TEMP/net1/net_$(go env GOOS).jsonl.gz" internal/policy/testdata/net/
+          go test -count=1 -run 'TestRecordedNet$' -v ./internal/policy/ > "$RUNNER_TEMP/out/recnet.txt" 2>&1 || true
+          tail -3 "$RUNNER_TEMP/out/recnet.txt"
+          grep -oE 'net_test.go:[0-9]+: (bash|powershell|write) [0-9a-f]{16}' "$RUNNER_TEMP/out/recnet.txt" | awk '{print $2, $3}' > "$RUNNER_TEMP/out/ids.txt" || true
+          echo "rows: $(wc -l < "$RUNNER_TEMP/out/ids.txt")"
+          grep -E 'net_test.go:[0-9]+: (bash|powershell|write) ' "$RUNNER_TEMP/out/recnet.txt" | sed -E 's/^.*: (main refused|lost)/\1/' | sort | uniq -c || true
+          m="$RUNNER_TEMP/main"
+          cp .github/net4/zz_slow_internal_test.go .github/net4/zz_reason_test.go "$m/internal/policy/"
+          (cd "$m" && ZZ_IDS="$RUNNER_TEMP/out/ids.txt" go test -count=1 -run 'TestZZReason$' -v ./internal/policy/ | grep -o 'ZZ .*' > "$RUNNER_TEMP/out/reason.txt")
+          rm -f "$m/internal/policy/zz_slow_internal_test.go" "$m/internal/policy/zz_reason_test.go"
+          echo "main's reading of those rows, the deadline lifted:"; awk '{print $2, $4, $5, $6}' "$RUNNER_TEMP/out/reason.txt" | sort | uniq -c
+      - name: The branch's other tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -count=1 -skip 'TestRecordedNet$|TestRecordedNetsArePresent$' ./internal/policy/ ./internal/hookrt/ ./internal/paths/
+      - name: Rows main allowed that the branch refuses
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp .github/net4/zz_r3count_test.go internal/policy/
+          ZZ_OUT="$RUNNER_TEMP/out/newdeny.tsv" go test -count=1 -run 'TestZZR3Count$' -v ./internal/policy/ | grep -E 'newly|^ok'
+          rm -f internal/policy/zz_r3count_test.go
+          echo "COUNT by mode and rule:"; cut -f2,3 "$RUNNER_TEMP/out/newdeny.tsv" | sort | uniq -c
+      - name: Break the overrides-folder glob rule once
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp internal/policy/guardfiles.go "$RUNNER_TEMP/g.orig"
+          perl -0pi -e 's/if s\.extra && !w\.makes && s\.isOverridesFolder\(baseDir, p\) \{/if s.extra \&\& !w.makes \&\& (w.creates || w.linked || !w.expanded) \&\& s.isOverridesFolder(baseDir, p) {/' internal/policy/guardfiles.go
+          if cmp -s internal/policy/guardfiles.go "$RUNNER_TEMP/g.orig"; then echo "MUTATION NOT APPLIED"; exit 1; fi
+          if go test -count=1 -run 'TestOverridesFolderItselfIsGuarded$' -v ./internal/policy/ > "$RUNNER_TEMP/out/break5.txt" 2>&1; then echo "BREAK NOT CAUGHT"; else echo "BREAK CAUGHT"; fi
+          grep -E 'overrides_folder_test.go' "$RUNNER_TEMP/out/break5.txt" | cut -c1-120 || true
+          cp "$RUNNER_TEMP/g.orig" internal/policy/guardfiles.go
+          git diff --exit-code -- '*.go'
+      - name: Upload the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: results-${{ matrix.os }}
+          path: ${{ runner.temp }}/out/
+          if-no-files-found: warn
