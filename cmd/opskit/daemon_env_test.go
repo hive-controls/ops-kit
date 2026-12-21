@@ -7,7 +7,7 @@ import (
 )
 
 // The environment `opskit daemon run` gives itself, which every session it launches inherits, carries the session
-// mark (ADR-0008 O4): the hook never offers phone approval in a session the daemon started.
+// mark (ADR-0008 O4): a request made in a session the daemon started records it; it never stops an offer.
 func TestDaemonEnvironmentMarksItsSessions(t *testing.T) {
 	for _, c := range []struct{ data, cfg string }{{"", ""}, {"/d", "/c"}} {
 		env := daemonEnvironment(c.data, c.cfg)

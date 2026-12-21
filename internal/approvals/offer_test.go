@@ -72,7 +72,6 @@ func TestCheckEveryReason(t *testing.T) {
 		{"command not on the phone list", func(in *Input) { in.Command = "dd if=/dev/zero of=/dev/sda" }, Local{}, `"dd" is not a command a phone may approve`},
 		{"no session", func(in *Input) { in.SessionID = "  " }, Local{}, "session"},
 		{"no machine id", func(in *Input) { in.MachineID = "" }, Local{}, "machine id"},
-		{"daemon session", func(in *Input) { in.DaemonSessions = "this session was started by the opskit daemon" }, Local{}, "a session the daemon started is never offered"},
 		{"session id shorter than its hint", func(in *Input) { in.SessionID = "s-1" }, Local{}, "shorter than the 8 characters"},
 		{"another pending", func(*Input) {}, Local{Pending: pending}, "already waiting"},
 		{"hourly limit", func(*Input) {}, Local{RequestedLastHour: 10}, "10 requests an hour"},
@@ -98,6 +97,12 @@ func TestCheckEveryReason(t *testing.T) {
 		if ok || !strings.Contains(reason, c.want) {
 			t.Errorf("%s: offered=%v reason=%q, want not offered with %q", c.name, ok, reason, c.want)
 		}
+	}
+	// A session the daemon started is offered like any other (owner decision O4).
+	marked := armedInput()
+	marked.DaemonSession = true
+	if reason, ok := Check(marked, Local{}); !ok {
+		t.Errorf("a session the daemon started was not offered: %s", reason)
 	}
 	// A cooldown that has ended, and one below the hourly limit, do not stop it.
 	if _, ok := Check(armedInput(), Local{CooledUntil: testNow, RequestedLastHour: 9}); !ok {

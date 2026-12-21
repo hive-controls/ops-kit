@@ -139,7 +139,8 @@ func intakeOne(o IntakeOptions, id string) (string, error) {
 }
 
 // rederive builds the record of an inbox file from this machine's own reading: it returns the request, or the
-// reason the file is dropped. Only the id, the nonce and the raw call come from the file; its times are bounded by
+// reason the file is dropped. Only the id, the nonce and the raw call come from the file, and the session mark
+// (DaemonSession), which is kept as the hook said it and decides nothing; its times are bounded by
 // this machine's clock and trust file; its own copies of the digests and the challenge must equal what this machine
 // computes.
 func rederive(o IntakeOptions, in Request) (Request, string) {
@@ -211,6 +212,7 @@ func rederive(o IntakeOptions, in Request) (Request, string) {
 		MachineID: o.MachineID, Harness: call.Harness, SessionID: call.SessionID, Tool: call.Tool, Dialect: dialectName(d.Dialect),
 		Command: call.Command, Paths: append([]string{}, call.Paths...), Cwd: call.Cwd, RepoRoot: call.RepoRoot, Nonce: in.Nonce,
 		Covers: covers, CommandDigest: digest, CooldownKey: CooldownDigest(call), Challenge: ChallengeText(ch), ApprovalCode: ApprovalCode(ch),
+		DaemonSession: in.DaemonSession,
 	}
 	if in.CommandDigest != out.CommandDigest || in.Challenge != out.Challenge || in.ApprovalCode != out.ApprovalCode ||
 		in.CooldownKey != out.CooldownKey || in.MachineID != out.MachineID || !sameCovers(in.Covers, out.Covers) || in.Dialect != out.Dialect {
