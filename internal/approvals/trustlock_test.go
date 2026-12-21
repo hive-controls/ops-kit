@@ -114,15 +114,23 @@ func TestTrustWriterGivesUpWhileTheLockIsHeld(t *testing.T) {
 	}
 }
 
-// The lock lives beside the trust file: writing the trust file makes no approvals folder, and the lock file stays
-// after use (deleting it would let a second writer lock a new file while the first holds the old one).
+// The lock lives beside the trust file: writing the trust file puts no lock in the approvals folder (switching
+// phone approval on writes the limits file there and nothing else), and the lock file stays after use (deleting it
+// would let a second writer lock a new file while the first holds the old one).
 func TestTrustLockBesideTheTrustFileAndKept(t *testing.T) {
 	dataDir := t.TempDir()
-	if _, err := WriteTrust(dataDir, TrustEdit{Enabled: true, Rules: []string{"git-force-push"}}, "", vNow); err != nil {
+	if _, err := WriteTrust(dataDir, TrustEdit{Enabled: false, Rules: []string{"git-force-push"}}, "", vNow); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(Dir(dataDir)); !os.IsNotExist(err) {
-		t.Fatalf("a trust write made the approvals folder: %v", err)
+		t.Fatalf("a trust write with phone approval off made the approvals folder: %v", err)
+	}
+	cur, _ := LoadTrust(dataDir)
+	if _, err := WriteTrust(dataDir, TrustEdit{Enabled: true, Rules: []string{"git-force-push"}}, cur.SHA256, vNow); err != nil {
+		t.Fatal(err)
+	}
+	if ents, err := os.ReadDir(Dir(dataDir)); err != nil || len(ents) != 2 || ents[0].Name() != LimitsFileName || ents[1].Name() != recordsLockName {
+		t.Fatalf("switching on put more than the limits file (and the records lock it was written under) in the approvals folder: %v %v", ents, err)
 	}
 	info, err := os.Lstat(filepath.Join(dataDir, TrustLockName))
 	if err != nil || !info.Mode().IsRegular() {

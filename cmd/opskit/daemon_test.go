@@ -228,6 +228,7 @@ func TestCLIDaemonRunOnceAgainstACockpitWithoutRooms(t *testing.T) {
 			for k, v := range map[string]string{
 				"OPSKIT_COCKPIT_API_URL": srv.URL, "OPSKIT_COCKPIT_INGEST_URL": srv.URL, "OPSKIT_COCKPIT_MACHINE_ID": "ws-example-01",
 				"OPSKIT_COCKPIT_READ_TOKEN": "tok-read", "OPSKIT_COCKPIT_INGEST_TOKEN": "tok-ingest", "OPSKIT_TEST_MODE": "1",
+				"OPSKIT_DAEMON_SESSION": "", // restored after the test: the daemon marks its own process
 			} {
 				t.Setenv(k, v)
 			}

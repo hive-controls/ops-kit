@@ -25,6 +25,9 @@ func handMadeInbox(t *testing.T, dataDir string) string {
 
 func newTestRequest(t *testing.T, dataDir string) *Request {
 	t.Helper()
+	if _, err := EnsureLimits(dataDir, testNow); err != nil {
+		t.Fatal(err)
+	}
 	out := Offer(dataDir, armedInput())
 	if !out.Offered {
 		t.Fatal(out.Reason)
@@ -108,7 +111,7 @@ func TestApprovalsFilesMustBeRegular(t *testing.T) {
 	}
 
 	// An audit log that is a directory offers nothing.
-	dir = t.TempDir()
+	dir = armedDir(t)
 	if err := os.MkdirAll(AuditPath(dir), 0o700); err != nil {
 		t.Fatal(err)
 	}

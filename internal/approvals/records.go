@@ -1,8 +1,6 @@
 package approvals
 
 import (
-	"bufio"
-	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -13,10 +11,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strings"
 	"time"
 
-	"github.com/hive-controls/ops-kit/internal/atomicfile"
+	"github.com/hive-controls/ops-kit/cockpitapi"
 	"github.com/hive-controls/ops-kit/internal/paths"
 	"github.com/hive-controls/ops-kit/internal/policy"
 )
@@ -77,10 +74,53 @@ type Request struct {
 	Challenge     string    `json:"challenge"` // base64url
 	ApprovalCode  string    `json:"approval_code"`
 
-	// Record fields: absent in an inbox file.
+	// Record fields: absent in an inbox file, and cleared when one is read from there (handOff), so only a record
+	// in requests/ can carry them. Only Transition writes a record.
 	State     string `json:"state,omitempty"`
 	DecidedAt string `json:"decided_at,omitempty"`
-	Source    string `json:"source,omitempty"` // who decided: "cli" for opskit approvals deny
+	Source    string `json:"source,omitempty"` // who decided: "cli" for opskit approvals deny, "phone", "machine"
+	// Check names the check that failed (V1 to V10) when the state is rejected.
+	Check string `json:"check,omitempty"`
+	// Reason says in words why the machine dropped or rejected the request; it never repeats a value.
+	Reason string `json:"reason,omitempty"`
+	// Test marks a request made by `opskit approvals test`: its answer is checked in full and mints no token.
+	Test bool `json:"test,omitempty"`
+	// Upload is the body of the upload, built once when the record was made and sent unchanged on every retry.
+	Upload json.RawMessage `json:"upload,omitempty"`
+	// UploadedAt is when the Cockpit first took the upload.
+	UploadedAt string `json:"uploaded_at,omitempty"`
+	// Assertion is the passkey's answer as this machine checked it (pending to approved), kept for the remote
+	// token's check at the retry.
+	Assertion *cockpitapi.ApprovalAssertion `json:"assertion,omitempty"`
+	// Credential is the short id of the passkey that approved.
+	Credential string `json:"credential,omitempty"`
+	// PriorSignCount is the passkey's counter in the trust file when this machine first checked the answer, and
+	// SignCount the counter the answer carried: a repeat of a step after a crash re-checks against the first.
+	PriorSignCount *uint32 `json:"prior_sign_count,omitempty"`
+	SignCount      uint32  `json:"sign_count,omitempty"`
+	// TokenExpiresAt is the remote token's expiry, min(request expiry, approval + token lifetime).
+	TokenExpiresAt string `json:"token_expires_at,omitempty"`
+	// Reported lists the statuses the Cockpit took, in order; one it refused is "refused:<state>", one for a
+	// request it no longer holds "missing:<state>". NoReport is set for a request the machine dropped: the
+	// Cockpit is told nothing about it.
+	Reported []string `json:"reported,omitempty"`
+	NoReport bool     `json:"no_report,omitempty"`
+}
+
+// handOff is r as the hook hands it off: the raw call, the times, the nonce and the hook's own copies of the
+// digests, with every record field cleared. A file read from the inbox never carries a decision or a body.
+func (r Request) handOff() Request {
+	return Request{
+		Version: r.Version, RequestID: r.RequestID, CreatedAt: r.CreatedAt, ExpiresAt: r.ExpiresAt, MachineID: r.MachineID,
+		Harness: r.Harness, SessionID: r.SessionID, Tool: r.Tool, Dialect: r.Dialect, Command: r.Command, Paths: r.Paths,
+		Cwd: r.Cwd, RepoRoot: r.RepoRoot, Nonce: r.Nonce, Covers: r.Covers, CommandDigest: r.CommandDigest,
+		CooldownKey: r.CooldownKey, Challenge: r.Challenge, ApprovalCode: r.ApprovalCode,
+	}
+}
+
+// call is the exact call the request is for.
+func (r Request) call() CommandInput {
+	return CommandInput{Tool: r.Tool, Command: r.Command, Paths: r.Paths, Cwd: r.Cwd, RepoRoot: r.RepoRoot, Harness: r.Harness, SessionID: r.SessionID}
 }
 
 // Expiry is the request's expiry time (zero when it does not parse).
@@ -137,22 +177,19 @@ func dialectName(d policy.Dialect) string {
 	return string(d)
 }
 
-// ensureDir makes dir (0700) under the data directory and refuses a symbolic link anywhere on the way.
+// ensureDir makes dir (0700) under the data directory, checked by checkFolder before and after.
 func ensureDir(dataDir, dir string) error {
 	name := filepath.Base(dir)
 	if rel, err := filepath.Rel(dataDir, dir); err == nil {
 		name = filepath.ToSlash(rel)
 	}
-	if err := paths.RejectSymlinks(dataDir, dir); err != nil {
-		return errLinkOnTheWay(name)
+	if err := checkFolder(dataDir, dir, name); err != nil {
+		return err
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("%s: cannot be made (%v)", name, pathErrCause(err))
+		return fmt.Errorf("%s: cannot be made (%v)", name, osCause(err))
 	}
-	if err := paths.RejectSymlinks(dataDir, dir); err != nil {
-		return errLinkOnTheWay(name)
-	}
-	return nil
+	return checkFolder(dataDir, dir, name)
 }
 
 // writeInbox writes r to the inbox: atomically, 0600, never over an existing file.
@@ -169,7 +206,7 @@ func writeJSONFile(dir, id string, v any, expectedSHA string) error {
 	if err != nil {
 		return err
 	}
-	return atomicfile.WriteAtomic(filepath.Join(dir, id+".json"), append(b, '\n'), 0o600, atomicfile.WriteOptions{CheckCAS: true, ExpectedSHA256: expectedSHA})
+	return writeFile(filepath.Join(dir, id+".json"), append(b, '\n'), true, expectedSHA)
 }
 
 // Record is a request as the machine knows it now.
@@ -187,6 +224,11 @@ func (r Record) EffectiveState(now time.Time) string {
 	}
 	if (st == StatePending || st == StateApproved || st == StateApplied) && !r.Expiry().IsZero() && !now.Before(r.Expiry()) {
 		return StateExpired
+	}
+	if st == StateApplied {
+		if t, err := time.Parse(time.RFC3339, r.TokenExpiresAt); err == nil && !now.Before(t) {
+			return StateExpired
+		}
 	}
 	return st
 }
@@ -216,7 +258,7 @@ func readRequestFile(dataDir, path string, inbox bool) (Request, string, error) 
 		return Request{}, "", fmt.Errorf("%s: its request id does not match its name", filepath.Base(path))
 	}
 	if inbox {
-		r.State, r.DecidedAt, r.Source = "", "", ""
+		r = r.handOff()
 	}
 	return r, sha, nil
 }
@@ -226,22 +268,16 @@ func readRequestFile(dataDir, path string, inbox bool) (Request, string, error) 
 func ListRecords(dataDir string) ([]Record, error) {
 	byID := map[string]*Record{}
 	for _, d := range []struct {
-		dir   string
-		inbox bool
-	}{{RequestsDir(dataDir), false}, {InboxDir(dataDir), true}} {
-		if _, err := os.Lstat(d.dir); errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err := paths.RejectSymlinks(dataDir, d.dir); err != nil {
-			return nil, err
-		}
-		entries, err := os.ReadDir(d.dir)
+		dir, name string
+		inbox     bool
+	}{{RequestsDir(dataDir), requestsFolderName, false}, {InboxDir(dataDir), inboxFolderName, true}} {
+		entries, err := readFolder(dataDir, d.dir, d.name)
 		if err != nil {
 			return nil, err
 		}
 		for _, e := range entries {
 			name := e.Name()
-			if e.IsDir() || !strings.HasSuffix(name, ".json") || !ValidRequestID(strings.TrimSuffix(name, ".json")) {
+			if e.IsDir() || !requestFileName(name) {
 				continue
 			}
 			r, sha, err := readRequestFile(dataDir, filepath.Join(d.dir, name), d.inbox)
@@ -266,6 +302,92 @@ func ListRecords(dataDir string) ([]Record, error) {
 		return out[i].RequestID < out[j].RequestID
 	})
 	return out, nil
+}
+
+// MaxRecordFiles bounds what one read of the records on the hook's path reads (ruling 9): with more files than
+// this in requests/ and the inbox together, nothing is read and nothing is offered. The daemon prunes decided
+// records and stale inbox files (Prune), so a machine in use stays far below it.
+const MaxRecordFiles = 64
+
+// ErrTooManyRecords is returned when the records are over MaxRecordFiles.
+var ErrTooManyRecords = fmt.Errorf("more than %d approval files are waiting; nothing is offered until the daemon prunes them", MaxRecordFiles)
+
+// countEntries counts the entries of dir (a folder checkFolder passed), reading at most limit+1 of them.
+func countEntries(dir, name string, limit int) (int, error) {
+	f, err := os.Open(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("%s cannot be read (%v)", name, osCause(err))
+	}
+	defer func() { _ = f.Close() }()
+	names, err := f.Readdirnames(limit + 1)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return 0, fmt.Errorf("%s cannot be read (%v)", name, osCause(err))
+	}
+	return len(names), nil
+}
+
+// listRecordsBounded is ListRecords for the hook's path: it refuses, before reading any file, a records folder and
+// inbox that together hold more than MaxRecordFiles entries.
+func listRecordsBounded(dataDir string) ([]Record, error) {
+	total := 0
+	for _, d := range []struct{ dir, name string }{{RequestsDir(dataDir), requestsFolderName}, {InboxDir(dataDir), inboxFolderName}} {
+		if err := checkFolder(dataDir, d.dir, d.name); err != nil {
+			return nil, err
+		}
+		n, err := countEntries(d.dir, d.name, MaxRecordFiles-total)
+		if err != nil {
+			return nil, err
+		}
+		total += n
+		if total > MaxRecordFiles {
+			return nil, ErrTooManyRecords
+		}
+	}
+	return ListRecords(dataDir)
+}
+
+// ListRequests returns the records in requests/ only (never the inbox), newest first: what the daemon's sweeps
+// read, so a flooded inbox costs them nothing.
+func ListRequests(dataDir string) ([]Record, error) {
+	dir := RequestsDir(dataDir)
+	entries, err := readFolder(dataDir, dir, requestsFolderName)
+	if err != nil {
+		return nil, err
+	}
+	var out []Record
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !requestFileName(name) {
+			continue
+		}
+		r, sha, err := readRequestFile(dataDir, filepath.Join(dir, name), false)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, Record{Request: r, sha: sha})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreatedAt != out[j].CreatedAt {
+			return out[i].CreatedAt > out[j].CreatedAt
+		}
+		return out[i].RequestID < out[j].RequestID
+	})
+	return out, nil
+}
+
+// LoadRequest returns the record of id in requests/ only, never an inbox file: os.ErrNotExist when there is none.
+func LoadRequest(dataDir, id string) (Record, error) {
+	if !ValidRequestID(id) {
+		return Record{}, fmt.Errorf("%q is not a request id", id)
+	}
+	r, sha, err := readRequestFile(dataDir, filepath.Join(RequestsDir(dataDir), id+".json"), false)
+	if err != nil {
+		return Record{}, err
+	}
+	return Record{Request: r, sha: sha}, nil
 }
 
 // ErrNoRequest is returned for a request id the machine has no request for.
@@ -300,48 +422,74 @@ func LoadRecord(dataDir, id string) (Record, error) {
 
 // DenyLocal refuses a request at this machine (`opskit approvals deny`): it records the request as denied, removes
 // its inbox file so it is never sent, and starts the refusal cooldown for its command. It only reduces what can
-// happen, so it needs no human gate. A request already decided is left as it is; the returned bool says whether
-// this call changed it.
+// happen, so it needs no human gate. Only a request still waiting (in the inbox, or pending) can be refused: one
+// already decided is left as it is; the returned bool says whether this call changed it.
 func DenyLocal(dataDir, id string, now time.Time) (Record, bool, error) {
 	rec, err := LoadRecord(dataDir, id)
 	if err != nil {
 		return Record{}, false, err
 	}
-	switch rec.EffectiveState(now) {
-	case StateDenied, StateConsumed, StateRejected:
+	from := rec.State
+	if from != "" && from != StatePending {
 		return rec, false, nil
 	}
-	dir := RequestsDir(dataDir)
-	if err := ensureDir(dataDir, dir); err != nil {
+	stamp := now.UTC().Format(time.RFC3339)
+	inbox := rec.Request
+	out, err := Deny(dataDir, id, from, now, func(r *Request) error {
+		if from == "" {
+			*r = inbox
+		}
+		r.DecidedAt, r.Source = stamp, "cli"
+		return nil
+	})
+	if errors.Is(err, ErrMoved) {
+		again, lerr := LoadRecord(dataDir, id)
+		if lerr != nil {
+			return Record{}, false, lerr
+		}
+		return again, false, nil
+	}
+	if err != nil && out.State != StateDenied {
 		return Record{}, false, err
 	}
-	rec.State, rec.DecidedAt, rec.Source = StateDenied, now.UTC().Format(time.RFC3339), "cli"
-	if err := writeJSONFile(dir, id, rec.Request, rec.sha); err != nil {
-		return Record{}, false, err
-	}
+	denyErr := err // the request is refused; only its cooldown could not be kept
 	if rec.InInbox {
-		if err := os.Remove(filepath.Join(InboxDir(dataDir), id+".json")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := removeInbox(dataDir, id); err != nil {
 			return Record{}, false, err
 		}
-		rec.InInbox = false
 	}
-	if err := appendAudit(dataDir, AuditEvent{At: rec.DecidedAt, Event: "denied", RequestID: id, CooldownKey: rec.CooldownKey, Source: "cli"}); err != nil {
-		return rec, true, err
+	out.InInbox = false
+	if err := appendAudit(dataDir, AuditEvent{At: stamp, Event: "denied", RequestID: id, CooldownKey: out.CooldownKey, Source: "cli"}); err != nil && denyErr == nil {
+		denyErr = err
 	}
-	return rec, true, nil
+	return out, true, denyErr
 }
 
-// AuditEvent is one line of audit.jsonl.
+// AuditEvent is one line of audit.jsonl. Its events are those of ADR-0008 "The flow that will be built", step 10:
+// requested, dropped, uploaded, approved-verified, token-written, consumed, expired, denied, rejected, enrolled,
+// revoked, pinned; and ignored (a decided request from the Cockpit this machine does not act on) and disagreement
+// (a status the Cockpit refused). No event holds a command text, a path, an assertion or a token.
 type AuditEvent struct {
-	At          string `json:"at"`
-	Event       string `json:"event"` // requested, dropped, denied, enrolled, revoked (later slices add the rest)
-	RequestID   string `json:"request_id,omitempty"`
-	Credential  string `json:"credential,omitempty"` // a passkey's short id (Credential.ShortID)
-	CooldownKey string `json:"cooldown_key,omitempty"`
-	Source      string `json:"source,omitempty"`
-	Reason      string `json:"reason,omitempty"`
+	At          string     `json:"at"`
+	Event       string     `json:"event"`
+	RequestID   string     `json:"request_id,omitempty"`
+	Credential  string     `json:"credential,omitempty"` // a passkey's short id (Credential.ShortID)
+	CooldownKey string     `json:"cooldown_key,omitempty"`
+	Source      string     `json:"source,omitempty"`
+	Reason      string     `json:"reason,omitempty"`
+	Check       string     `json:"check,omitempty"`
+	State       string     `json:"state,omitempty"`
+	Flags       *AuthFlags `json:"flags,omitempty"`
+	SignCount   *uint32    `json:"sign_count,omitempty"`
 }
 
+// Audit appends one event to audit.jsonl (0600, append only).
+func Audit(dataDir string, ev AuditEvent) error { return appendAudit(dataDir, ev) }
+
+// appendAudit appends ev to the audit log. The log is only a record of what happened: nothing reads it to decide
+// (the limits are their own file, limits.json). It is the one file appended to rather than replaced, so it is
+// opened without following a link where the system can, and written only when it is then a regular file with one
+// name, the very file at its name: a hard link or a link swapped in never carries a line to another file.
 func appendAudit(dataDir string, ev AuditEvent) error {
 	dir := Dir(dataDir)
 	if err := ensureDir(dataDir, dir); err != nil {
@@ -349,74 +497,32 @@ func appendAudit(dataDir string, ev AuditEvent) error {
 	}
 	path := AuditPath(dataDir)
 	if err := paths.RejectSymlinks(dataDir, path); err != nil {
-		return err
+		return errLinkOnTheWay(AuditFileName)
 	}
 	b, err := json.Marshal(ev)
 	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file; nothing was appended", AuditFileName)
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY|openNoFollow|openNonBlock, 0o600)
 	if err != nil {
-		return err
-	}
-	_, werr := f.Write(append(b, '\n'))
-	cerr := f.Close()
-	if werr != nil {
-		return werr
-	}
-	return cerr
-}
-
-// readAuditTail returns the events of the last auditTailBytes of the log (a line cut by that limit is skipped). A
-// missing log is empty; a line that does not parse is an error, so a broken log offers nothing.
-func readAuditTail(dataDir string) ([]AuditEvent, error) {
-	path := AuditPath(dataDir)
-	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err := paths.RejectSymlinks(dataDir, path); err != nil {
-		return nil, errLinkOnTheWay(AuditFileName)
-	}
-	f, exists, err := openRegular(path, -1)
-	if err != nil {
-		return nil, err
-	}
-	if !exists {
-		return nil, nil
+		return fmt.Errorf("%s cannot be opened (%v)", AuditFileName, osCause(err))
 	}
 	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
-	if err != nil {
-		return nil, err
+	got, serr := f.Stat()
+	at, lerr := os.Lstat(path)
+	if serr != nil || lerr != nil || !got.Mode().IsRegular() || !at.Mode().IsRegular() || !os.SameFile(got, at) {
+		return fmt.Errorf("%s changed while it was opened; nothing was appended", AuditFileName)
 	}
-	cut := false
-	if info.Size() > auditTailBytes {
-		if _, err := f.Seek(info.Size()-auditTailBytes, io.SeekStart); err != nil {
-			return nil, err
-		}
-		cut = true
+	if n, err := linkCount(f); err != nil || n != 1 {
+		return errMoreNames
 	}
-	var out []AuditEvent
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64<<10), auditTailBytes+1)
-	first := true
-	for sc.Scan() {
-		line := bytes.TrimSpace(sc.Bytes())
-		if first && cut {
-			first = false
-			continue
-		}
-		first = false
-		if len(line) == 0 {
-			continue
-		}
-		var ev AuditEvent
-		if err := json.Unmarshal(line, &ev); err != nil {
-			return nil, fmt.Errorf("%s: a line does not parse", AuditFileName)
-		}
-		out = append(out, ev)
+	if _, err := f.Write(append(b, '\n')); err != nil {
+		return fmt.Errorf("%s cannot be written (%v)", AuditFileName, osCause(err))
 	}
-	return out, sc.Err()
+	return f.Close()
 }
 
 // WaitOutcome is what `opskit approvals wait` reports.

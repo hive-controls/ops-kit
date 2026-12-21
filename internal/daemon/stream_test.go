@@ -225,7 +225,7 @@ func TestClassifyStreamEventRouting(t *testing.T) {
 		{"fleet-nodes", cockpitapi.StreamEventFleetNodes, streamWakeNone},
 		{"bus", cockpitapi.StreamEventBus, streamWakeNone},
 		{"rooms", "rooms", streamWakeNone},
-		{"approvals", "approvals", streamWakeNone},
+		{"approvals", "approvals", streamWakeApprovals},
 		{"wake", "wake", streamWakeNone},
 		{"unknown", "something-new", streamWakeNone},
 	} {

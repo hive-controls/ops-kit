@@ -32,7 +32,9 @@ func TestApprovalsCheckStatesAndHarnesses(t *testing.T) {
 	if r.Status != doctor.StatusPass || r.Mechanism != doctor.MechAbsent {
 		t.Fatalf("no trust file: %+v", r)
 	}
-	for _, want := range []string{"absent for antigravity, claude (opskit's PreToolUse hook is not installed)", "absent for codex (no policy hook)"} {
+	// Ruling 9 of the hardening: a host with no measured shell (every Linux and macOS host) is told plainly that
+	// phone approval is not offered there, and why.
+	for _, want := range []string{"absent for antigravity, claude (opskit's PreToolUse hook is not installed)", "absent for codex (no policy hook)", "not offered on this host: no harness's shell is measured on linux"} {
 		if !strings.Contains(r.Message, want) {
 			t.Fatalf("message %q lacks %q", r.Message, want)
 		}

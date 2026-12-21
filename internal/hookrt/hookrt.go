@@ -53,6 +53,26 @@ type Options struct {
 	// ApprovalsInput lets a test change what the phone-approval checks see (for example force the state to armed,
 	// which no shipped code path can reach yet). The opskit binary never sets it.
 	ApprovalsInput func(*approvals.Input)
+	// ApprovalsState replaces approvals.StateOf, for a test that arms phone approval end to end (the switch,
+	// verifierBuilt, stays off in the binary). The opskit binary never sets it.
+	ApprovalsState approvals.StateFunc
+	// DialectGOOS is a test seam; the opskit binary never sets it. When set, it chooses which operating system's
+	// row of the measured dialect table (DialectFor, ShellMeasured) the hook and its re-derivation for the daemon
+	// (Rederive) read, in place of the resolver's GOOS. It changes nothing else: paths, the machine id, the trust
+	// file and the state still come from the resolver. It exists because the only measured shell today is
+	// Antigravity's run_command on Windows, so on Linux and macOS the armed path could not be exercised at all:
+	// a resolver that plays Windows there also builds Windows paths, which do not exist on the host. It can only
+	// select a row that is in the table; it can never make an unmeasured harness and shell count as measured.
+	DialectGOOS string
+}
+
+// dialectOS is the operating system whose row of the measured dialect table the hook reads: the test seam
+// DialectGOOS when set, else the resolver's GOOS, exactly as before the seam.
+func dialectOS(opts Options, res paths.Resolver) string {
+	if opts.DialectGOOS != "" {
+		return opts.DialectGOOS
+	}
+	return res.GOOS
 }
 
 type parsedHookPayload struct {
@@ -169,7 +189,7 @@ func Run(opts Options, stdin io.Reader, stdout, stderr io.Writer) (code int) {
 
 	// Decide consumes nothing; the overrides it relies on are consumed only after the lifecycle hooks pass, so a
 	// call the hooks block never spends a token.
-	dialect := DialectFor(harnessName, payload.ToolName, res.GOOS)
+	dialect := DialectFor(harnessName, payload.ToolName, dialectOS(opts, res))
 	decision := policy.Decide(policy.Request{
 		ToolName:     payload.ToolName,
 		Command:      payload.Command,
@@ -189,6 +209,31 @@ func Run(opts Options, stdin io.Reader, stdout, stderr io.Writer) (code int) {
 		ApprovalErr:  approval.Err,
 	})
 
+	if _, ok := decision.Denied(); ok {
+		// A refusal a phone approval may cover: only then, and only with a trust file, is a remote token read
+		// (Decide again with Request.Remote). Without a trust file nothing more is read and the refusal stays as is.
+		if remote := remoteChecker(opts, res, cfgCache, dataDir, overridesDir, harnessName, payload, cwd, repoRoot); remote != nil {
+			decision = policy.Decide(policy.Request{
+				ToolName:     payload.ToolName,
+				Command:      payload.Command,
+				Dialect:      dialect,
+				Paths:        payload.Paths,
+				Cwd:          cwd,
+				RepoRoot:     repoRoot,
+				Harness:      harnessName,
+				Event:        eventName,
+				Policy:       polCfg,
+				RTKRewrite:   rtkEnabled,
+				OverridesDir: overridesDir,
+				LookPath:     opts.LookPath,
+				DataDir:      dataDir,
+				Unapproved:   approval.Unapproved,
+				ApprovalRoot: approval.Root,
+				ApprovalErr:  approval.Err,
+				Remote:       *remote,
+			})
+		}
+	}
 	if denied, ok := decision.Denied(); ok {
 		line := phoneApprovalLine(opts, res, cfgCache, dataDir, harnessName, dialect, payload, cwd, repoRoot, decision, now)
 		return emitDeny(harnessName, eventName, withLine(denied.Reason, line), stdout)
@@ -659,7 +704,7 @@ func withLine(reason, line string) string {
 // refusal into anything else.
 func phoneApprovalLine(opts Options, res paths.Resolver, cache *hookConfigCache, dataDir, harnessName string, dialect policy.Dialect, payload parsedHookPayload, cwd, repoRoot string, decision policy.Decision, now func() time.Time) string {
 	trust, terr := approvals.LoadTrust(dataDir)
-	state, why := approvals.StateOf(trust, terr)
+	state, why := approvals.StateOfMachine(dataDir, trust, terr, now(), opts.ApprovalsState)
 	if state == approvals.StateAbsent && opts.ApprovalsInput == nil {
 		return ""
 	}
@@ -667,7 +712,7 @@ func phoneApprovalLine(opts Options, res paths.Resolver, cache *hookConfigCache,
 		State: state, StateReason: why, Trust: trust, Findings: decision.Findings(), Dialect: dialect,
 		Tool: payload.ToolName, Command: payload.Command, Paths: payload.Paths, Cwd: cwd, RepoRoot: repoRoot,
 		Harness: harnessName, SessionID: payload.SessionID, Now: now(),
-		ShellMeasured: ShellMeasured(harnessName, payload.ToolName, res.GOOS),
+		ShellMeasured: ShellMeasured(harnessName, payload.ToolName, dialectOS(opts, res)),
 	}
 	if state == approvals.StateArmed || state == approvals.StateLive || opts.ApprovalsInput != nil {
 		in.MachineID, in.DaemonSessions = machineFacts(res, cache)
@@ -678,25 +723,97 @@ func phoneApprovalLine(opts Options, res paths.Resolver, cache *hookConfigCache,
 	return approvals.Line(in, approvals.Offer(dataDir, in))
 }
 
-// machineFacts reads, from profile.yaml and the environment, the machine id the Cockpit knows this machine by and
-// why the daemon may hand turns to agent sessions here (relay turns whenever a Cockpit is configured; session starts
-// when daemon.start_sessions is on). An unreadable profile counts as "may".
+// machineFacts reads the machine id the Cockpit knows this machine by (profile.yaml and the environment), and
+// whether this session was started by the opskit daemon: the daemon marks every harness session it launches (a
+// session start or a relay turn) with approvals.DaemonSessionEnv in the session's environment (owner decision O4).
 func machineFacts(res paths.Resolver, cache *hookConfigCache) (machineID, daemonSessions string) {
-	prof, _, err := cache.getProfile(res)
-	if err != nil {
-		return "", "the profile cannot be read, so it is not known whether the daemon starts sessions here"
-	}
 	lookup := res.LookupEnv
 	if lookup == nil {
 		lookup = os.LookupEnv
 	}
-	cfg := cockpit.ResolveConfig(prof, lookup)
-	machineID = strings.TrimSpace(cfg.MachineID)
-	switch {
-	case prof.Daemon != nil && prof.Daemon.StartSessions != nil && *prof.Daemon.StartSessions:
-		daemonSessions = "daemon session starts are on (daemon.start_sessions)"
-	case strings.TrimSpace(cfg.APIURL) != "" || strings.TrimSpace(cfg.IngestURL) != "":
-		daemonSessions = "this machine takes relay turns from a Cockpit"
+	if v, ok := lookup(approvals.DaemonSessionEnv); ok && strings.TrimSpace(v) != "" {
+		daemonSessions = "this session was started by the opskit daemon"
 	}
-	return machineID, daemonSessions
+	prof, _, err := cache.getProfile(res)
+	if err != nil {
+		return "", daemonSessions
+	}
+	cfg := cockpit.ResolveConfig(prof, lookup)
+	return strings.TrimSpace(cfg.MachineID), daemonSessions
+}
+
+// hookState is the state function the hook uses: approvals.StateOf, or the test's, then the test's ApprovalsInput
+// change of the state.
+func hookState(opts Options) approvals.StateFunc {
+	base := opts.ApprovalsState
+	if base == nil {
+		base = approvals.StateOf
+	}
+	if opts.ApprovalsInput == nil {
+		return base
+	}
+	return func(t approvals.Trust, err error) (approvals.State, string) {
+		st, why := base(t, err)
+		in := approvals.Input{State: st, StateReason: why, Trust: t}
+		opts.ApprovalsInput(&in)
+		return in.State, in.StateReason
+	}
+}
+
+// remoteChecker is the check of phone-approval tokens for this call, or nil when this machine has no trust file or
+// phone approval is not armed: then no remote token is read. A token is checked against the trust file alone (not
+// the daemon's report), so a moment without the Cockpit does not stop an approved retry.
+func remoteChecker(opts Options, res paths.Resolver, cache *hookConfigCache, dataDir, overridesDir, harnessName string, payload parsedHookPayload, cwd, repoRoot string) *policy.RemoteTokens {
+	trust, terr := approvals.LoadTrust(dataDir)
+	if terr == nil && !trust.Present {
+		return nil
+	}
+	state := hookState(opts)
+	if st, _ := state(trust, terr); st != approvals.StateArmed && st != approvals.StateLive {
+		return nil
+	}
+	machineID, _ := machineFacts(res, cache)
+	var rt policy.RemoteTokens = approvals.RemoteChecker{
+		DataDir: dataDir, MachineID: machineID, State: state, OverridesDir: overridesDir,
+		Call: approvals.CommandInput{Tool: payload.ToolName, Command: payload.Command, Paths: payload.Paths, Cwd: cwd, RepoRoot: repoRoot, Harness: harnessName, SessionID: payload.SessionID},
+	}
+	return &rt
+}
+
+// Rederive is the hook's own reading of a call, for the daemon's intake of the inbox (approvals.DeriveFunc): the
+// repository found from the call's folder, its effective policy, the dialect table and policy.Decide with no
+// overrides folder, exactly as the hook runs them. A call the floor does not refuse is an error.
+func Rederive(opts Options) approvals.DeriveFunc {
+	return func(call approvals.CommandInput) (approvals.Derived, error) {
+		res := resolvePaths(opts)
+		dataDir := resolveDataDir(opts, res)
+		cwd := strings.TrimSpace(call.Cwd)
+		if cwd == "" || !filepath.IsAbs(cwd) {
+			return approvals.Derived{}, fmt.Errorf("the call's folder is not an absolute path")
+		}
+		repoRoot := findRepoRoot(cwd)
+		cache := &hookConfigCache{}
+		polCfg, approval, _ := loadEffectivePolicy(opts, res, cache, dataDir, repoRoot)
+		dialect := DialectFor(call.Harness, call.Tool, dialectOS(opts, res))
+		decision := policy.Decide(policy.Request{
+			ToolName:     call.Tool,
+			Command:      call.Command,
+			Dialect:      dialect,
+			Paths:        call.Paths,
+			Cwd:          cwd,
+			RepoRoot:     repoRoot,
+			Harness:      call.Harness,
+			Event:        "PreToolUse",
+			Policy:       polCfg,
+			LookPath:     opts.LookPath,
+			DataDir:      dataDir,
+			Unapproved:   approval.Unapproved,
+			ApprovalRoot: approval.Root,
+			ApprovalErr:  approval.Err,
+		})
+		if _, denied := decision.Denied(); !denied {
+			return approvals.Derived{}, fmt.Errorf("the policy floor does not refuse the call")
+		}
+		return approvals.Derived{Findings: decision.Findings(), Dialect: dialect, ShellMeasured: ShellMeasured(call.Harness, call.Tool, dialectOS(opts, res)), RepoRoot: repoRoot}, nil
+	}
 }
