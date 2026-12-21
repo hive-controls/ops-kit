@@ -973,6 +973,68 @@ func TestPhoneApprovalInboxIsHostile(t *testing.T) {
 	}
 }
 
+// Two daemons continue one approved record, the second a little later by the clock: the one that moves it to
+// applied decides the token's expiry, and the other, which lost the move, writes no token over it. The retry is
+// allowed once. (Before the fix the loser's later token replaced the winner's and every retry was refused: the
+// cause of TestPhoneApprovalRaces failing under load.)
+func TestPhoneApprovalTwoDaemonsWriteOneToken(t *testing.T) {
+	f := newPhoneFixture(t)
+	f.pass()
+	id := f.offered()
+	f.pass()
+	f.approve(id)
+	d1, d2 := f.newDaemon(), f.newDaemon()
+	calls := 0
+	f.beforeCounter = func() {
+		calls++
+		if calls != 1 {
+			return
+		}
+		// d1 holds the approved record here; d2 takes it to applied first, then d1 goes on two seconds later.
+		d2.WakeApprovals()
+		d2.RunApprovalsPass(context.Background())
+		f.clock.advance(2 * time.Second)
+	}
+	d1.WakeApprovals()
+	d1.RunApprovalsPass(context.Background())
+	r := f.wantState(id, approvals.StateApplied)
+	b, err := os.ReadFile(f.tokenPath(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tok approvals.RemoteToken
+	if err := json.Unmarshal(b, &tok); err != nil {
+		t.Fatal(err)
+	}
+	if tok.ExpiresAt != r.TokenExpiresAt {
+		t.Fatalf("the token expires at %s, the record names %s", tok.ExpiresAt, r.TokenExpiresAt)
+	}
+	if a := f.hook(); a.Decision != "allow" {
+		t.Fatalf("the retry: %+v", a)
+	}
+	f.wantState(id, approvals.StateConsumed)
+}
+
+// A crash between the move to applied and the token write is repaired by the next pass, from the record alone.
+func TestPhoneApprovalTokenRepairedFromTheRecord(t *testing.T) {
+	f := newPhoneFixture(t)
+	f.pass()
+	id := f.approvedAndApplied()
+	if err := os.Remove(f.tokenPath(id)); err != nil {
+		t.Fatal(err)
+	}
+	if a := f.hook(); a.Decision != "deny" {
+		t.Fatalf("allowed without a token: %+v", a)
+	}
+	f.pass()
+	if !exists(f.tokenPath(id)) {
+		t.Fatal("the token was not written again")
+	}
+	if a := f.hook(); a.Decision != "allow" {
+		t.Fatalf("the retry after the repair: %+v", a)
+	}
+}
+
 // Two daemons at once and the agent retrying all the while: the approval is checked, applied and used exactly
 // once.
 func TestPhoneApprovalRaces(t *testing.T) {

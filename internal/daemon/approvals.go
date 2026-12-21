@@ -146,6 +146,11 @@ func (d *Daemon) RunApprovalsPass(ctx context.Context) {
 			return
 		}
 		rec = d.sweepExpired(rec, now)
+		if wrote, err := approvals.EnsureRemoteToken(a.overridesDir, rec, now); err != nil {
+			d.logf("approvals: the token of request %s cannot be written: %v", rec.RequestID, err)
+		} else if wrote {
+			d.audit(approvals.AuditEvent{Event: "token-written", RequestID: rec.RequestID, Reason: "repaired from the applied record"})
+		}
 		d.uploadIfDue(ctx, rec, now)
 	}
 	if recs, err = approvals.ListRequests(d.dataDir); err == nil {

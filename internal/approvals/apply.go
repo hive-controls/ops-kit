@@ -170,7 +170,7 @@ func ApplyApproval(o ApplyOptions, id string) (ApplyResult, error) {
 }
 
 // continueApproved is the step from approved: the check again under the trust file's lock, the counter
-// write-back, the token write and the move to applied.
+// write-back, the move to applied and then the token, written from the applied record.
 func continueApproved(o ApplyOptions, rec Record, state StateFunc) (ApplyResult, error) {
 	id := rec.RequestID
 	now := o.now()
@@ -209,22 +209,24 @@ func continueApproved(o ApplyOptions, rec Record, state StateFunc) (ApplyResult,
 	if lim := now.Add(tokenTTL(t)).UTC().Truncate(time.Second); lim.Before(tokenExp) {
 		tokenExp = lim
 	}
-	if !rec.Test {
-		if err := WriteRemoteToken(o.OverridesDir, rec.Request, tokenExp, now); err != nil {
-			return ApplyResult{}, err
-		}
-		_ = appendAudit(o.DataDir, AuditEvent{At: stamp, Event: "token-written", RequestID: id, Source: "daemon"})
-	}
+	// The move to applied comes first and decides the token's expiry once; only the step that made the move writes
+	// the token, from the record. A second runner of this step (another daemon, or a repeat after a crash) that
+	// lost the move writes nothing, so it can never replace the token with one the record does not name.
 	out, err := Transition(o.DataDir, id, StateApproved, StateApplied, now, func(r *Request) error {
 		r.TokenExpiresAt = tokenExp.UTC().Format(time.RFC3339)
 		return nil
 	})
 	if errors.Is(err, ErrMoveExpired) {
-		RemoveRemoteToken(o.OverridesDir, id)
 		return reject(fail(CheckV1, "the request expired by this machine's clock"))
 	}
 	if err != nil {
 		return ApplyResult{}, err
+	}
+	if !rec.Test {
+		if _, err := EnsureRemoteToken(o.OverridesDir, out, now); err != nil {
+			return ApplyResult{Record: out, Applied: true}, err
+		}
+		_ = appendAudit(o.DataDir, AuditEvent{At: stamp, Event: "token-written", RequestID: id, Source: "daemon"})
 	}
 	_ = MarkVerified(o.DataDir, now)
 	if rec.Test {

@@ -78,6 +78,46 @@ func WriteRemoteToken(overridesDir string, r Request, exp, now time.Time) error 
 	return nil
 }
 
+// EnsureRemoteToken makes the token of an applied record the one the record names: it writes it, from the record
+// alone, when it is missing or differs in what the hook compares (nonce, expiry, digest, covers, machine), and
+// leaves a matching one untouched. It writes nothing for a record that is not applied and in time, or is a test.
+// The daemon calls it after the move to applied and on every pass, so a crash between the two is repaired.
+func EnsureRemoteToken(overridesDir string, rec Record, now time.Time) (bool, error) {
+	if rec.State != StateApplied || rec.EffectiveState(now) != StateApplied || rec.Test {
+		return false, nil
+	}
+	exp, err := time.Parse(time.RFC3339, rec.TokenExpiresAt)
+	if err != nil {
+		return false, errors.New("the applied record names no token expiry")
+	}
+	if raw, rerr := readRemoteTokenFile(overridesDir, rec.RequestID); rerr == nil {
+		var tok RemoteToken
+		if json.Unmarshal(raw, &tok) == nil && tok.Kind == RemoteTokenKind && tok.Version == 1 && tok.RequestID == rec.RequestID &&
+			tok.MachineID == rec.MachineID && tok.CommandDigest == rec.CommandDigest && tok.Nonce == rec.Nonce &&
+			tok.ExpiresAt == rec.TokenExpiresAt && sameCovers(tok.Covers, rec.Covers) {
+			return false, nil
+		}
+	}
+	if err := WriteRemoteToken(overridesDir, rec.Request, exp, now); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// readRemoteTokenFile reads the token of id, a regular file under the size cap, or fails.
+func readRemoteTokenFile(overridesDir, id string) ([]byte, error) {
+	path := RemoteTokenPath(overridesDir, id)
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("not a regular file")
+	}
+	raw, _, _, err := readRegular(path, policy.MaxRemoteTokenBytes)
+	return raw, err
+}
+
 // RemoveRemoteToken deletes the token of id, if there is one.
 func RemoveRemoteToken(overridesDir, id string) {
 	if strings.TrimSpace(overridesDir) == "" || !ValidRequestID(id) {
