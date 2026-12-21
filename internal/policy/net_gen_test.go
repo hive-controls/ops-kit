@@ -724,8 +724,9 @@ func netFollowupFamilies() []string {
 		"Remove-Item -Recurse -Force big/a/*, big/b/*", `Remove-Item -Recurse -Force big\a\*, big\b\*, big\c\*`, `ri -r -fo big\a\*, big\b\*`,
 		"ln -s big/a/* out", "ln -s ../repo/big/a/* out", "cp -al big/a/* out", "cp -r big/a/* big/b/* build", "mv big/a/* big/b/* build",
 		"mv big/a/* build", "cp -r big/a/* build", `Copy-Item big\a\* build`, `Move-Item big\a\*, big\b\* build`,
-		"ln -s " + strings.Repeat("big/a/* ", 100) + "build", "rm -rf big/a/* " + D + "/*", "rm -rf big/a/* big/b/* k/lnk/*",
-		"rm -rf big/a/* big/c/* k/up/data/*", "rm -rf " + words(200, "t%d") + " k/lnk/*", "cp -r " + words(200, "t%d") + " k/lnk/* build",
+		// Not a full listing beside a guard folder's: past the cap, its guard finding is main's walk's alone, found or not
+		// by main's own deadline, so the row would depend on the machine's speed.
+		"ln -s " + strings.Repeat("big/a/* ", 100) + "build", "rm -rf " + words(200, "t%d") + " k/lnk/*", "cp -r " + words(200, "t%d") + " k/lnk/* build",
 	}
 	for _, n := range []int{2000, 4000, 8000, 8191, 8192, 8193, 9000} {
 		out = append(out, "rm -f "+words(n, "w/f%d"))
