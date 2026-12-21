@@ -234,7 +234,11 @@ func (s *scan) canon(baseDir string) *paths.Canonicalizer {
 	if s.canons == nil {
 		s.canons = map[string]*paths.Canonicalizer{}
 	}
-	if c, ok := s.canons[baseDir]; ok {
+	key := baseDir
+	if s.psSpell {
+		key = "ps\x00" + baseDir
+	}
+	if c, ok := s.canons[key]; ok {
 		return c
 	}
 	cwd := baseDir
@@ -242,8 +246,8 @@ func (s *scan) canon(baseDir string) *paths.Canonicalizer {
 		cwd = abs
 	}
 	home, _ := os.UserHomeDir()
-	c := paths.NewCanonicalizer(paths.Options{Cwd: cwd, Home: home, Deadline: time.Now().Add(paths.DefaultTimeout), Memo: s.lookups()})
-	s.canons[baseDir] = c
+	c := paths.NewCanonicalizer(paths.Options{Cwd: cwd, Home: home, Backslash: s.psSpell, Deadline: time.Now().Add(paths.DefaultTimeout), Memo: s.lookups()})
+	s.canons[key] = c
 	return c
 }
 

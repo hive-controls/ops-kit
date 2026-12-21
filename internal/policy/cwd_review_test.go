@@ -62,7 +62,13 @@ func reviewTexts(t *testing.T, root, data string) []reviewText {
 		case "powershell":
 			d = policy.DialectPowerShell
 		}
-		out = append(out, reviewText{dialect: d, expect: row[1], text: fill.Replace(row[2])})
+		texts := []string{fill.Replace(row[2])}
+		if d == policy.DialectPowerShell {
+			texts = psSpellings(texts[0]) // "\" as well as "/", on every system
+		}
+		for _, text := range texts {
+			out = append(out, reviewText{dialect: d, expect: row[1], text: text})
+		}
 	}
 	return out
 }

@@ -29,6 +29,15 @@ func cwdEnv(t *testing.T) (root, data, repo string) {
 	return root, data, repo
 }
 
+// psSpellings is a PowerShell text as written and, when it holds a "/", with every "/" written "\": PowerShell
+// separates names with either on every system, so both must be judged alike on Linux, macOS and Windows.
+func psSpellings(cmd string) []string {
+	if !strings.Contains(cmd, "/") || strings.Contains(cmd, "://") {
+		return []string{cmd}
+	}
+	return []string{cmd, strings.ReplaceAll(cmd, "/", `\`)}
+}
+
 func cwdDecide(d policy.Dialect, cwd, repo, data, cmd string) policy.Result {
 	tool := "Bash"
 	if d == policy.DialectPowerShell {
@@ -85,9 +94,15 @@ func TestCwdChainReachesGuardFolders(t *testing.T) {
 		{bash, `cd "$OPSKIT_DATA_DIR" && rm -rf ./`},
 	}
 	for _, c := range refused {
-		res := cwdDecide(c.d, repo, repo, data, c.cmd)
-		if res.Decision != policy.DecisionDeny || res.RuleID != "override-tamper" || res.Overridable {
-			t.Errorf("%s %q: want the permanent override-tamper refusal, got %s %s overridable=%v (%s)", c.d, c.cmd, res.Decision, res.RuleID, res.Overridable, res.Reason)
+		texts := []string{c.cmd}
+		if c.d == ps {
+			texts = psSpellings(c.cmd)
+		}
+		for _, cmd := range texts {
+			res := cwdDecide(c.d, repo, repo, data, cmd)
+			if res.Decision != policy.DecisionDeny || res.RuleID != "override-tamper" || res.Overridable {
+				t.Errorf("%s %q: want the permanent override-tamper refusal, got %s %s overridable=%v (%s)", c.d, cmd, res.Decision, res.RuleID, res.Overridable, res.Reason)
+			}
 		}
 	}
 }
@@ -115,8 +130,14 @@ func TestCwdChainOrdinaryWork(t *testing.T) {
 		{ps, "Set-Location build; New-Item -ItemType Directory out"},
 	}
 	for _, c := range allowed {
-		if res := cwdDecide(c.d, repo, repo, data, c.cmd); res.Decision != policy.DecisionAllow {
-			t.Errorf("%s %q: want allow, got %s %s (%s)", c.d, c.cmd, res.Decision, res.RuleID, res.Reason)
+		texts := []string{c.cmd}
+		if c.d == ps {
+			texts = psSpellings(c.cmd)
+		}
+		for _, cmd := range texts {
+			if res := cwdDecide(c.d, repo, repo, data, cmd); res.Decision != policy.DecisionAllow {
+				t.Errorf("%s %q: want allow, got %s %s (%s)", c.d, cmd, res.Decision, res.RuleID, res.Reason)
+			}
 		}
 	}
 }

@@ -76,16 +76,18 @@ func TestApprovalsGuardFilesAreProtected(t *testing.T) {
 	}
 	for _, c := range blocked {
 		t.Run(c.name, func(t *testing.T) {
-			d := policy.DialectBash
+			d, texts := policy.DialectBash, []string{c.cmd}
 			if c.tool == "PowerShell" {
-				d = policy.DialectPowerShell
+				d, texts = policy.DialectPowerShell, psSpellings(c.cmd)
 			}
-			res := policy.Evaluate(policy.Request{ToolName: c.tool, Command: c.cmd, Paths: c.paths, Cwd: c.cwd, RepoRoot: repo, DataDir: dataDir, Dialect: d})
-			if res.Decision != policy.DecisionDeny || res.RuleID != "override-tamper" {
-				t.Fatalf("want override-tamper deny, got %+v", res)
-			}
-			if res.Overridable {
-				t.Fatalf("a guard-file deny must be permanent, got %+v", res)
+			for _, cmd := range texts {
+				res := policy.Evaluate(policy.Request{ToolName: c.tool, Command: cmd, Paths: c.paths, Cwd: c.cwd, RepoRoot: repo, DataDir: dataDir, Dialect: d})
+				if res.Decision != policy.DecisionDeny || res.RuleID != "override-tamper" {
+					t.Fatalf("%q: want override-tamper deny, got %+v", cmd, res)
+				}
+				if res.Overridable {
+					t.Fatalf("%q: a guard-file deny must be permanent, got %+v", cmd, res)
+				}
 			}
 		})
 	}
