@@ -1,0 +1,5 @@
+# Rows of the recorded net the floor reads differently from main on purpose: "<mode> <id> <prefix> <reason>".
+# <mode> is bash, powershell or write; <id> is the first 16 hex digits of sha256 of the text; <prefix> is the text's
+# first 40 bytes (all of it when shorter) as a Go quoted string, so a reader of a diff sees what is let through.
+# TestRecordedNet checks that the prefix is that text's. A change that makes TestRecordedNet fail lists the row here
+# only with the reason it is right.

@@ -1,0 +1,202 @@
+package policy_test
+
+import (
+	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// netMinRows is the fewest rows each system's net may hold: a net that shrank no longer proves what it did.
+const netMinRows = 40000
+
+// netException is one row the floor may now read differently from main, on purpose. testdata/net/exceptions.txt holds
+// one per line: "<mode> <id> <prefix> <reason>", where id is the first 16 hex digits of sha256(text) and prefix is
+// netTextPrefix(text) as a Go quoted string. It starts empty.
+type netException struct{ mode, id, prefix, reason string }
+
+func netTextID(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])[:16]
+}
+
+// netTextPrefix is the part of a text an exception line shows: its first 40 bytes, or all of it.
+func netTextPrefix(text string) string { return text[:min(len(text), 40)] }
+
+func readNetExceptions(t *testing.T) map[string]netException {
+	t.Helper()
+	f, err := os.Open(filepath.Join("testdata", "net", "exceptions.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	out := map[string]netException{}
+	sc := bufio.NewScanner(f)
+	for n := 1; sc.Scan(); n++ {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		bad := func() {
+			t.Fatalf("exceptions.txt line %d: want \"<mode> <16 hex digits> <quoted prefix> <reason>\", got %q", n, line)
+		}
+		fields := strings.SplitN(line, " ", 3)
+		if len(fields) < 3 || !slices.Contains(netModes, fields[0]) || len(fields[1]) != 16 {
+			bad()
+		}
+		quoted, err := strconv.QuotedPrefix(fields[2])
+		if err != nil {
+			bad()
+		}
+		prefix, _ := strconv.Unquote(quoted)
+		reason := strings.TrimSpace(strings.TrimPrefix(fields[2], quoted))
+		if reason == "" {
+			bad()
+		}
+		out[fields[0]+" "+fields[1]] = netException{fields[0], fields[1], prefix, reason}
+	}
+	if err := sc.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// netLoss says how now reads less than was recorded, or "" when it refuses at least as much and keeps every finding.
+func netLoss(was, now netResult) string {
+	var loss []string
+	if was.Decision == "deny" && now.Decision != "deny" {
+		loss = append(loss, fmt.Sprintf("main refused it (%s), now %s", was.Rule, now.Decision))
+	} else if was.Decision == "deny" && !was.Overridable && now.Overridable {
+		loss = append(loss, fmt.Sprintf("main refused it for good (%s), now an override releases it (%s)", was.Rule, now.Rule))
+	}
+	for _, f := range was.Findings {
+		if !slices.Contains(now.Findings, f) {
+			loss = append(loss, "lost finding "+f)
+		}
+	}
+	return strings.Join(loss, "; ")
+}
+
+// TestRecordedNetsArePresent reads the net of each of the three systems on every system: each is there, records
+// netCommit for its own system, and holds every net text, at least netMinRows rows.
+func TestRecordedNetsArePresent(t *testing.T) {
+	for _, goos := range []string{"windows", "linux", "darwin"} {
+		name := filepath.Join("testdata", "net", "net_"+goos+".jsonl.gz")
+		f, err := os.Open(name)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		head, rows, err := readNet(f)
+		f.Close()
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if head.Commit != netCommit || head.GOOS != goos || head.Texts != len(rows) || len(rows)*len(netModes) < netMinRows {
+			t.Errorf("%s: header %+v with %d rows, want commit %s, system %s, at least %d rows", name, head, len(rows)*len(netModes), netCommit, goos, netMinRows)
+		}
+	}
+}
+
+// TestRecordedNet reads every text of the recorded net as the code reads it now and fails when it refuses less than
+// main did, or loses a finding main had, for any row not listed in testdata/net/exceptions.txt. It adds nothing of
+// its own reading: the expected values are main's, recorded (see net_gen_test.go for how and from which commit).
+func TestRecordedNet(t *testing.T) {
+	f, err := os.Open(netFile())
+	if errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("no net is recorded for %s: generate %s from %s on this system (see net_gen_test.go)", runtime.GOOS, netFile(), netCommit)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	head, rows, err := readNet(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if head.Commit != netCommit || head.GOOS != runtime.GOOS || head.Texts != len(rows) {
+		t.Fatalf("net header %+v does not match commit %s, system %s, %d rows", head, netCommit, runtime.GOOS, len(rows))
+	}
+	if got := len(rows) * len(netModes); got < netMinRows {
+		t.Fatalf("the net holds %d rows, fewer than %d", got, netMinRows)
+	}
+	exceptions := readNetExceptions(t)
+	byID := map[string]string{}
+	for _, row := range rows {
+		byID[netTextID(row.Text)] = row.Text
+	}
+	for key, e := range exceptions {
+		if text, ok := byID[e.id]; !ok || netTextPrefix(text) != e.prefix {
+			t.Errorf("exceptions.txt lists %s with the prefix %q, which is not the start of that row's text %q", key, e.prefix, netTextPrefix(text))
+		}
+	}
+	root := netLayout(t)
+
+	type miss struct{ key, text, loss string }
+	var (
+		mu     sync.Mutex
+		misses []miss
+		used   = map[string]bool{}
+		wg     sync.WaitGroup
+	)
+	workers := max(1, runtime.GOMAXPROCS(0))
+	next := make(chan netRow)
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for row := range next {
+				if len(row.Results) != len(netModes) {
+					mu.Lock()
+					misses = append(misses, miss{"", row.Text, "row has the wrong number of readings"})
+					mu.Unlock()
+					continue
+				}
+				for i, m := range netModes {
+					loss := netLoss(row.Results[i], netRead(m, row.Text, root))
+					if loss == "" {
+						continue
+					}
+					key := m + " " + netTextID(row.Text)
+					mu.Lock()
+					if _, ok := exceptions[key]; ok {
+						used[key] = true
+					} else {
+						misses = append(misses, miss{key, row.Text, loss})
+					}
+					mu.Unlock()
+				}
+			}
+		}()
+	}
+	for _, row := range rows {
+		next <- row
+	}
+	close(next)
+	wg.Wait()
+
+	slices.SortFunc(misses, func(a, b miss) int { return strings.Compare(a.key, b.key) })
+	for i, m := range misses {
+		if i == 50 {
+			t.Errorf("... and %d more", len(misses)-50)
+			break
+		}
+		t.Errorf("%s %q: %s", m.key, m.text, m.loss)
+	}
+	for key, e := range exceptions {
+		if !used[key] {
+			t.Errorf("exceptions.txt lists %s %s (%s), but the code reads that row as main did: remove the line", e.mode, e.id, e.reason)
+		}
+	}
+	t.Logf("%d texts, %d rows checked against main at %s", len(rows), len(rows)*len(netModes), netCommit)
+}

@@ -1,0 +1,299 @@
+package policy
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/hive-controls/ops-kit/internal/paths"
+)
+
+// The added phase. This version judges more than main did (linked names, a second reading of a PowerShell "\" path,
+// the overrides folder itself, more writers, ext:: programs, settings main stopped before), and it may only add
+// findings to main's. So main's reading of a call runs first and alone, as main runs it: its resolver sees exactly
+// main's calls in main's order, with main's lookup cap and deadline. Each added judgement is queued with the state
+// the walk had at that point, and the queue runs after the whole call is read, with a resolver of its own (its own
+// Canonicalizers, memo, cap and deadline). Its findings come after main's, so main's reason for a refusal stays first.
+//
+// Where a path could not be resolved in full, judging it by its text alone may miss a link (main's resolver stops
+// after DefaultMaxLookups lookups, or at its deadline). So the added phase resolves again, on its own budget, every
+// write, link operand and guard-named operand of the call, and when it cannot finish one either, or reaches its own
+// cap on paths, the call is refused as too large to read (analysis-budget), never allowed.
+
+// addedMaxPaths caps the paths the added phase judges in one call, each once (judged); a path judged again
+// costs nothing. Past it a write or link operand left unjudged refuses the call. It is twice the 4,096 names
+// one glob lists at most (globOne), so a call that writes one full listing and names as many again is judged.
+const addedMaxPaths = 8192
+
+// addedMaxLookups caps the file-system lookups of one added Canonicalizer: two for each path the phase may judge, so
+// a call within addedMaxPaths is not stopped by it. A lookup costs about 45 µs on Windows (measured: 4,096 existing
+// names in 0.17–0.19 s) and less elsewhere. A variable only so that a test can make a resolution stop part way.
+var addedMaxLookups = 2 * addedMaxPaths
+
+// addedTimeout is the added phase's deadline: past it, the same rule as past the caps, with its own reason
+// (analysisTimeReason). It is the deadline main's own resolver has (paths.DefaultTimeout): the full cap of paths
+// takes about 0.4 s on an idle Windows machine, so the margin covers a disk or machine a few times slower. A variable
+// only so that a test can count judged paths without the clock deciding.
+var addedTimeout = paths.DefaultTimeout
+
+// analysisTimeReason is the reason of an analysis-budget refusal the added phase's deadline caused: the command may
+// be small, so the count refusals' text would mislead.
+const analysisTimeReason = "the command took too long for opskit to read in full (its limit is 1 second); split it into smaller commands, or run it yourself"
+
+// addedPhase is the state of the added phase for one decision.
+type addedPhase struct {
+	jobs []addedJob
+
+	canons         map[string]*paths.Canonicalizer
+	memo           *paths.Memo
+	deadline       time.Time
+	dataDirC       string
+	dataDirPartial bool                // the data directory could not be resolved in full
+	ovFolder       map[string][]string // the overrides folders' comparable forms, by working directory: resolved once
+
+	// mainRes holds main's finished resolutions (baseDir, path): the added phase reads them instead of looking again.
+	mainRes map[string]string
+	// globs holds the glob listings of the call, by pattern: main's are reused, not listed again.
+	globs map[string][]string
+
+	judged     map[judgedKey]judgedResult // (kind, place, path, state) already judged in the added phase
+	paths      int                        // paths judged
+	unfinished bool                       // a resolution of the judgement under way stopped at the cap or the deadline
+	refuse     bool                       // a write, link or guard-named operand could not be judged: the call is refused
+	late       bool                       // the deadline stopped a judgement or a resolution (analysisTimeReason)
+
+	// What the queued jobs changed of the walk's state, kept for the jobs after them.
+	moved, inDataDir, inApprovals bool
+}
+
+// addedJob is one queued judgement and the walk's state when it was queued.
+type addedJob struct {
+	run   func()
+	state walkState
+}
+
+// walkState is what of the walk's state a judgement reads.
+type walkState struct {
+	psSpell, noBraces, psNames, cwdMoved, cwdInDataDir, cwdInApprovals, psUnreadRefused bool
+}
+
+func (s *scan) walkState() walkState {
+	return walkState{s.psSpell, s.noBraces, s.psNames, s.cwdMoved, s.cwdInDataDir, s.cwdInApprovals, s.psUnreadRefused}
+}
+
+func (s *scan) setWalkState(w walkState) {
+	s.psSpell, s.noBraces, s.psNames, s.cwdMoved, s.cwdInDataDir, s.cwdInApprovals, s.psUnreadRefused =
+		w.psSpell, w.noBraces, w.psNames, w.cwdMoved, w.cwdInDataDir, w.cwdInApprovals, w.psUnreadRefused
+}
+
+func (s *scan) phase() *addedPhase {
+	if s.x == nil {
+		s.x = &addedPhase{mainRes: map[string]string{}, globs: map[string][]string{}}
+	}
+	return s.x
+}
+
+// later queues an added judgement; inside the added phase it runs at once.
+func (s *scan) later(run func()) {
+	if s.extra {
+		run()
+		return
+	}
+	x := s.phase()
+	x.jobs = append(x.jobs, addedJob{run: run, state: s.walkState()})
+}
+
+// runAdded runs the queued judgements after main's reading of the call, in the order they were queued.
+func (s *scan) runAdded() {
+	if s.x == nil || len(s.x.jobs) == 0 || s.overBudget {
+		return // a call over the analysis budget is refused already
+	}
+	x := s.x
+	x.canons, x.memo, x.deadline = map[string]*paths.Canonicalizer{}, paths.NewMemo(), time.Now().Add(addedTimeout)
+	x.judged, x.ovFolder = map[judgedKey]judgedResult{}, map[string][]string{}
+	s.extra = true
+	after := s.walkState()
+	for _, j := range x.jobs {
+		st := j.state
+		st.cwdMoved, st.cwdInDataDir, st.cwdInApprovals = st.cwdMoved || x.moved, st.cwdInDataDir || x.inDataDir, st.cwdInApprovals || x.inApprovals
+		s.setWalkState(st)
+		j.run()
+		x.moved, x.inDataDir, x.inApprovals = x.moved || s.cwdMoved, x.inDataDir || s.cwdInDataDir, x.inApprovals || s.cwdInApprovals
+		if s.stop() {
+			break
+		}
+	}
+	s.setWalkState(after)
+	s.extra = false
+	if x.refuse && !s.overBudget {
+		s.overBudget = true
+		reason := analysisBudgetReason
+		if x.late {
+			reason = analysisTimeReason
+		}
+		s.add(&ruleFinding{RuleID: ruleAnalysisBudget, Reason: reason})
+	}
+}
+
+// addedCanon is the added phase's Canonicalizer for baseDir.
+func (x *addedPhase) canon(baseDir string) *paths.Canonicalizer {
+	if c, ok := x.canons[baseDir]; ok {
+		return c
+	}
+	cwd := baseDir
+	if abs, err := filepath.Abs(cwd); err == nil && cwd != "" {
+		cwd = abs
+	}
+	home, _ := os.UserHomeDir()
+	c := paths.NewCanonicalizer(paths.Options{Cwd: cwd, Home: home, MaxLookups: addedMaxLookups, Deadline: x.deadline, Memo: x.memo})
+	x.canons[baseDir] = c
+	return c
+}
+
+// judgedResult is the outcome of one added judgement, kept for the same path judged again.
+type judgedResult struct {
+	what string
+	hit  bool
+}
+
+// judgedKey names one added judgement: its kind (the write's flags, or a read), the state it is read in, the working
+// directory and the path.
+type judgedKey struct {
+	kind, state   uint8
+	baseDir, path string
+}
+
+// key is the judged memo's key for a judgement of kind of p in the walk's present state.
+func (s *scan) key(kind uint8, baseDir, p string) judgedKey {
+	var st uint8
+	for i, f := range []bool{s.psSpell, s.noBraces, s.cwdMoved, s.cwdInDataDir, s.cwdInApprovals} {
+		if f {
+			st |= 1 << i
+		}
+	}
+	return judgedKey{kind, st, baseDir, p}
+}
+
+// judged runs the added judgement of one path once per key: a path judged before in the same state gives the same
+// result without being judged again. Past the phase's caps it judges nothing, and marks the call for refusal when
+// must is set; after a judgement that found nothing, a resolution it could not finish does the same. Once the call is
+// marked for refusal nothing more is judged (stop).
+func (s *scan) judged(k judgedKey, must bool, judge func() (string, bool)) (string, bool) {
+	x := s.x
+	if r, ok := x.judged[k]; ok {
+		return r.what, r.hit
+	}
+	if x.refuse {
+		return "", false
+	}
+	if x.paths >= addedMaxPaths || !time.Now().Before(x.deadline) {
+		x.refuse = x.refuse || must
+		x.late = x.late || must && x.paths < addedMaxPaths
+		return "", false
+	}
+	x.paths++
+	x.unfinished = false
+	what, hit := judge()
+	if !hit && x.unfinished && must {
+		x.refuse = true
+	}
+	x.judged[k] = judgedResult{what, hit}
+	return what, hit
+}
+
+// stop reports that the added phase need judge nothing more: the call is refused already.
+func (s *scan) stop() bool { return s.extra && (s.x.refuse || s.overBudget) }
+
+// addedWrite judges a write in the added phase, once per path and state; an operand it could not resolve in full,
+// or could not judge at all, refuses the call.
+func (s *scan) addedWrite(baseDir string, w written) (string, bool) {
+	return s.judged(s.writeKey(baseDir, w), true, func() (string, bool) { return s.judgeWrite(baseDir, w) })
+}
+
+// writeKey is the judged memo's key for a write judged in the added phase.
+func (s *scan) writeKey(baseDir string, w written) judgedKey {
+	var kind uint8 = 1 << 5
+	for i, f := range []bool{w.linked, w.makes, w.into, w.creates, w.expanded} {
+		if f {
+			kind |= 1 << i
+		}
+	}
+	return s.key(kind, baseDir, w.path)
+}
+
+// overCapByWords reports, before its writes are even listed, that a command that removes, moves or links each of its
+// operands names more distinct plain operands (no glob, no brace, no option) than the paths left under the cap, and
+// marks the call for refusal. Each such operand is a write of its own, so the cap is passed whatever the writes are;
+// one word is kept in hand for a destination.
+func (s *scan) overCapByWords(norm string, args []string) bool {
+	switch norm {
+	case "rm", "del", "erase", "rmdir", "rd", "unlink", "shred", "remove-item", "ri",
+		"mv", "move", "move-item", "mi", "ln", "link":
+	case "cp":
+		if !cpLinks(args) {
+			return false
+		}
+	default:
+		return false
+	}
+	left := addedMaxPaths - s.x.paths
+	if len(args) <= left+1 {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, a := range args {
+		if !strings.HasPrefix(a, "-") && !strings.ContainsAny(a, "*?[{") {
+			seen[a] = true
+		}
+	}
+	if len(seen) > left+1 {
+		s.x.refuse = true
+		return true
+	}
+	return false
+}
+
+// overCap reports, before any of them is judged, that the paths one command leaves to judge (each write, and each
+// guard-named read, not judged before in the call) would pass addedMaxPaths, and marks the call for refusal: the
+// refusal the cap would give after the work, given before it.
+func (s *scan) overCap(baseDir string, ws []written, reads []string) bool {
+	x := s.x
+	left := addedMaxPaths - x.paths
+	seen := map[judgedKey]bool{}
+	over := func(k judgedKey) bool {
+		if _, done := x.judged[k]; !done {
+			seen[k] = true
+		}
+		return len(seen) > left
+	}
+	for _, w := range ws {
+		if over(s.writeKey(baseDir, w)) {
+			x.refuse = true
+			return true
+		}
+	}
+	for _, p := range reads {
+		if readNamesGuard(p) && over(s.key(1<<6, baseDir, p)) {
+			x.refuse = true
+			return true
+		}
+	}
+	return false
+}
+
+// addedRead judges a read in the added phase. Only a guard-named operand reads a guard file (judgeReadAs): any other
+// is judged by its text alone, with no lookup and not counted; a guard-named one once per path and state, and one
+// that could not be resolved refuses the call.
+func (s *scan) addedRead(baseDir, p string) (string, bool) {
+	if !readNamesGuard(p) {
+		return s.judgeRead(baseDir, p)
+	}
+	return s.judged(s.key(1<<6, baseDir, p), true, func() (string, bool) { return s.judgeRead(baseDir, p) })
+}
+
+// readNamesGuard reports a read operand that can read a guard file: a guard file's name, or the override tokens'.
+func readNamesGuard(p string) bool {
+	_, named := guardNameOf(guardBase(p))
+	return named || strings.Contains(strings.ToLower(strings.ReplaceAll(p, `\`, "/")), ".opskit/override")
+}
