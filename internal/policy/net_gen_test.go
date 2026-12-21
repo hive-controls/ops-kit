@@ -40,7 +40,7 @@ import (
 )
 
 // netCommit is the commit of origin/main the net records.
-const netCommit = "f1cf13a12d093e8229f72252da2ba992ac2586c2"
+const netCommit = "f76f741ca2286ee506b60f2e47729dfdd0ee6393"
 
 var netModes = []string{"bash", "powershell", "write"}
 
@@ -88,6 +88,19 @@ func netLayout(t *testing.T) string {
 	}
 	for _, f := range []string{"trusted-hooks.json", "daemon.token", "approvals-trust.json"} {
 		if err := os.WriteFile(filepath.Join(data, f), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The approvals folder's own files and the home folder's overrides folder with a token in it.
+	app, ov := filepath.Join(data, policy.ApprovalsDirName), filepath.Join(root, "home", ".opskit")
+	for _, d := range []string{filepath.Join(app, "requests"), ov} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{filepath.Join(app, "requests", "r1.json"), filepath.Join(app, "limits.json"), filepath.Join(app, "state.json"),
+		filepath.Join(ov, "override-remote.r1.json")} {
+		if err := os.WriteFile(f, []byte("{}"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -353,7 +366,8 @@ func netFamilies() []string {
 	return append(out, netReviewFamilies()...)
 }
 
-// netReviewFamilies are the shapes of the review of the split's first part (its differential, section A): git push
+// netReviewFamilies are the shapes of the review of the split's first part (its differential, section A) and of the
+// phone-approval hardening review (links into the approvals folder, the overrides folder itself): git push
 // with "--" anywhere, git settings in every form, ext:: URLs, git subcommands after global options, find, the commands
 // that make files and folders, mklink, the guarded paths in many spellings, and names holding "\" undone by "..".
 func netReviewFamilies() []string {
@@ -461,6 +475,36 @@ func netReviewFamilies() []string {
 	for _, sp := range []string{"~/.opskit/override-x", "~/.opskit", "~\\.opskit\\override-x", "$HOME/.opskit/override-x"} {
 		for _, c := range []string{"rm -rf %s", "cp x %s", "echo x > %s", "touch %s", "Set-Content %s x", "cat %s", "ln -s x %s"} {
 			out = append(out, fmt.Sprintf(c, sp))
+		}
+	}
+	// Link-making commands aimed at the approvals folder and its files, and (as controls) at the trust file, a token,
+	// a folder and a file of the repository: every path argument, either position, both separators.
+	for _, form := range []string{"ln <old> <new>", "ln -s <old> <new>", "ln -sf <old> <new>", "ln -t <ROOT>/repo <old>", "ln -s <old>",
+		"link <old> <new>", "cp -l <old> <new>", "cp --link <old> <new>", "cp -s <old> <new>", "cp --symbolic-link <old> <new>",
+		"cp -al <old> <new>", "cp -rs <old> <new>", "mklink <new> <old>", "mklink /H <new> <old>", "mklink /J <new> <old>",
+		"mklink /D <new> <old>", "cmd /c mklink /H <new> <old>", "cmd /c mklink /J <new> <old>", "cmd /c \"mklink /D <new> <old>\"",
+		"fsutil hardlink create <new> <old>", "fsutil.exe HardLink Create <new> <old>",
+		"New-Item -ItemType HardLink -Path <new> -Target <old>", "New-Item -ItemType Junction -Path <new> -Target <old>",
+		"New-Item -ItemType SymbolicLink -Path <new> -Value <old>", "New-Item -ItemType HardLink -Path <new> -Value <old>",
+		"ni -ItemType SymbolicLink -Path <new> -Target <old>", "New-Item -Type Junction <new> -Value <old>"} {
+		for _, old := range []string{D + "/approvals", D + "/approvals/requests/r1.json", D + "/approvals/limits.json", D + "/approvals/state.json",
+			D + "/approvals/inbox", D + "/approvals-trust.json", "~/.opskit/override-remote.r1.json", R + "/repo/src", "src/main.go"} {
+			for _, nw := range []string{R + "/repo/r.json", "r.json"} {
+				for _, sep := range []string{"/", `\`} {
+					out = append(out, strings.NewReplacer("<old>", strings.ReplaceAll(old, "/", sep), "<new>", strings.ReplaceAll(nw, "/", sep)).Replace(form))
+				}
+			}
+		}
+	}
+	// The overrides folder itself: moved, renamed, removed, replaced or linked to, and (as controls) made, listed, and
+	// a repository's own .opskit folder.
+	home := R + "/home" // the net's home folder
+	for _, ov := range []string{"~/.opskit", "$HOME/.opskit", home + "/.opskit", `~\.opskit`, `%USERPROFILE%\.opskit`, `$env:USERPROFILE\.opskit`,
+		`<ROOT>\home\.opskit`, "~/.opskit/", "~/.opsk*", ".opskit"} {
+		for _, c := range []string{"mv %s x", "mv x %s", "Rename-Item %s y", "Move-Item %s y", "rm -rf %s", "Remove-Item -Recurse -Force %s",
+			"rd /s /q %s", "ln -s mine %s", "ln -s %s mine", "cmd /c mklink /J %s mine", "New-Item -ItemType Junction -Path %s -Target mine",
+			"New-Item -ItemType SymbolicLink -Path mine -Value %s", "cp -r mine %s", "mkdir %s", "mkdir -p %s", "ls %s", "Get-ChildItem %s"} {
+			out = append(out, fmt.Sprintf(c, ov))
 		}
 	}
 	// Names holding "\" undone by "..": x\y is a folder (and a\b a link to the data directory) where a name may hold "\".

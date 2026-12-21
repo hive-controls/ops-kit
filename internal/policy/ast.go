@@ -47,6 +47,7 @@ type scan struct {
 	scopeRoot string
 	dataDir   string // machine data directory, for guardFile
 	dataDirC  string // its comparable form, once resolved
+	overrides string // the overrides folder the call's tokens are read from (Request.OverridesDir), "" when not given
 	canons    map[string]*paths.Canonicalizer
 	psSpell   bool // the text being read is PowerShell's: a path holding "\" has two readings (pathReadings)
 	cwdMoved  bool // a cd or pushd ran earlier in the call: later relative paths have no known place

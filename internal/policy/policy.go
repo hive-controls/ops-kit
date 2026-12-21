@@ -159,6 +159,7 @@ func Decide(req Request) Decision {
 
 	sc := newScan(req.Policy, disabled, scopeRoot)
 	sc.dataDir = strings.TrimSpace(req.DataDir)
+	sc.overrides = strings.TrimSpace(req.OverridesDir)
 	sc.toolPaths(req.ToolName, req.Paths, baseDir)
 	for _, cmd := range append([]string{req.Command}, req.Commands...) {
 		if strings.TrimSpace(cmd) != "" {

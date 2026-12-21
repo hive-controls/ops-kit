@@ -938,7 +938,25 @@ func psArgs(name string, words []*psWord, env *psEnv) ([]string, []bool, psArgIn
 			info.names = append(info.names, v)
 		}
 	}
+	// New-Item -ItemType SymbolicLink, Junction or HardLink takes the link's target in -Value: a path, which the link
+	// leads writes to. It is handed to the rules after every other word, so a refusal of another word comes first.
+	linkItem := name == "new-item" && psNewItemMakesLink(words, env)
+	var linkTargets []*psWord
+	targetNext := false
 	for _, w := range words {
+		if targetNext && w.param == "" {
+			targetNext = false
+			linkTargets = append(linkTargets, w)
+		}
+		if linkItem && w.param != "" {
+			if p := strings.ToLower(strings.TrimPrefix(w.param, "-")); len(p) >= 2 && strings.HasPrefix("value", p) {
+				if w.value != nil {
+					linkTargets = append(linkTargets, w.value)
+				} else {
+					targetNext = true
+				}
+			}
+		}
 		if skipNext && w.param == "" {
 			skipNext, dropping = false, true
 			if naming {
@@ -1007,6 +1025,9 @@ func psArgs(name string, words []*psWord, env *psEnv) ([]string, []bool, psArgIn
 		}
 		valueAfter()
 	}
+	for _, w := range linkTargets {
+		operand(w)
+	}
 	if name == "remove-item" && whatIf {
 		var kept []string
 		var keptOK []bool
@@ -1019,6 +1040,30 @@ func psArgs(name string, words []*psWord, env *psEnv) ([]string, []bool, psArgIn
 		args, ok = kept, keptOK
 	}
 	return args, ok, info
+}
+
+// psNewItemMakesLink reports a New-Item whose -ItemType (or -Type) is SymbolicLink, Junction or HardLink, in any case.
+func psNewItemMakesLink(words []*psWord, env *psEnv) bool {
+	for i, w := range words {
+		p := strings.ToLower(strings.TrimPrefix(w.param, "-"))
+		if w.param == "" || len(p) < 2 || !strings.HasPrefix("itemtype", p) && !strings.HasPrefix("type", p) {
+			continue
+		}
+		v := w.value
+		if v == nil && i+1 < len(words) && words[i+1].param == "" {
+			v = words[i+1]
+		}
+		if v == nil {
+			continue
+		}
+		if t, ok := env.resolve(v); ok {
+			switch strings.ToLower(strings.TrimSpace(t)) {
+			case "symboliclink", "junction", "hardlink":
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // psStartProcessArgs spells Start-Process's words for startProcessCommand: parameters as "-name" followed by their
