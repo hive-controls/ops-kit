@@ -243,10 +243,12 @@ func (s *scan) canon(baseDir string) *paths.Canonicalizer {
 // text on a system where "\" does not separate names (Linux, macOS), the text with "\" read as "/". PowerShell's
 // own commands read "\" so there; a native program it runs gets the "\" as part of a name. Neither is known from
 // the text, so both are judged and every finding of each is kept. Text with no "\" has one reading. Every judge of
-// a path's text (judgeWrite, judgeRead, protectedDelete, noteCd, and expand's glob listing) goes through here; both
-// readings use the same Canonicalizer, so they share one analysis budget.
+// a path's text (judgeWrite, judgeRead, protectedDelete, noteCd, and expand's glob listing) goes through here. The
+// second reading is charged to the analysis budget as one more word, and its file-system lookups go through the
+// same Canonicalizer and memo, which charge them as the first reading's are (chargeLookups).
 func (s *scan) pathReadings(p string) []string {
 	if s.psSpell && runtime.GOOS != "windows" && strings.Contains(p, `\`) {
+		s.spend(psCostWord) // past the budget the call is refused; the readings are still judged, which can only add
 		return []string{p, strings.ReplaceAll(p, `\`, "/")}
 	}
 	return []string{p}
