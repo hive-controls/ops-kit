@@ -592,7 +592,7 @@ func (s *scan) guardFile(baseDir, p string, pos guardPosition) (string, bool) {
 		return "", false
 	}
 	if pos == guardRead {
-		return s.addedRead(baseDir, p)
+		return s.addedRead(baseDir, p, false)
 	}
 	first, second := s.expandNames(baseDir, p)
 	for _, e := range first {
@@ -1013,8 +1013,9 @@ func cpLinks(args []string) bool {
 	return false
 }
 
-// cpShortOptions are the letters of cp's short options a group may hold (cpLinks).
-const cpShortOptions = "abdfHiLlnPpRrsuvx"
+// cpShortOptions are the letters of cp's short options a group may hold (cpLinks): those that take no value. A group
+// holding -t or -S, which take one, is not read.
+const cpShortOptions = "abdfHiLlnPpRrsTuvxZ"
 
 // cpHardLinkTree reports a cp that makes hard links of a whole tree: -l or --link with -r, -R, -a, --recursive or
 // --archive, also inside a group of short options (-al, -rl) or cut to a prefix no other cp option starts with.
@@ -1240,24 +1241,24 @@ func (s *scan) localDir(baseDir, p string) bool {
 
 // guardArgs checks what a command writes and reads, and records the first guard file it touches.
 func (s *scan) guardArgs(norm string, args []string, baseDir string) {
-	finding := func(verb, what, arg string) {
+	finding := func(verb, what, arg string, listed bool) {
 		s.add(&ruleFinding{
 			RuleID:    ruleOverrideTamper,
 			Reason:    fmt.Sprintf("command %q %s %s %q", norm, verb, what, arg),
 			ActionKey: "override-tamper:" + norm,
-			Guidance:  guardGuidance,
+			Guidance:  writeGuidance(what, listed),
 		})
 	}
 	if !s.extra { // main's judgement, with main's resolver; the added one runs after main's whole reading (added.go)
 		for _, w := range s.writes(norm, args, baseDir) {
 			if what, ok := s.judgeWrite(baseDir, w); ok {
-				finding("writes", what, w.path)
+				finding("writes", what, w.path, w.expanded)
 				return
 			}
 		}
 		for _, a := range args {
 			if what, ok := s.judgeRead(baseDir, a); ok {
-				finding("reads", what, a)
+				finding("reads", what, a, false)
 				return
 			}
 		}
@@ -1277,7 +1278,8 @@ func (s *scan) guardArgs(norm string, args []string, baseDir string) {
 		return
 	}
 	ws := s.writes(norm, args, baseDir)
-	reads := s.inFull(baseDir, ws, append(append([]string(nil), args...), targets...))
+	reads := append(append([]string(nil), args...), targets...)
+	free := s.inFull(baseDir, ws, reads)
 	for _, w := range ws {
 		if w.second {
 			reads = append(reads, w.path)
@@ -1300,7 +1302,7 @@ func (s *scan) guardArgs(norm string, args []string, baseDir string) {
 			ws = append(ws, written{path: p, creates: true, linked: true, expanded: true, second: true})
 		}
 	}
-	if s.overCap(baseDir, ws, reads) {
+	if s.overCap(baseDir, ws, reads, free) {
 		return
 	}
 	for _, w := range ws {
@@ -1308,15 +1310,15 @@ func (s *scan) guardArgs(norm string, args []string, baseDir string) {
 			continue
 		}
 		if what, ok := s.addedWrite(baseDir, w); ok {
-			finding("writes", what, w.path)
+			finding("writes", what, w.path, w.expanded)
 			return
 		} else if s.stop() {
 			return
 		}
 	}
 	for _, a := range reads {
-		if what, ok := s.addedRead(baseDir, a); ok {
-			finding("reads", what, a)
+		if what, ok := s.addedRead(baseDir, a, free[a]); ok {
+			finding("reads", what, a, false)
 			return
 		} else if s.stop() {
 			return
@@ -1327,12 +1329,22 @@ func (s *scan) guardArgs(norm string, args []string, baseDir string) {
 			continue
 		}
 		if what, ok := s.addedWrite(baseDir, w); ok {
-			finding("links", what, w.path)
+			finding("links", what, w.path, w.expanded)
 			return
 		} else if s.stop() {
 			return
 		}
 	}
+}
+
+// writeGuidance is the guidance of a finding about what: for the overrides folder or the data directory itself listed
+// by a glob, what to do instead; else guardGuidance.
+func writeGuidance(what string, listed bool) string {
+	folder := map[string]string{"override token folder": "overrides folder", "data directory": "data directory"}[what]
+	if !listed || folder == "" {
+		return guardGuidance
+	}
+	return "the glob lists opskit's " + folder + ": name the folders you mean instead of the glob, or run the command yourself"
 }
 
 // readOnlyToolPrefixes start the names of file tools that only read, list or search (Read, Grep, read_file,

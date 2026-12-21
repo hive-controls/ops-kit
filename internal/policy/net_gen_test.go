@@ -98,7 +98,7 @@ func netLayout(t *testing.T) string {
 			}
 		}
 	}
-	for _, f := range []string{"trusted-hooks.json", "daemon.token", "approvals-trust.json"} {
+	for _, f := range []string{"trusted-hooks.json", "daemon.token", "approvals-trust.json", "Tx"} {
 		if err := os.WriteFile(filepath.Join(data, f), []byte("{}"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -763,6 +763,23 @@ func netFollowupFamilies() []string {
 			"git -C .. init %s", "git worktree add %s", "git worktree add -b feat %s main", "git worktree add --detach %s HEAD",
 			"git clone %s backup", "git -C %s status"} {
 			out = append(out, fmt.Sprintf(form, dst))
+		}
+	}
+	// A guard-named glob through a link to the data directory after 200 names that spend main's own resolver, with
+	// each writer: exact-case and case-variant spellings (Go's listing matches case, PowerShell does not), one of which
+	// Go lists a name for (the data directory's "Tx").
+	for _, pre := range []string{"rm -f " + words(200, "t%d") + "; ", "Remove-Item " + strings.ReplaceAll(words(200, "t%d"), " ", ",") + "; "} {
+		for _, form := range []string{"rm -rf %s", "mv %s build", "ln -s %s build", "cp -al %s build", "find %s -delete", "tar -xf x.tar -C %s",
+			"unzip x.zip -d %s", "mkdir %s", "Remove-Item -Recurse -Force %s", "Move-Item %s build", "New-Item %s"} {
+			for _, g := range []string{"k/lnk/trusted-hooks.jso?", "k/lnk/daemon.tok*", "k/lnk/t*", "k/lnk/TRUSTED-HOOKS.JSO?", "k/lnk/DAEMON.TOK*",
+				"k/lnk/Trusted-Hooks*", "k/lnk/DAEMON.TOKE?", "k/lnk/T*"} {
+				out = append(out, pre+fmt.Sprintf(form, g))
+			}
+			if strings.Contains(form, "Item") {
+				for _, g := range []string{`k\lnk\DAEMON.TOK*`, `k\lnk\TRUSTED-HOOKS.JSO?`, `k\lnk\T*`} {
+					out = append(out, pre+fmt.Sprintf(form, g))
+				}
+			}
 		}
 	}
 	return out

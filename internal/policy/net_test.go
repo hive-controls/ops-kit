@@ -36,6 +36,19 @@ func countOnly(was netResult) bool {
 	return was.Decision == "deny" && was.Rule == "analysis-budget" && !was.Overridable && slices.Equal(was.Findings, []string{"analysis-budget|"})
 }
 
+// countOnly accepts the count refusal alone: a row main refused by analysis-budget with another finding is not one.
+func TestCountOnlyAcceptsTheCountRefusalAlone(t *testing.T) {
+	alone := netResult{Decision: "deny", Rule: "analysis-budget", Findings: []string{"analysis-budget|"}}
+	if !countOnly(alone) {
+		t.Errorf("the count refusal alone: not accepted")
+	}
+	more := alone
+	more.Findings = []string{"analysis-budget|", "override-tamper|override-tamper:rm"}
+	if countOnly(more) {
+		t.Errorf("the count refusal with an override-tamper finding: accepted")
+	}
+}
+
 func netTextID(text string) string {
 	sum := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(sum[:])[:16]

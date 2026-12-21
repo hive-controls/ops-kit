@@ -50,6 +50,7 @@ func TestTwoFullListingsAreJudged(t *testing.T) {
 		refused bool
 	}{
 		{"4,096 + 4,095", DialectBash, "rm -rf a/* b/*", false},
+		{"4,096 + 4,095 and one more name", DialectBash, "rm -rf a/* b/*; rm -f x", false}, // the glob words are not counted
 		{"4,096 + 4,096", DialectBash, "rm -rf a/* c/*", false},
 		{"Remove-Item", DialectPowerShell, `Remove-Item -Recurse -Force a\*, build\*`, false},
 		{"three", DialectBash, "rm -rf a/*; rm -rf b/*; rm -rf c/*", true},
@@ -73,25 +74,24 @@ func addedPhaseScan(repo, data string) *scan {
 	return s
 }
 
-// inFull drops a glob word only when every name it lists is among the writes, from a listing that was not cut: a
-// removal's glob is dropped (each listed name is judged as a write), a copy's source glob is kept (cp only reads
-// it), and a removal's glob whose listing stopped at 4,096 names is kept, so a guard file past the cut is still found
-// by reading the word.
-func TestInFullDropsOnlyAGlobListedAndWrittenInFull(t *testing.T) {
+// inFull frees a glob word from the count only when every name it lists is among the writes, from a listing that was
+// not cut: a removal's glob is free (each listed name is judged as a write), a copy's source glob is counted (cp only
+// reads it), and a removal's glob whose listing stopped at 4,096 names is counted, so the cap still bounds the work
+// past the cut.
+func TestInFullFreesOnlyAGlobListedAndWrittenInFull(t *testing.T) {
 	repo, data := linkedGuardEnv(t)
-	check := func(name, norm string, args []string, kept bool) {
+	check := func(name, norm string, args []string, free bool) {
 		t.Helper()
 		s := addedPhaseScan(repo, data)
 		ws := s.writes(norm, args, repo)
-		got := s.inFull(repo, ws, []string{"lnk/*"})
-		if (len(got) == 1) != kept {
-			t.Errorf("%s: reads after inFull %q, want the glob word kept %v", name, got, kept)
+		if got := s.inFull(repo, ws, []string{"lnk/*"}); got["lnk/*"] != free {
+			t.Errorf("%s: free reads %v, want the glob word free %v", name, got, free)
 		}
 	}
-	check("rm", "rm", []string{"-rf", "lnk/*"}, false)
-	check("cp", "cp", []string{"-r", "lnk/*", "build"}, true)
+	check("rm", "rm", []string{"-rf", "lnk/*"}, true)
+	check("cp", "cp", []string{"-r", "lnk/*", "build"}, false)
 	fill(t, data, "a%04d", 4100) // 4,100 names that sort before the guard files: the listing stops before them
-	check("rm of a cut listing", "rm", []string{"-rf", "lnk/*"}, true)
+	check("rm of a cut listing", "rm", []string{"-rf", "lnk/*"}, false)
 }
 
 // A glob that can list a guard file is still refused, whoever finds it: a listed guard file judged as a write of the
@@ -116,6 +116,52 @@ func TestAGlobThatCanListAGuardFileIsStillJudged(t *testing.T) {
 	s := addedScan(DialectBash, "rm -rf "+pre+" lnk/*", repo, data)
 	if r := reasonOf(s, ruleOverrideTamper); !strings.Contains(r, "reads") || refusedBy(s, ruleAnalysisBudget) {
 		t.Errorf("cut listing: want override-tamper (reads), got %q (findings %v)", r, s.findings)
+	}
+}
+
+// A guard-named glob through a link to the data directory, after 200 names that spend main's own resolver, is still
+// read in the added phase and refused for good, even when every name Go's listing finds is also a write: Go's
+// listing matches case, PowerShell does not, and some writes (tar -C, unzip -d, mkdir) are judged more weakly than a
+// read. Only the word's count at the cap is dropped (inFull), never its judgement.
+func TestAGlobListedInFullIsStillReadAfterMainsResolverRanOut(t *testing.T) {
+	B, P := DialectBash, DialectPowerShell
+	for _, c := range []struct {
+		d               Dialect
+		text            string
+		tx, noApprovals bool
+	}{
+		{P, `Remove-Item lnk\TRUSTED-HOOKS.JSO?`, false, false},
+		{P, `Remove-Item -Force lnk\DAEMON.TOK*`, false, false},
+		{P, `Move-Item lnk\DAEMON.TOK* build`, false, false},
+		{P, `Remove-Item lnk\Trusted-Hooks*`, false, false},
+		{P, `New-Item lnk\DAEMON.TOKE?`, false, false},
+		{B, "rm -rf lnk/T*", true, false},
+		{B, "tar -xf x.tar -C lnk/trusted-hooks.jso?", false, false},
+		{B, "unzip x.zip -d lnk/*", false, true},
+		{B, "mkdir lnk/DAEMON.TOKE?", false, false},
+	} {
+		repo, data := linkedGuardEnv(t)
+		home := filepath.Join(filepath.Dir(repo), "home")
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		if c.tx {
+			if err := os.WriteFile(filepath.Join(data, "Tx"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if c.noApprovals {
+			if err := os.Remove(filepath.Join(data, ApprovalsDirName)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		pre, tool := "rm -f "+names(200, "t%d")+"; ", "Bash"
+		if c.d == P {
+			pre, tool = "Remove-Item "+strings.ReplaceAll(names(200, "t%d"), " ", ",")+"; ", "PowerShell"
+		}
+		res := Evaluate(Request{ToolName: tool, Command: pre + c.text, Dialect: c.d, Cwd: repo, RepoRoot: repo, DataDir: data})
+		if res.Decision != DecisionDeny || res.RuleID != ruleOverrideTamper || res.Overridable {
+			t.Errorf("%s <200> %s: want the permanent override-tamper refusal, got %s %s (%s)", tool, c.text, res.Decision, res.RuleID, res.Reason)
+		}
 	}
 }
 
