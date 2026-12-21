@@ -10,6 +10,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hive-controls/ops-kit/internal/formats"
+	"github.com/hive-controls/ops-kit/internal/paths"
 )
 
 // fill makes n empty files named format(i) in dir.
@@ -59,10 +62,40 @@ func TestTwoFullListingsAreJudged(t *testing.T) {
 	}
 }
 
-// A glob that can list a guard file is still judged for it. A listed guard file is judged as a write of the name
-// (rm), a copy's source glob is still a read (cp reads it), and a listing cut at 4,096 names keeps the word as a
-// read, so a guard file past the cut is found. main's resolver is spent by the names before the glob, so only the
-// added phase can follow the link.
+// addedPhaseScan is a scan in the added phase, as runAdded starts it, for one call's judgements.
+func addedPhaseScan(repo, data string) *scan {
+	s := newScan(formats.PolicyConfig{}, effectiveDisabledRules(nil), repo)
+	s.dataDir = data
+	x := s.phase()
+	x.canons, x.memo, x.deadline = map[string]*paths.Canonicalizer{}, paths.NewMemo(), time.Now().Add(time.Hour)
+	x.judged, x.ovFolder = map[judgedKey]judgedResult{}, map[string][]string{}
+	s.extra = true
+	return s
+}
+
+// inFull drops a glob word only when every name it lists is among the writes, from a listing that was not cut: a
+// removal's glob is dropped (each listed name is judged as a write), a copy's source glob is kept (cp only reads
+// it), and a removal's glob whose listing stopped at 4,096 names is kept, so a guard file past the cut is still found
+// by reading the word.
+func TestInFullDropsOnlyAGlobListedAndWrittenInFull(t *testing.T) {
+	repo, data := linkedGuardEnv(t)
+	check := func(name, norm string, args []string, kept bool) {
+		t.Helper()
+		s := addedPhaseScan(repo, data)
+		ws := s.writes(norm, args, repo)
+		got := s.inFull(repo, ws, []string{"lnk/*"})
+		if (len(got) == 1) != kept {
+			t.Errorf("%s: reads after inFull %q, want the glob word kept %v", name, got, kept)
+		}
+	}
+	check("rm", "rm", []string{"-rf", "lnk/*"}, false)
+	check("cp", "cp", []string{"-r", "lnk/*", "build"}, true)
+	fill(t, data, "a%04d", 4100) // 4,100 names that sort before the guard files: the listing stops before them
+	check("rm of a cut listing", "rm", []string{"-rf", "lnk/*"}, true)
+}
+
+// A glob that can list a guard file is still refused, whoever finds it: a listed guard file judged as a write of the
+// name (rm), a copy's source glob read (cp), and a listing cut at 4,096 names, past which the guard files lie.
 func TestAGlobThatCanListAGuardFileIsStillJudged(t *testing.T) {
 	was := addedTimeout
 	addedTimeout = time.Hour
