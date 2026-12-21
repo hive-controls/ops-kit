@@ -94,7 +94,7 @@ jobs:
           OPSKIT_CONFIG_DIR: ${{ runner.temp }}/oc
           OPSKIT_DATA_DIR: ${{ runner.temp }}/od
         run: |
-          set -uo pipefail
+          set +e -uo pipefail # a caught break makes go test fail: that must not end the script
           git checkout -q --detach "$BREAK_COMMIT"
           echo "HEAD: $(git rev-parse HEAD)"
           go test -count=1 ./internal/policy/ ./internal/paths/ || { echo "BASELINE FAILED"; exit 1; }
