@@ -271,6 +271,8 @@ sequenceDiagram
     DM->>SV: POST /v1/approvals/{id}/status consumed
 ```
 
+The diagram's "optional notification (no authority)" is the Cockpit's web push: what it carries is in the owner's [decision O6](#the-owners-decisions-2026-12-21), and the threats it adds are in the amendment's [threat table](#threats-and-answers).
+
 ---
 
 ## Residual Risk — "What You See Is What You Sign"
@@ -479,6 +481,14 @@ Which harnesses can take part:
 | Prompt fatigue | Nothing | One pending request per machine; 10 an hour per machine; a 15-minute cooldown after a refusal; a passkey unlock for every approval; no batch | A person who taps without reading |
 | Wrong or hostile server | It can delay, refuse to deliver, and show false text for the one real pending request. With session starts or relay turns on, it can start or prompt a session, which is offered like any other (O4), have it try a command the owner listed, and show false text for that one pending request | It cannot invent a request (V1), cannot sign, and cannot swap the request under the tap (one pending). The machine checks everything. | It can **mislabel**, as the residual-risk section describes. What still stands between it and an approval is the owner's list of rules (O5), the limits (one pending request, 10 an hour, the cooldown after a refusal) and the person reading the request before the passkey unlock. See the sentence below and O1 and O4. |
 | Network attacker | Nothing | TLS; the signature binds origin and RP ID (V6, V7) | Denial of service |
+| Push service (the browser maker's), with web push on | When each request arrives; the server's address, its public key and its contact (`--web-push-contact`, by default the public origin); the device's subscription | The push is encrypted for the browser (RFC 8291) and padded to one size; it carries the request id, the expiry and the machine id, and no command, repository, folder or approval code; a push grants nothing | Timing metadata. It can delay or drop a push, and then the owner is not told (the Approvals nav dot still shows on the page). |
+| Stolen push subscription (a backup, the database) | Nothing, without the server key | The push service refuses a message not signed by the key the subscription was made with (RFC 8292) | The server key is derived from the session key, so with the session key too: notifications on the owner's devices (noise, lures), and still no approval. With a new session key the server removes every subscription at start, and each browser drops its old one the next time its Approvals view opens. |
+| Hijacked Cockpit, with web push on | Reach and timing: it serves the service worker, so it can show any text on the owner's devices at any hour and bring up its own page on a tap | It still cannot invent a request (V1), sign, or swap the one pending request (A7); a notification has no buttons and approves nothing | Timed lures towards the one real pending request, shown with false text: the mislabelling of the residual-risk section (O1), now with timing. Web push is **not** an out-of-band channel. |
+| Stolen session or login secret, with web push on | It can add its own device, and so learn when requests arrive, or remove the owner's devices | The device routes are person-only; a device it adds is told nothing the queue does not already show; a removed device is gone from the device list | Silencing: the owner is not told until they look. After changing the login secret, run `ops-cockpit web-push forget --all` and turn notifications on again on each device. |
+| Request forgery through the push endpoint (the browser hands the server the URL to call) | A person-tier caller can make the server send small encrypted POSTs to a public HTTPS host on port 443 | The URL must be `https` on port 443 with a DNS name as its host; when the socket connects, the address must be public unicast and outside the server's own networks; no redirects, no proxy; at most 10 devices; the page's device list shows a fixed failure word, never the push service's HTTP status | Small POSTs to at most 10 public hosts: one for each request a machine uploads, plus test pushes (one per device every 30 seconds, at most 10 a minute for the whole server, `429` beyond). A public address range routed to the server's network other than through one of its interfaces is not refused; an egress firewall closes that. |
+| Hostile agent, through its machine | It chooses when the owner's phone buzzes, by causing real blocked commands | Fixed text, with only the machine id; a push only for a new pending request; one pending request per machine, ten an hour, the 15-minute cooldown after a refusal | Fatigue at night. Use the phone's own focus or do-not-disturb settings. |
+| Stolen admin token, with web push on | No push | Only a request uploaded with a machine token is pushed | Nothing beyond the "Stolen admin token" row |
+| Someone who sees the lock screen | That a request is waiting, when it expires, and the machine id after the fixed label "From machine:" | The text is fixed: no command, repository, folder, approval code or label | That a request exists, and which machine id asked |
 
 **The sentence for the owner:** *The Cockpit cannot approve anything by itself, but you must trust it to show you the true command. A Cockpit that has been taken over could show you a harmless command while you approve the real pending one.* What that means in each deployment shape of the Cockpit's deployment guide:
 
@@ -487,6 +497,8 @@ Which harnesses can take part:
 - **C. A public host:** you trust that host **and every proxy or tunnel that terminates TLS in front of it**, because they serve the page you approve on.
 
 A passkey needs a DNS name and a certificate that browsers trust. In shape B that can be the mesh VPN's name; in shape C it is the public name.
+
+**Web push (O6) adds no authority.** A notification grants nothing and has no buttons: a tap only opens the Approvals view, where approving still needs the whole command on screen and the passkey unlock. Web push is **not** an out-of-band channel: the service worker that writes the notification is served by the Cockpit itself, so it does not narrow "what you see is what you sign", and that row of the residual-risk table stays as it is.
 
 ### Contract 1.9, in shape only
 
@@ -544,7 +556,7 @@ Open Questions 6 (token custody) and 7 (quorum) are unchanged and stay out of sc
 - **O3, (a):** enrolment is trust on first use.
 - **O4, (c):** every session is offered, the ones the daemon launched (a session start or a relay turn) included. The daemon still marks the sessions it launches (`OPSKIT_DAEMON_SESSION`); the mark is a fact about the session, recorded in the local request record and its audit line, and never a reason to refuse. The upload of contract 1.10 has no field that can carry it, so the phone screen does not show it; that would be a contract change, decided separately. What this costs is in the threat table's "Wrong or hostile server" row and in the residual-risk section.
 - **O5, (a):** no rule may be phone-approved until the owner lists it, per machine.
-- **O6, (b):** a browser push notification before the live test, as its own design.
+- **O6, (b):** a browser push notification before the live test, as its own design. As built in the Cockpit, web push is off unless the server is started with `--web-push`, which needs `--approvals`; then the server sends one encrypted push to each subscribed browser when a request that a machine uploaded with its own token is stored pending. The push carries the request id, the expiry and the machine id, never the command, repository, folder or approval code, and a tap only opens the Approvals view: a notification approves nothing (the [threat table](#threats-and-answers) has its rows). The Cockpit's [`docs/reference.md`](https://github.com/hive-controls/ops-cockpit/blob/main/docs/reference.md) describes its routes, flags and limits, and its [`SECURITY.md`](https://github.com/hive-controls/ops-cockpit/blob/main/SECURITY.md) is where the Cockpit states its security limits.
 - **O7, (a):** the RP ID is the exact Cockpit host.
 
 ### Not verified (ASSUMED)
