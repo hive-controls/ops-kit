@@ -48,7 +48,21 @@ type scan struct {
 	dataDir   string // machine data directory, for guardFile
 	dataDirC  string // its comparable form, once resolved
 	canons    map[string]*paths.Canonicalizer
-	cwdMoved  bool // a cd or pushd ran earlier in the call: later relative paths have no known place
+	psSpell   bool // the text being read is PowerShell's: "\" separates names on every system (canon)
+	cwdMoved  bool // a cd or pushd ran earlier in the call: later relative paths have no known place by their text
+	// tr follows the folders the current text may have moved to (cwd.go), nil before its first cd; at is the folder
+	// a command is being judged in ("": the text's own reading). cdDirect is the call being judged when it is a cd
+	// at the text's top level; cdFuzzy counts the enclosing parts that are not followed exactly (pipelines,
+	// background and negated statements); cdNoExact: the text changed what a cd does; cdPending are folders it
+	// named for a cd (CDPATH and the like) before the tracker was made. noCwdTracking switches the following off
+	// (tests only: the text's own reading alone).
+	tr            *cwdTrack
+	at            string
+	cdDirect      any
+	cdFuzzy       int
+	cdNoExact     bool
+	cdPending     []string
+	noCwdTracking bool
 	// cwdInApprovals: a cd earlier in the call went into the approvals folder (or may have): every later write whose
 	// place is not known is refused.
 	cwdInApprovals bool
@@ -98,6 +112,9 @@ func (s *scan) addAll(fs []*ruleFinding) {
 }
 
 func (s *scan) evalShell(command string, env map[string]string, depth int, baseDir string) {
+	prevSpell := s.psSpell
+	s.psSpell = false
+	defer func() { s.psSpell = prevSpell }()
 	if depth > maxASTDepth {
 		s.add(&ruleFinding{
 			RuleID:    "indirect-shell-exec",
@@ -159,6 +176,18 @@ func (s *scan) walkStmt(stmt *syntax.Stmt, env map[string]string, depth int, bas
 		return
 	}
 
+	// A cd in a negated or background statement is not followed exactly; a background statement runs in a subshell,
+	// so after it the shell is where it was (cwd.go).
+	if stmt.Negated || stmt.Background {
+		s.cdFuzzy++
+		saved := s.cdSaved()
+		defer func() {
+			s.cdFuzzy--
+			if stmt.Background {
+				s.cdBack(saved)
+			}
+		}()
+	}
 	// Inspect all I/O redirections (< .env, > .git/hooks/pre-commit, 2> ~/.opskit/override, <<< / <<EOF).
 	for _, redir := range stmt.Redirs {
 		s.inspectWordSubstitutions(redir.Word, env, depth+1, baseDir)
@@ -198,14 +227,16 @@ func (s *scan) walkStmt(stmt *syntax.Stmt, env map[string]string, depth int, bas
 // checkRedirTarget judges the target of a redirection. A word that cannot be resolved is judged by its literal
 // text for the guard's files, as an argument is; a secret file only when it resolved.
 func (s *scan) checkRedirTarget(baseDir, target string, ok bool, pos guardPosition) {
-	if what, hit := s.guardFile(baseDir, target, pos); hit {
-		s.add(&ruleFinding{
-			RuleID:    ruleOverrideTamper,
-			Reason:    fmt.Sprintf("shell redirection targets %s %q", what, target),
-			ActionKey: "override-tamper:redir",
-			Guidance:  guardGuidance,
-		})
-	}
+	s.atPlaces(baseDir, 1, func(dir string, _ func(string) string) {
+		if what, hit := s.guardFile(dir, target, pos); hit {
+			s.add(&ruleFinding{
+				RuleID:    ruleOverrideTamper,
+				Reason:    fmt.Sprintf("shell redirection targets %s %q", what, target),
+				ActionKey: "override-tamper:redir",
+				Guidance:  guardGuidance,
+			})
+		}
+	})
 	if ok && isSecretTargetMemo(s.lookups(), baseDir, target, s.pol.ExtraSecretPaths) {
 		s.add(&ruleFinding{
 			RuleID:    ruleSecretFileAccess,
@@ -230,6 +261,8 @@ func (s *scan) walkCmd(cmd syntax.Command, env map[string]string, depth int, bas
 			// A pipeline is read once, at its outermost |: its stages left to right. A download in one stage flows
 			// on to every later stage, so a later shell runs it.
 			stages = pipeStages(c)
+			s.cdFuzzy++ // a cd in a pipeline stage is not followed exactly
+			defer func() { s.cdFuzzy-- }()
 			fetched := false
 			for _, st := range stages {
 				s.pipeStages++
@@ -244,13 +277,26 @@ func (s *scan) walkCmd(cmd syntax.Command, env map[string]string, depth int, bas
 				fetched = fetched || ok && networkFetchCommands[name]
 			}
 		}
+		if c.Op == syntax.AndStmt {
+			// y in "x && y" runs only when x succeeded: after a cd followed exactly, only where it led. What follows
+			// the list may also run where x stopped.
+			s.walkStmt(c.X, env, depth-1, baseDir)
+			afterX := s.cdSaved()
+			s.cdLed(lastCall(c.X))
+			s.walkStmt(c.Y, env, depth-1, baseDir)
+			s.cdJoin(afterX)
+			return
+		}
 		for _, st := range stages {
 			s.walkStmt(st, env, depth-1, baseDir)
 		}
 	case *syntax.Subshell:
+		// A cd in a subshell does not move the shell that started it.
+		saved := s.cdSaved()
 		for _, st := range c.Stmts {
 			s.walkStmt(st, copyEnv(env), depth+1, baseDir)
 		}
+		s.cdBack(saved)
 	case *syntax.Block:
 		for _, st := range c.Stmts {
 			s.walkStmt(st, env, depth+1, baseDir)
@@ -275,9 +321,14 @@ func (s *scan) walkCmd(cmd syntax.Command, env map[string]string, depth int, bas
 		if wi, ok := c.Loop.(*syntax.WordIter); ok && wi != nil && wi.Name != nil {
 			loopEnv := copyEnv(env)
 			bound := false
+			if len(wi.Items) == 0 {
+				s.cdVar(wi.Name.Value, "", false) // "for HOME; do": the positional parameters
+			}
 			for _, item := range wi.Items {
 				s.inspectWordSubstitutions(item, env, depth+1, baseDir)
-				if val, okVal := resolveWord(item, env); okVal {
+				val, okVal := resolveWord(item, env)
+				s.cdVar(wi.Name.Value, val, okVal)
+				if okVal {
 					iterEnv := copyEnv(env)
 					iterEnv[wi.Name.Value] = val
 					bound = true
@@ -304,6 +355,9 @@ func (s *scan) walkCmd(cmd syntax.Command, env map[string]string, depth int, bas
 			}
 		}
 	case *syntax.FuncDecl:
+		if c.Name != nil {
+			s.cdShadow(c.Name.Value)
+		}
 		s.walkStmt(c.Body, copyEnv(env), depth+1, baseDir)
 	case *syntax.TimeClause:
 		s.walkStmt(c.Stmt, env, depth+1, baseDir)
@@ -311,11 +365,26 @@ func (s *scan) walkCmd(cmd syntax.Command, env map[string]string, depth int, bas
 		s.walkStmt(c.Stmt, env, depth+1, baseDir)
 	case *syntax.DeclClause:
 		for _, a := range c.Args {
+			if a.Name != nil {
+				val, ok := "", false
+				if a.Value != nil {
+					val, ok = resolveWord(a.Value, env)
+				}
+				s.cdVar(a.Name.Value, val, ok) // export HOME=..., declare CDPATH, local OLDPWD
+			} else if a.Value != nil {
+				if w, ok := resolveWord(a.Value, env); ok {
+					name, val, _ := strings.Cut(w, "=")
+					s.cdVar(name, val, true) // declare "$x" spelled out: export "CDPATH=..."
+				}
+			}
 			if a.Value != nil {
 				s.inspectWordSubstitutions(a.Value, env, depth+1, baseDir)
 				s.programVar(a, env, depth, baseDir)
 				if val, ok := resolveWord(a.Value, env); ok && a.Name != nil {
 					env[a.Name.Value] = val
+					delete(env, spelledKey(a.Name.Value))
+				} else if a.Name != nil {
+					keepSpelling(env, a.Name.Value, val)
 				}
 			}
 		}
@@ -329,14 +398,23 @@ func (s *scan) evalCallExpr(call *syntax.CallExpr, env map[string]string, depth 
 			s.inspectWordSubstitutions(a.Value, env, depth+1, baseDir)
 			s.programVar(a, env, depth, baseDir)
 		}
+		if a.Name != nil {
+			val, ok := "", a.Value == nil
+			if a.Value != nil {
+				val, ok = resolveWord(a.Value, env)
+			}
+			s.cdVar(a.Name.Value, val, ok) // CDPATH=... cd x, HOME=..., PWD=...
+		}
 		if a.Name != nil && a.Value != nil {
 			if val, ok := resolveWord(a.Value, env); ok {
 				localAssigns[a.Name.Value] = val
 				if len(call.Args) == 0 {
 					env[a.Name.Value] = val
+					delete(env, spelledKey(a.Name.Value))
 				}
 			} else if len(call.Args) == 0 {
 				delete(env, a.Name.Value)
+				keepSpelling(env, a.Name.Value, val)
 			}
 		}
 	}
@@ -365,7 +443,30 @@ func (s *scan) evalCallExpr(call *syntax.CallExpr, env map[string]string, depth 
 		return
 	}
 
+	// A cd that is a statement of the text's own top level (depth 2: the text's list, or an && / || chain of it, read
+	// at the same level) is followed exactly; any other is not (cwd.go).
+	if depth == 2 && s.cdFuzzy == 0 && cwdCommands[normalizeCommandName(resolvedArgs[0])] {
+		s.cdDirect = call
+	}
 	s.evalUnwrappedCommand(resolvedArgs[0], resolvedArgs[1:], argOK[1:], localAssigns, env, depth, baseDir)
+	s.cdDirect = nil
+}
+
+// lastCall is the call whose success x's success means: x itself when it is a simple command, the right side of an
+// "&&" chain, nil for anything else (a negated or background statement, ||, a pipeline, a compound command).
+func lastCall(x *syntax.Stmt) any {
+	if x == nil || x.Negated || x.Background {
+		return nil
+	}
+	switch c := x.Cmd.(type) {
+	case *syntax.CallExpr:
+		return c
+	case *syntax.BinaryCmd:
+		if c.Op == syntax.AndStmt {
+			return lastCall(c.Y)
+		}
+	}
+	return nil
 }
 
 func (s *scan) evalUnwrappedCommand(cmdName string, args []string, argOK []bool, assigns, env map[string]string, depth int, baseDir string) {
@@ -723,16 +824,20 @@ func (s *scan) inspectWordSubstitutions(word *syntax.Word, env map[string]string
 	if word == nil {
 		return
 	}
+	// A command substitution runs in a subshell: a cd in it does not move the command it is part of.
+	sub := func(stmts []*syntax.Stmt) {
+		saved := s.cdSaved()
+		for _, st := range stmts {
+			s.walkStmt(st, copyEnv(env), depth+1, baseDir)
+		}
+		s.cdBack(saved)
+	}
 	for _, part := range word.Parts {
 		switch p := part.(type) {
 		case *syntax.CmdSubst:
-			for _, st := range p.Stmts {
-				s.walkStmt(st, copyEnv(env), depth+1, baseDir)
-			}
+			sub(p.Stmts)
 		case *syntax.ProcSubst:
-			for _, st := range p.Stmts {
-				s.walkStmt(st, copyEnv(env), depth+1, baseDir)
-			}
+			sub(p.Stmts)
 		case *syntax.DblQuoted:
 			s.inspectWordSubstitutions(&syntax.Word{Parts: p.Parts}, env, depth, baseDir)
 		case *syntax.ParamExp:
@@ -783,6 +888,9 @@ func resolveWordPart(part syntax.WordPart, env map[string]string) (string, bool)
 			if val, ok := env[name]; ok && p.Slice == nil && p.Repl == nil && p.Exp == nil {
 				return val, true
 			}
+			if val, ok := env[spelledKey(name)]; ok && p.Slice == nil && p.Repl == nil && p.Exp == nil {
+				return val, false // still not known, but spelled as the ops-kit folder variable it holds
+			}
 			// Preserve $HOME / $USERPROFILE syntax when unset so destructive-fs detects $HOME targets.
 			if name == "HOME" || name == "USERPROFILE" {
 				return "$" + name, true
@@ -807,6 +915,19 @@ func resolveWordPart(part syntax.WordPart, env map[string]string) (string, bool)
 		return "", false
 	default:
 		return "", false
+	}
+}
+
+// spelledKey is where env keeps the spelling of a variable whose value is not known but starts with a variable that
+// locates ops-kit's folders (D=$OPSKIT_DATA_DIR): "$D/approvals" is then judged as "$OPSKIT_DATA_DIR/approvals".
+func spelledKey(name string) string { return "\x00spelled:" + name }
+
+// keepSpelling records the spelling of name's value when it is not known and starts with such a variable, and
+// forgets any earlier one.
+func keepSpelling(env map[string]string, name, spelled string) {
+	delete(env, spelledKey(name))
+	if spellsDirVar(spelled) {
+		env[spelledKey(name)] = spelled
 	}
 }
 

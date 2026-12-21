@@ -40,6 +40,9 @@ type Options struct {
 	// GOOS names the system whose path spelling is read; "" for the running one. A test sets it to read another
 	// system's spellings; only the running system's file system can then be looked at.
 	GOOS string
+	// Backslash makes "\" separate names as "/" does, on every system: PowerShell's spelling, which reads
+	// "dir\file" as "dir/file" on Linux and macOS too. Windows spelling always does.
+	Backslash bool
 	// Cwd joins relative paths. It must itself be absolute; "" means a relative path is not understood.
 	Cwd string
 	// Home is what a leading "~" and "~/" mean. "" means "~" is not understood. Variables are not expanded here: a
@@ -146,15 +149,16 @@ func (r Resolution) Understood() bool { return r.Reason == ReasonNone }
 //
 // A Canonicalizer is not safe for concurrent use.
 type Canonicalizer struct {
-	goos     string
-	win      bool
-	cwd      spelled
-	cwdProb  *problem
-	hasCwd   bool
-	home     string
-	limit    int
-	deadline time.Time
-	fs       fsOps
+	goos      string
+	win       bool
+	backslash bool // Options.Backslash
+	cwd       spelled
+	cwdProb   *problem
+	hasCwd    bool
+	home      string
+	limit     int
+	deadline  time.Time
+	fs        fsOps
 
 	lookups atomic.Int64 // distinct lookups charged
 
@@ -181,7 +185,7 @@ type linkMemo struct {
 func NewCanonicalizer(o Options) *Canonicalizer { return newCanonicalizer(o, nativeFS()) }
 
 func newCanonicalizer(o Options, ops fsOps) *Canonicalizer {
-	c := &Canonicalizer{goos: o.GOOS, home: o.Home, limit: o.MaxLookups, deadline: o.Deadline, fs: ops, memo: o.Memo}
+	c := &Canonicalizer{goos: o.GOOS, backslash: o.Backslash, home: o.Home, limit: o.MaxLookups, deadline: o.Deadline, fs: ops, memo: o.Memo}
 	if c.memo == nil {
 		c.memo = NewMemo()
 	}
@@ -252,8 +256,12 @@ func (c *Canonicalizer) Canonicalize(p string) Resolution {
 	}
 }
 
-// expand reads a leading "~" out of p.
+// expand reads a leading "~" out of p, and with Options.Backslash reads "\" as "/". Every spelling of a path's text
+// starts here.
 func (c *Canonicalizer) expand(p string) (string, *problem) {
+	if c.backslash && !c.win {
+		p = strings.ReplaceAll(p, `\`, "/")
+	}
 	if p == "" || p[0] != '~' {
 		return p, nil
 	}
@@ -308,6 +316,24 @@ func (c *Canonicalizer) spellAbs(p string) (spelled, *problem) {
 		}
 	}
 	return c.absolutize(sp)
+}
+
+// Folder is the folder a shell's cd to p leads to from the working directory: p spelled as Canonicalize spells it
+// (separators, the MSYS and WSL drive forms, "~", the Windows name rules), joined to the working directory, with
+// ".." applied by name as cd does by default, and no lookup. Case is kept, and a drive's root ends in a slash
+// ("c:/"). ok is false when p cannot be read as an absolute folder (a "~user", a drive-relative path, a name the
+// Windows rules reject, no working directory).
+func (c *Canonicalizer) Folder(p string) (string, bool) {
+	sp, prob := c.spellAbs(p)
+	if prob != nil || !sp.rooted {
+		return "", false
+	}
+	sp.comps = cleanDotDot(sp.comps)
+	f := sp.join()
+	if sp.vol != "" && len(sp.comps) == 0 {
+		f += "/"
+	}
+	return f, true
 }
 
 // lexical is p's spelling without a lookup, as well as it can be read; for a path that is not understood before

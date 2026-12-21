@@ -93,13 +93,18 @@ func matchesExtraSecret(candidate string, extraSecrets []string) bool {
 func (s *scan) commandRules(cmd string, args []string, argOK []bool, assigns map[string]string, baseDir string) {
 	norm := normalizeCommandName(cmd)
 
-	// The guard's own files, judged by the names the command writes and where (guardfiles.go).
+	// The guard's own files, judged by the names the command writes and where (guardfiles.go): in the text's own
+	// reading, and in each folder its cd chain may have led to (cwd.go).
+	direct := s.cdDirect
+	s.cdDirect = nil
 	if cwdCommands[norm] {
 		s.noteCd(args, baseDir)
+		s.moveCwd(norm, args, argOK, direct, baseDir)
 		s.cwdMoved = true
 	}
+	s.cdRedefined(norm, args, assigns, baseDir)
 	// override-tamper and secret-file-access are the permanent floor (see registry.go): never gated by `disabled`.
-	s.guardArgs(norm, args, baseDir)
+	s.atPlaces(baseDir, len(args), func(dir string, _ func(string) string) { s.guardArgs(norm, args, dir) })
 
 	// The commands that grant what the floor withholds are for a person at their own terminal, never for an
 	// agent tool call (permanent, like the tokens they write).
@@ -139,7 +144,11 @@ secretLoop:
 
 	// Check destructive filesystem removal or formatting.
 	if !s.disabled["destructive-fs"] {
-		s.addAll(evaluateDestructiveFS(norm, args, baseDir, s.scopeRoot, func(t string) bool { return s.protectedDelete(baseDir, t) }))
+		// Judged in the text's own reading and in each folder the command may run in; the action key binds that
+		// folder (placedTarget).
+		s.atPlaces(baseDir, len(args), func(dir string, keyOf func(string) string) {
+			s.addAll(evaluateDestructiveFS(norm, args, dir, s.scopeRoot, func(t string) bool { return s.protectedDelete(dir, t) }, keyOf))
+		})
 		if s.psNames && psFormatCommands[norm] {
 			s.add(formattingFinding(norm))
 		}
@@ -149,6 +158,17 @@ secretLoop:
 	if norm == "git" {
 		s.addAll(evaluateGitCommand(args, assigns, s.pol, s.disabled))
 		for _, g := range gitSettings(args) {
+			known := g.at >= len(argOK) || argOK[g.at]
+			// url.<base>.insteadOf and pushInsteadOf rewrite a remote's URL to <base>: an ext:: base runs its program.
+			if base, ok := gitInsteadOfExt(g.name); ok {
+				s.runsProgram("ext::", extCommand(base), known, nil, 0, baseDir)
+			}
+			if g.fromEnv {
+				continue // --config-env: the value is an environment variable's, not in the text
+			}
+			if reason, forced := forcedPushSetting(g.name, g.value); forced && !s.disabled["git-force-push"] {
+				s.add(&ruleFinding{RuleID: "git-force-push", Reason: reason, ActionKey: "git:push:force"})
+			}
 			switch {
 			case strings.EqualFold(g.name, "core.hooksPath") && !s.disabled["git-no-verify"]:
 				s.add(&ruleFinding{
@@ -157,9 +177,16 @@ secretLoop:
 						"run this command yourself, or run `opskit git-gate install`",
 					ActionKey: "git:hooksPath",
 				})
-			case gitShellKey(g.name, g.value):
-				known := g.at >= len(argOK) || argOK[g.at] // git runs the value as a command line
+			case gitShellKey(g.name, g.value): // git runs the value as a command line
 				s.runsProgram(g.name, strings.TrimPrefix(g.value, "!"), known, nil, 0, baseDir)
+			case strings.HasPrefix(g.value, "ext::"):
+				s.runsProgram("ext::", extCommand(g.value), known, nil, 0, baseDir)
+			}
+		}
+		// An ext:: URL (a remote, a clone source) runs the program it names.
+		for i, a := range args {
+			if strings.HasPrefix(a, "ext::") {
+				s.runsProgram("ext::", extCommand(a), i >= len(argOK) || argOK[i], nil, 0, baseDir)
 			}
 		}
 	}
@@ -179,10 +206,66 @@ func (s *scan) runsProgram(name, v string, known bool, env map[string]string, de
 	}
 }
 
-// gitSetting is one setting a git command line sets; at is the index of the argument that holds its value.
+// extCommand is the command an ext:: URL runs, as shell text of the same words: git splits the URL at unescaped
+// spaces and runs the first word with the others as its arguments, with no shell; "% " is a space inside a word,
+// "%%" a percent sign, "%s" and "%S" the service's name.
+func extCommand(url string) string {
+	var words []string
+	var w strings.Builder
+	rest := strings.TrimPrefix(url, "ext::")
+	for i := 0; i < len(rest); i++ {
+		c := rest[i]
+		switch {
+		case c == '%' && i+1 < len(rest):
+			i++
+			switch rest[i] {
+			case 's':
+				w.WriteString("receive-pack")
+			case 'S':
+				w.WriteString("git-receive-pack")
+			default:
+				w.WriteByte(rest[i])
+			}
+		case c == ' ':
+			if w.Len() > 0 {
+				words = append(words, w.String())
+				w.Reset()
+			}
+		default:
+			w.WriteByte(c)
+		}
+	}
+	if w.Len() > 0 {
+		words = append(words, w.String())
+	}
+	for i, word := range words {
+		words[i] = "'" + strings.ReplaceAll(word, "'", `'\''`) + "'"
+	}
+	return strings.Join(words, " ")
+}
+
+// gitSetting is one setting a git command line sets; at is the index of the argument that holds its value. fromEnv:
+// set with --config-env, from an environment variable whose value the text does not hold.
 type gitSetting struct {
 	name, value string
 	at          int
+	fromEnv     bool
+}
+
+// gitInsteadOfExt is the URL base of a url.<base>.insteadOf or url.<base>.pushInsteadOf setting when it is an
+// ext:: URL.
+func gitInsteadOfExt(key string) (string, bool) {
+	l := strings.ToLower(key)
+	if !strings.HasPrefix(l, "url.") {
+		return "", false
+	}
+	for _, suf := range []string{".pushinsteadof", ".insteadof"} {
+		if strings.HasSuffix(l, suf) {
+			base := key[len("url.") : len(key)-len(suf)]
+			return base, strings.HasPrefix(base, "ext::")
+		}
+	}
+	return "", false
 }
 
 // gitShellKey reports a git setting whose value git runs as a command line; an alias or credential helper only
@@ -215,7 +298,7 @@ func gitSettings(args []string) []gitSetting {
 					kv = f[j][2:]
 				}
 				if k, v, ok := strings.Cut(kv, "="); ok {
-					out = append(out, gitSetting{k, v, i})
+					out = append(out, gitSetting{name: k, value: v, at: i})
 				}
 			}
 		case a == "-c" && i+1 < len(args), strings.HasPrefix(a, "-c") && len(a) > 2:
@@ -225,7 +308,17 @@ func gitSettings(args []string) []gitSetting {
 				kv = args[i]
 			}
 			if k, v, ok := strings.Cut(kv, "="); ok {
-				out = append(out, gitSetting{k, v, i})
+				out = append(out, gitSetting{name: k, value: v, at: i})
+			}
+		case a == "--config-env" && i+1 < len(args), strings.HasPrefix(a, "--config-env="):
+			// --config-env=<name>=<envvar>: git splits at the last "=", an environment variable's name has none.
+			kv, ok := strings.CutPrefix(a, "--config-env=")
+			if !ok {
+				i++
+				kv = args[i]
+			}
+			if j := strings.LastIndexByte(kv, '='); j > 0 {
+				out = append(out, gitSetting{name: kv[:j], at: i, fromEnv: true})
 			}
 		case a == "-C" || a == "--git-dir" || a == "--work-tree" || a == "--namespace":
 			i++
@@ -246,7 +339,7 @@ func gitSettings(args []string) []gitSetting {
 				}
 			}
 			if len(pos) >= 2 {
-				out = append(out, gitSetting{args[pos[0]], args[pos[1]], pos[1]})
+				out = append(out, gitSetting{name: args[pos[0]], value: args[pos[1]], at: pos[1]})
 			}
 			return out
 		default:
@@ -698,7 +791,8 @@ func formattingFinding(norm string) *ruleFinding {
 
 // evaluateDestructiveFS judges formatting, raw device writes, recursive chmod/chown against a root, and deletes:
 // a recursive delete or find -delete must not reach a target protectedDelete reports.
-func evaluateDestructiveFS(norm string, args []string, baseDir, scopeRoot string, protectedDelete func(string) bool) []*ruleFinding {
+// keyOf spells a target in its action key.
+func evaluateDestructiveFS(norm string, args []string, baseDir, scopeRoot string, protectedDelete func(string) bool, keyOf func(string) string) []*ruleFinding {
 	var out []*ruleFinding
 	switch norm {
 	case "mkfs", "mkfs.ext4", "mkfs.xfs", "mkfs.vfat", "format":
@@ -729,7 +823,7 @@ func evaluateDestructiveFS(norm string, args []string, baseDir, scopeRoot string
 					out = append(out, &ruleFinding{
 						RuleID:    "destructive-fs",
 						Reason:    fmt.Sprintf("find -delete against sensitive root %q is blocked", t),
-						ActionKey: "find-delete:" + t,
+						ActionKey: "find-delete:" + keyOf(t),
 					})
 				}
 			}
@@ -747,7 +841,7 @@ func evaluateDestructiveFS(norm string, args []string, baseDir, scopeRoot string
 					out = append(out, &ruleFinding{
 						RuleID:    "destructive-fs",
 						Reason:    fmt.Sprintf("recursive %s against %q is blocked", norm, a),
-						ActionKey: norm + ":" + a,
+						ActionKey: norm + ":" + keyOf(a),
 					})
 				}
 			}
@@ -784,7 +878,7 @@ func evaluateDestructiveFS(norm string, args []string, baseDir, scopeRoot string
 				out = append(out, &ruleFinding{
 					RuleID:    "destructive-fs",
 					Reason:    fmt.Sprintf("recursive delete targeting protected path %q is blocked", t),
-					ActionKey: "rm-rf:" + t,
+					ActionKey: "rm-rf:" + keyOf(t),
 				})
 			}
 		}
@@ -990,18 +1084,21 @@ func evaluateGitCommand(args []string, assigns map[string]string, pol formats.Po
 	if sub == "push" {
 		protected := protectedBranchSet(pol)
 		if !disabled["git-force-push"] {
+			// After "--" every word is a refspec: its options are over, a "+" or an empty source still counts.
+			refspecsOnly := false
 			for _, a := range rest {
-				if a == "--" {
-					break
+				if a == "--" && !refspecsOnly {
+					refspecsOnly = true
+					continue
 				}
-				if a == "--force" || shortFlagClusterHas(a, 'f', "o") || a == "--force-with-lease" || a == "--force-if-includes" || a == "--mirror" {
+				if !refspecsOnly && (gitLongOption(a, pushForceOptions) || shortFlagClusterHas(a, 'f', "o")) {
 					out = append(out, &ruleFinding{
 						RuleID:    "git-force-push",
 						Reason:    fmt.Sprintf("force/mirror git push (%s) can overwrite shared history", a),
 						ActionKey: "git:push:force",
 					})
 				}
-				if a == "--delete" || a == "-d" {
+				if !refspecsOnly && (gitLongOption(a, []string{"delete"}) || shortFlagClusterHas(a, 'd', "o")) {
 					for _, target := range rest {
 						if protected[normalizeBranchRef(target)] {
 							out = append(out, &ruleFinding{
@@ -1058,8 +1155,102 @@ func evaluateGitCommand(args []string, assigns map[string]string, pol formats.Po
 	return out
 }
 
+// pushForceOptions are the git push options that let a push overwrite or remove what the remote holds:
+// --force-if-includes only narrows a lease, but is refused as before.
+var pushForceOptions = []string{"force", "force-with-lease", "force-if-includes", "mirror", "prune"}
+
+// gitLongOption reports a long option of a git command that is one of names, with or without "=value", or an
+// abbreviation of one: git accepts any unique prefix of a long option, and refuses an ambiguous one, so refusing
+// every prefix refuses nothing git would run another way.
+func gitLongOption(a string, names []string) bool {
+	opt, ok := strings.CutPrefix(a, "--")
+	if !ok {
+		return false
+	}
+	opt, _, _ = strings.Cut(opt, "=")
+	if opt == "" {
+		return false
+	}
+	for _, n := range names {
+		if strings.HasPrefix(n, opt) {
+			return true
+		}
+	}
+	return false
+}
+
+// forcedPushSetting reports a git setting that makes a later push overwrite or remove what the remote holds: a
+// remote's push refspec with a leading "+", or the remote set to mirror.
+func forcedPushSetting(key, value string) (string, bool) {
+	k := strings.ToLower(key)
+	if !strings.HasPrefix(k, "remote.") {
+		return "", false
+	}
+	switch {
+	case strings.HasSuffix(k, ".push") && strings.HasPrefix(strings.TrimSpace(value), "+"):
+		return fmt.Sprintf("forced refspec %q can overwrite remote history", value), true
+	case strings.HasSuffix(k, ".mirror") && gitBoolTrue(value):
+		return fmt.Sprintf("force/mirror git push (%s=%s) can overwrite shared history", key, value), true
+	}
+	return "", false
+}
+
+// gitBoolTrue reports a git boolean value that means true.
+func gitBoolTrue(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", "true", "yes", "on", "1":
+		return true
+	}
+	return false
+}
+
 func evaluateGitDestructiveWorktree(sub string, rest []string) *ruleFinding {
 	switch sub {
+	case "switch":
+		for _, a := range rest {
+			if a == "--" {
+				break
+			}
+			if gitLongOption(a, []string{"force", "discard-changes"}) || shortFlagClusterHas(a, 'f', "cC") {
+				return &ruleFinding{
+					RuleID:    "git-destructive-worktree",
+					Reason:    fmt.Sprintf("git switch %s discards uncommitted working tree changes", a),
+					ActionKey: "git:switch:force",
+				}
+			}
+		}
+	case "worktree":
+		if len(rest) == 0 || !strings.EqualFold(rest[0], "remove") {
+			break
+		}
+		for _, a := range rest[1:] {
+			if a == "--" {
+				break
+			}
+			if gitLongOption(a, []string{"force"}) || shortFlagClusterHas(a, 'f', "") {
+				return &ruleFinding{
+					RuleID:    "git-destructive-worktree",
+					Reason:    "git worktree remove --force discards the uncommitted changes and untracked files of that worktree",
+					ActionKey: "git:worktree:remove-force",
+				}
+			}
+		}
+	case "read-tree":
+		update, reset := false, false
+		for _, a := range rest {
+			if a == "--" {
+				break
+			}
+			update = update || a == "-u"
+			reset = reset || gitLongOption(a, []string{"reset"})
+		}
+		if update && reset {
+			return &ruleFinding{
+				RuleID:    "git-destructive-worktree",
+				Reason:    "git read-tree -u --reset overwrites uncommitted working tree changes",
+				ActionKey: "git:read-tree:reset",
+			}
+		}
 	case "reset":
 		for _, a := range rest {
 			if a == "--" {

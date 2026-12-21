@@ -23,6 +23,7 @@ const (
 // evalText judges one command text of the call in its dialect: a front-end turns the text into command
 // invocations, and the same rules judge every invocation.
 func (s *scan) evalText(d Dialect, text, baseDir string) {
+	s.startCwd() // each text of the call starts in the call's own folder
 	if d == DialectPowerShell {
 		s.psNames = true
 		s.evalPowerShell(text, newPSEnv(), 0, baseDir)
@@ -57,12 +58,20 @@ func (s *scan) spend(units int) bool {
 	if s.work <= psBudget {
 		return true
 	}
+	s.outOfBudget()
+	return false
+}
+
+// outOfBudget refuses the call as analysis-budget, once: the floor will not finish reading it.
+func (s *scan) outOfBudget() {
+	if s.overBudget {
+		return
+	}
 	s.overBudget = true
 	s.add(&ruleFinding{
 		RuleID: ruleAnalysisBudget,
 		Reason: "the command is too large or nested too deeply for opskit to read in full; split it into smaller commands",
 	})
-	return false
 }
 
 // chargeLookups charges the file-system lookups made since the last charge.
@@ -200,7 +209,7 @@ func (e *psEnv) set(name string, v psVal) {
 		}
 		return
 	}
-	if !v.ok {
+	if !v.ok && !spellsDirVar(v.text) { // "$env:OPSKIT_DATA_DIR\approvals" keeps its spelling (spellsDirVar)
 		v.text = "$" + name
 	}
 	e.vars[name] = v
@@ -258,6 +267,9 @@ func (e *psEnv) fetchedIn(scs []*psScript) bool {
 
 // evalPowerShell judges PowerShell text in env.
 func (s *scan) evalPowerShell(text string, env *psEnv, depth int, baseDir string) {
+	prevSpell := s.psSpell
+	s.psSpell = true
+	defer func() { s.psSpell = prevSpell }()
 	if !s.spend(len(text)) {
 		return
 	}
@@ -304,6 +316,11 @@ func (s *scan) judgePSNested(scripts []*psScript, env *psEnv, depth int, baseDir
 }
 
 func (s *scan) judgePSStmt(st *psStmt, env *psEnv, depth int, baseDir string) {
+	if st.kind == psOther { // "function cd {...}" changes what a later cd does (cwd.go)
+		if f := strings.Fields(st.residual.bare); len(f) >= 2 && (strings.EqualFold(f[0], "function") || strings.EqualFold(f[0], "filter")) {
+			s.cdShadow(f[1])
+		}
+	}
 	s.judgePSPipeline(st.elems, env, depth, baseDir)
 	s.literalNames(st.residual, baseDir)
 	s.judgePSNested(st.nested, env, depth, baseDir)
@@ -485,7 +502,13 @@ func (s *scan) judgePSPipeline(elems []*psElem, env *psEnv, depth int, baseDir s
 				s.checkRedirTarget(baseDir, target, ok, pos)
 			}
 			s.psEach = outer
+			// A location command that is a statement of the text's own script on its own is followed exactly; one in
+			// a pipeline or a nested script is not (cwd.go).
+			if n, known := env.resolve(e.name); known && depth == 1 && len(elems) == 1 && s.cdFuzzy == 0 && cwdCommands[psCommandName(n)] {
+				s.cdDirect = e
+			}
 			prev = s.judgePSCommand(e, env, prev, depth, baseDir)
+			s.cdDirect = nil
 		}
 		upFetch = upFetch || psElemFetches(e)
 	}

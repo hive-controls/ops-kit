@@ -45,7 +45,7 @@ The floor is **not a sandbox**. It does not stop a determined human, and it does
 3. **Calls that never reach the hook.** Tools the harness does not send to the hook (`opskit doctor` lists, per harness, which tools reach it), harnesses without hook support (the README marks several as diagnostic or experimental), and hooks you or a profile have turned off.
 4. **Failure of the hook itself.** What happens when a hook times out or crashes depends on the harness, and in some of them the tool call proceeds. `opskit doctor` reports hook state; do not read a green check as a guarantee.
 5. **Anything outside an agent tool call**, and anything that already runs with your own operating-system rights, including your shell start-up files.
-6. **Shell constructs not analysed.** The current analyser allows some shell text it cannot parse or does not recognise, unless a keyword check fires. ADR-0009 planned a walk that asks or denies on anything it does not understand; built and measured, it would ask too often, so it was dropped and today's reading stays, with small fixes. So a plainly written harmful command is the case the floor is built for, and a cleverly written one may pass. PowerShell is read by opskit's own reader: what it does not read is only checked for protected names. [Details](#details-powershell-limit-6).
+6. **Shell constructs not analysed.** The current analyser allows some shell text it cannot parse or does not recognise, unless a keyword check fires. ADR-0009 planned a walk that asks or denies on anything it does not understand; built and measured, it would ask too often, so it was dropped and today's reading stays, with small fixes. So a plainly written harmful command is the case the floor is built for, and a cleverly written one may pass. PowerShell is read by opskit's own reader: what it does not read is only checked for protected names. The floor reads only the text, never the repository's state, so a push whose destination is not in the text (`git push`, `git push origin`, `git push origin HEAD` while a protected branch is checked out) is not refused as a direct push to a protected branch. [Details](#details-powershell-limit-6).
 7. **A repository can ask to switch most rules off, and an agent can write that request.** The repository's own `.opskit.yaml` can switch off most destructive-command rules, allow direct pushes to a protected branch and turn git-gate off. Each takes effect only after a person approves exactly that setting at a terminal; until then it is ignored. A person who approves without reading the file approves whatever an agent wrote into it. [Details](#details-repository-settings-limit-7).
 8. **Secret reads through the shell are caught for a fixed list of commands.** `cat .env` and `Get-Content .env` are denied, but `sort .env` or `cut -d= -f1 .env` is allowed, because those commands are not on the list. A secret kept under an ordinary name is not seen. [Details](#details-secret-reads-limit-8).
 9. **The guard's files are protected for a fixed list of writer commands.** A command that is not on the list, and any program that writes files itself, can still change the override tokens, the trust ledgers, the phone-approval files and the daemon token. [Details](#details-the-guards-files-limit-9).
@@ -146,7 +146,7 @@ Each command it reads meets the same rules as a bash command. A download kept in
 
 **What is only name-scanned.** Expressions, method calls, a command whose name is a variable, and the words of a keyword statement (a function's name, `switch` options). There only literal names count: a secret file name is denied (`secret-file-access`), and so is a guard file name, an override token path or the data directory (`override-tamper`). A path computed from literal parts, such as `Get-Content (Join-Path $root '.env')`, is checked the same way. `opskit doctor` reports this as `literal-only`.
 
-**Work limit.** Reading one call has a fixed work budget, shared by all the text the call runs: about one second of work, priced by measured cost. Text past it is refused (`analysis-budget`, permanent, no override), never allowed. An ordinary 2,000-line script uses about 7% of it; a 350 KB base64 value, a 150 KB here-string or a 100 KB JSON argument less than 4%. The name scan compares names only and looks nothing up on disk. Braces are not expanded in PowerShell, which has no brace expansion; in bash, a word whose brace alternatives take more than a fixed amount of work is judged by the alternatives found up to that point.
+**Work limit.** Reading one call has a fixed work budget, shared by all the text the call runs: about one second of work, priced by measured cost. Text past it is refused (`analysis-budget`, permanent, no override), never allowed. Judging a command again in each folder a `cd` chain may have led to is charged to the same budget, in bash text too. An ordinary 2,000-line script uses about 7% of it; a 350 KB base64 value, a 150 KB here-string or a 100 KB JSON argument less than 4%. The name scan compares names only and looks nothing up on disk. Braces are not expanded in PowerShell, which has no brace expansion; in bash, a word whose brace alternatives take more than a fixed amount of work is judged by the alternatives found up to that point.
 
 **Not covered.**
 
@@ -160,6 +160,23 @@ Each command it reads meets the same rules as a bash command. A download kept in
 - A word split across lines by a backtick.
 - Text run through `wsl`, and scripts run with `-File` or `& .\script.ps1` (limit 1).
 
+### Details: git commands (limit 6)
+
+**How it decides.** The floor reads a git command line: its global options (`-c`, `-C`, `--git-dir`), its subcommand and that subcommand's options. A long option counts in any shortened form git accepts (`--forc`), and a one-letter option counts inside a group of them (`-uf`). An `ext::` URL runs a program, so it is judged as that program's command line in three places: as an argument (a remote, a clone source); as the value of a `-c` or `git config` setting; and as the base of a `url.<base>.insteadOf` or `url.<base>.pushInsteadOf` setting made with `-c`, `--config-env` or `git config`.
+
+**Not covered.** The floor never reads the repository's state, its config, the user's or system config, or the environment.
+
+- A push whose destination is not in the text ([limit 6](#limits)).
+- A force push set up outside the command line:
+  - by config in the repository, the user's or system config, or the environment (`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_PARAMETERS`);
+  - by `--config-env=remote.<name>.push=...`, or `-c remote.<name>.mirror` with no `=`;
+  - by `git remote add --mirror=push`, or by an alias that pushes (`git config alias.p 'push --force'`, then `git p`).
+- `git send-pack --force`.
+- A global option that takes a value the floor does not know about: `git --attr-source HEAD push --force` is read as the subcommand `HEAD`.
+- A program git runs from an option or setting: `--upload-pack`, `clone -u`, `--receive-pack`, `push --exec`, `remote.<name>.uploadpack`, `core.gitProxy`, `GIT_SSH`, `core.fsmonitor`, `diff.<driver>.textconv`, `filter.<driver>.clean` and `smudge`, and `gpg.program`.
+- An `ext::` URL or `insteadOf` rewrite that comes from config or the environment.
+- Working-tree commands that can discard changes: `git checkout <path>` without `--`, `git checkout-index -f`, and `git read-tree --reset` with `-u` grouped with other letters (`-vu`). `git rm -f` is allowed: it deletes no more than `rm -rf` of the same files, which is allowed too. `git branch -f` and `-M` on a protected branch are allowed: the remote keeps its history.
+
 ### Details: protected delete targets
 
 **What is protected** (rule `destructive-fs`). The same list holds for bash, PowerShell and `cmd /c` text. A recursive delete (`rm -r`, `Remove-Item -Recurse`, `rd /s`, and a `Get-ChildItem` listing piped on), or `find -delete`, may not reach:
@@ -172,9 +189,12 @@ Each command it reads meets the same rules as a bash command. A download kept in
 
 What an ordinary user owns under a system folder stays deletable: anything inside `/usr/local`, `/var/tmp`, `/var/folders`, `/var/home`, `/dev/shm`, their `/private/var` forms on macOS, and `C:\Windows\Temp` (the folder itself is protected). `/opt/<name>` and `/tmp/<name>` are not protected either.
 
-**How it decides.** A target is judged as written and as the path resolver resolves it: links, Windows 8.3 short names (`C:\PROGRA~1`), and the MSYS, Cygwin and WSL drive forms (`/c/Windows`) lead to the place they name. Names are compared without regard to case.
+**How it decides.** A target is judged as written and as the path resolver resolves it: links, Windows 8.3 short names (`C:\PROGRA~1`), and the MSYS, Cygwin and WSL drive forms (`/c/Windows`) lead to the place they name. Names are compared without regard to case. A relative target after a `cd` in the same command is judged as written, in the command's own folder, as it always was, and again in each folder the `cd` may lead to (see [the guard's files](#details-the-guards-files-limit-9)). Each has its own override, which names that folder: `cd build && rm -rf .` needs the override for `rm-rf:.` and the one for `rm-rf:build`, and an override for one folder never releases the same text in another.
 
-**Not covered.** A target whose value is not known (a variable set outside the text, a command's output other than `pwd`), and a delete made by a program or script (limit 1).
+**Not covered.**
+
+- A target whose value is not known (a variable set outside the text, a command's output other than `pwd`), and a delete made by a program or script (limit 1).
+- The repository root by its absolute path, or from its parent (`rm -rf ../repo`, `cd .. && rm -rf repo`). It is protected only as the working directory (`.` and its other spellings).
 
 ### Details: the guard's files (limit 9)
 
@@ -190,11 +210,21 @@ What an ordinary user owns under a system folder stays deletable: anything insid
 | a redirection | its target |
 | `cp`, `mv`, `ln`, `install`, `rsync`, `scp`, `xcopy`, `robocopy`, and the PowerShell copy, move and rename commands | the destination: into a directory, each source under its own name; for a copied directory, its contents under their top-level names |
 | `rm`, `mv`, and the PowerShell remove commands | what they remove |
-| `tee`, `touch`, `truncate`, `dd of=`, `sed -i`, `perl -i`, `curl -o`, `wget -O`, `Invoke-WebRequest -OutFile`, and the PowerShell write commands | what they write |
+| `tee`, `touch`, `truncate`, `mkfifo`, `mknod`, `dd of=`, `sed -i`, `perl -i`, `curl -o`, `wget -O`, `Invoke-WebRequest -OutFile`, and the PowerShell write commands | what they write |
+| `mkdir` | the directory it makes, at one of these files' paths or in the `approvals` folder (it cannot replace the data directory or a folder above it) |
 | `tar -C`, `unzip -d` | the directory they extract into |
+| `find` with `-delete`, or with `-exec`, `-execdir`, `-ok` or `-okdir` running `rm`, `rmdir`, `unlink` or `shred` | each folder it starts from |
 | a file tool other than a read, list or search tool | any path it is given |
 
 Globs and braces are expanded against the working directory as the shell would. So `cp build/* dist/` is judged by what `build/` holds. A glob under a network path (a UNC path, a network drive or mount) is never listed: it is judged as written.
+
+A `cd`, `pushd`, `chdir` or `Set-Location` is followed. Every command after it is still judged by its text in the command's own folder, as before; it is also judged in each folder the text may have moved to, as its absolute form is: `cd <data>/.. && rm -rf data` is refused like `rm -rf <data>`. Following folders only adds refusals; a test checks that it never drops one. The target is spelled by the same path resolver as every other path, so `/c/...`, `C:\...` and mixed separators name the same folder.
+
+- A `cd` that may fail keeps the folders it started from. In bash, a command after `cd x &&` runs only where `x` led.
+- A subshell, a command substitution and a background statement do not move the text around them.
+- Some steps cannot be followed for certain. After one, every later command is judged in every folder the text has named so far, the command's own folder first. These are: a `cd` inside `if`, `case`, a loop, a group, a function, a pipeline, a negated statement or a PowerShell script block; a target given by a variable, a substitution or a glob; `cd -`, `popd` and `Pop-Location`; a `Set-Location` parameter other than `-Path`, `-LiteralPath`, `-StackName` and `-PassThru`; and every `cd` once the text defines a function or alias named `cd`, `pushd`, `popd`, `chdir`, `builtin`, `command` or a PowerShell location command, or assigns `CDPATH`, `HOME`, `OLDPWD` or `PWD`. The values it assigns count among the folders it named.
+- PowerShell's `&&` is read like `;`: the folder from before a `Set-Location` is kept. PowerShell 7 runs the right side of `&&` only after a `Set-Location` that worked, so this never judges fewer folders than PowerShell can be in. Windows PowerShell 5.1 does not run text with `&&` at all.
+- One text is followed in at most 64 folders. The largest ordinary text in the floor's test corpus (3,346 texts, both shells) needs 16: four relative `cd`s joined by `&&` in PowerShell, which doubles the folders at each step. A bash chain `cd a && make && cd ../b && make` needs 3. Past 64 folders the call is refused as `analysis-budget`; it is never judged by its text alone. Judging a command again in each further folder is charged to the work budget ([limit 6](#details-powershell-limit-6)), in bash as in PowerShell.
 
 A write is denied when the place is known and:
 
@@ -204,11 +234,11 @@ A write is denied when the place is known and:
 
 The same file names anywhere else, such as a test fixture, are allowed.
 
-A write is denied when the place is not known (a path behind a variable the hook cannot resolve, or a relative path after `cd` or `pushd` earlier in the same command) and:
+A write is denied when the place is not known (a path behind a variable the hook cannot resolve, or a relative path after `cd` or `pushd` earlier in the same command, which is also judged by its text however the `cd` was read) and:
 
 - its name is one of these names, a short name, or a glob that can match one;
 - its text names the data directory's `approvals` folder (a folder named `approvals` right under text that names the data directory), or an earlier `cd` in the same command went into that folder, or into the data directory and the path is relative into `approvals`. A folder named `approvals` anywhere else is an ordinary folder; or
-- its text names the data directory: its last two path names, or a variable that leads to it, such as `$OPSKIT_DATA_DIR` or `$XDG_DATA_HOME/ops-kit`.
+- its text names the data directory: its last two path names, or a variable that leads to it, such as `$OPSKIT_DATA_DIR` or `$XDG_DATA_HOME/ops-kit`, also through a variable the same command set to one of these (`D=$OPSKIT_DATA_DIR`); or it is the working directory itself after a `cd` into the data directory by such a variable (`cd $OPSKIT_DATA_DIR && rm -rf .`).
 
 Reading is denied only for these files in the data directory, also through a glob there that can match one.
 
@@ -218,9 +248,13 @@ Reading is denied only for these files in the data directory, also through a glo
 - Scripts and interpreters, which can still write these files (limit 1).
 - A variable that points at the data directory or its parent under a name that does not show it. A guard file name behind it is still denied, but an archive extracted into it is not.
 - A write of a guard file name after `cd` into the data directory in an earlier command, when the harness does not report that directory as the working directory.
-- A read of a bare name after `cd` in the same command. It is judged by its text.
+- A read of a bare name after a `cd` whose target cannot be read. It is judged by its text.
+- A folder a `cd` leads to that the text does not name. This covers a variable whose value is not known (also `cd "$OPSKIT_DATA_DIR"/..`), a glob, `CDPATH` set before the call, and a program or a sourced script that changes the folder. A relative `cd` in a function or an alias is followed from where the text defines it, not from where it calls it. A relative `cd` that a loop repeats is followed once (`for x in 1 2; do cd sub; done` names `sub`, not `sub/sub`). A PowerShell alias for `Set-Location` made in the text is not followed.
+- Extracting an archive into the working folder (`tar -x`, or `unzip` without `-d`) after a `cd` into the data directory or its `approvals` folder. Only `tar -C` and `unzip -d` count as writes.
+- A link or junction the same text makes and then writes through (`ln -s <data> l && rm -rf l/approvals`, `New-Item -ItemType Junction`); `env -C`, `xargs`, `rsync --delete`, `New-PSDrive`, .NET file methods, `mount --bind`, `mklink /J` over the `approvals` folder, and a socket made at a guard file's path.
+- The config directory (`OPSKIT_CONFIG_DIR`). Its files are not guard files.
 - A file name produced by command substitution or by another program.
-- Deleting a parent of the data directory, which `destructive-fs` judges, or deleting or moving the data directory by a relative name after a `cd` into its parent (`cd <data>/.. && rm -rf data`), which is not refused at all. Either deletes the approvals and the phone-approval files with it.
+- Deleting a parent of the data directory, which `destructive-fs` judges. It deletes the approvals and the phone-approval files with it.
 
 ## Phone approval: built, off and unable to approve
 
@@ -248,7 +282,7 @@ Reading is denied only for these files in the data directory, also through a glo
   - that a command name can be shadowed by a function, an alias or a script in the shell that runs it.
 
   A path can also name a place outside the working folder: a path that is only a root, or has a `..` part, is refused, but an absolute path that is not a root (`/etc/myapp`, `C:\Program Files\MyApp`) is allowed, and so is a path through a link in the working folder.
-- The trust file and the `approvals` folder are guard files ([limit 9](#details-the-guards-files-limit-9)). An agent can still remove both by deleting the data directory from its parent after a `cd`, which limit 9 does not cover. They are read only when they are regular files within a size cap, and a request file in the inbox never carries a decision.
+- The trust file and the `approvals` folder are guard files ([limit 9](#details-the-guards-files-limit-9)). An agent can still remove both by deleting a parent of the data directory, which limit 9 does not cover. They are read only when they are regular files within a size cap, and a request file in the inbox never carries a decision.
 
 ### The commands a phone may be shown
 
