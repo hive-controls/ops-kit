@@ -613,6 +613,95 @@ func TestPhoneApprovalIgnoresWhatIsNotItsOwn(t *testing.T) {
 	}
 }
 
+// The person approves on the phone while someone at the terminal denies the same request: the machine keeps its own
+// answer (denied), and the Cockpit's refusal of that status (409) is a disagreement in the audit and in the daemon's
+// state, which doctor and status show (ruling 7).
+func TestPhoneApprovalCockpitDisagrees(t *testing.T) {
+	f := newPhoneFixture(t)
+	f.pass()
+	id := f.offered()
+	f.pass()
+	f.approve(id)
+	if _, ok, err := approvals.DenyLocal(f.data, id, f.clock.now()); err != nil || !ok {
+		t.Fatalf("deny at the terminal: %v %v", ok, err)
+	}
+	f.pass()
+	r := f.wantState(id, approvals.StateDenied)
+	if len(r.Reported) != 1 || r.Reported[0] != "refused:"+approvals.StateDenied {
+		t.Fatalf("reported %v, want the refused denied status", r.Reported)
+	}
+	ms, _, _ := approvals.LoadMachineState(f.data)
+	if d := ms.LastDisagreement; d == nil || d.RequestID != id || d.State != approvals.StateDenied || d.Status != http.StatusConflict {
+		t.Fatalf("last disagreement %+v", ms.LastDisagreement)
+	}
+	if !f.audited("disagreement", id) || exists(f.tokenPath(id)) {
+		t.Fatal("no disagreement in the audit, or a token was written")
+	}
+	if a := f.hook(); a.Decision != "deny" {
+		t.Fatalf("allowed: %+v", a)
+	}
+}
+
+// The counter write-back waits for the trust file's lock, so a revoke holding it finishes first (ruling 4): while
+// another writer holds the lock the record stays approved, and it moves on only once the lock is free.
+func TestPhoneApprovalCounterWriteWaitsForTheTrustLock(t *testing.T) {
+	f := newPhoneFixture(t)
+	f.pass()
+	id := f.offered()
+	f.pass()
+	f.approve(id)
+	var held string
+	done := make(chan struct{})
+	f.beforeCounter = func() {
+		release, err := approvals.LockTrust(f.data)
+		if err != nil {
+			t.Error(err)
+			close(done)
+			return
+		}
+		go func() {
+			defer close(done)
+			time.Sleep(400 * time.Millisecond)
+			if r, err := approvals.LoadRequest(f.data, id); err == nil {
+				held = r.State
+			}
+			release()
+		}()
+	}
+	f.pass()
+	<-done
+	if held != approvals.StateApproved {
+		t.Fatalf("while another writer held the trust file's lock the record was %q, want approved", held)
+	}
+	f.wantState(id, approvals.StateApplied)
+}
+
+// A Cockpit that says "approved" with an answer this machine's own check refuses moves the record straight from
+// pending to rejected: it is never recorded approved, and no token is written (ruling 3).
+func TestPhoneApprovalCockpitWordIsNotEnough(t *testing.T) {
+	f := newPhoneFixture(t)
+	f.pass()
+	id := f.offered()
+	f.pass()
+	f.count++
+	bad := f.key.Get(bytes.Repeat([]byte{7}, 32), enrolPageURL, enrolRPID, pk.FlagUP|pk.FlagUV, f.count)
+	f.tr.mu.Lock()
+	f.tr.forge = func([]cockpitapi.Approval) []cockpitapi.Approval {
+		return []cockpitapi.Approval{{ApprovalUpload: cockpitapi.ApprovalUpload{RequestID: id, MachineID: fkMachineID}, State: cockpitapi.ApprovalStateApproved, Assertion: &bad, Uploader: cockpitapi.ApprovalUploaderMachine}}
+	}
+	f.tr.mu.Unlock()
+	f.pass()
+	if r := f.wantState(id, approvals.StateRejected); r.Assertion != nil || r.Check == "" {
+		t.Fatalf("the refused answer was stored, or no check was named: %+v", r)
+	}
+	if f.audited("approved-verified", id) || exists(f.tokenPath(id)) {
+		t.Fatal("an answer the machine's own check refuses was recorded approved, or a token was written")
+	}
+	if a := f.hook(); a.Decision != "deny" {
+		t.Fatalf("allowed: %+v", a)
+	}
+}
+
 // Forged remote tokens allow nothing, and change no byte of the refusal.
 func TestPhoneApprovalForgedTokens(t *testing.T) {
 	t.Run("no record", func(t *testing.T) {
