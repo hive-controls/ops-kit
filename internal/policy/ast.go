@@ -48,7 +48,7 @@ type scan struct {
 	dataDir   string // machine data directory, for guardFile
 	dataDirC  string // its comparable form, once resolved
 	canons    map[string]*paths.Canonicalizer
-	psSpell   bool // the text being read is PowerShell's: "\" separates names on every system (canon)
+	psSpell   bool // the text being read is PowerShell's: a path holding "\" has two readings (pathReadings)
 	cwdMoved  bool // a cd or pushd ran earlier in the call: later relative paths have no known place
 	// cwdInApprovals: a cd earlier in the call went into the approvals folder (or may have): every later write whose
 	// place is not known is refused.

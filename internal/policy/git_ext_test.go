@@ -20,6 +20,12 @@ func TestGitExtTransportIsJudgedAsTheCommandItRuns(t *testing.T) {
 		{`git -c remote.origin.url='ext::rm -rf ~' fetch origin`, "destructive-fs"},
 		{`git remote set-url origin "ext::$X"`, "indirect-shell-exec"},
 		{`git ls-remote 'ext::sh -c eval% $X'`, "indirect-shell-exec"},
+		// A word that starts with %G or %V is not passed to the program (git-remote-ext): the next word is the program.
+		{`git -c protocol.ext.allow=always clone 'ext::%Gx sh -c rm% -rf% .git' y`, "destructive-fs"},
+		{`git fetch 'ext::%Vhost %Grepo rm -rf ~'`, "destructive-fs"},
+		// An option's value is an ext:: URL as a bare argument is.
+		{`git archive '--remote=ext::rm -rf ~' HEAD`, "destructive-fs"},
+		{`git push '--repo=ext::sh -c rm% -rf% ~' feature`, "destructive-fs"},
 	} {
 		res := policy.Evaluate(policy.Request{ToolName: "Bash", Command: c.cmd, Cwd: repo, RepoRoot: repo})
 		if res.Decision != policy.DecisionDeny || res.RuleID != c.rule {

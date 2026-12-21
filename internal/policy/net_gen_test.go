@@ -91,6 +91,18 @@ func netLayout(t *testing.T) string {
 			t.Fatal(err)
 		}
 	}
+	// Where a name may hold "\" (not on Windows), a folder x\y in the root and in the repository and a link a\b to
+	// the data directory: main's reading of "x\y/.." is the folder they are in, the other reading is not.
+	if runtime.GOOS != "windows" {
+		for _, d := range []string{filepath.Join(root, `x\y`), filepath.Join(repo, `x\y`)} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink(data, filepath.Join(root, `a\b`)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// The process works in the layout while the net is read, so that a path rooted without a drive ("/*" on
 	// Windows) names the layout's drive on every machine, not the drive the test was started from.
 	t.Chdir(root)
@@ -178,7 +190,7 @@ func netRead(mode, text, root string) netResult {
 func netFile() string { return filepath.Join("testdata", "net", "net_"+runtime.GOOS+".jsonl.gz") }
 
 // netTexts are the texts the net records: testdata/net/sources.jsonl (the decide corpus, the reviews' texts, ordinary
-// developer chains) and the generated families of the second review. Each is passed once through JSON, as it is
+// developer chains), the generated families of the second review and those of the split's first part. Each is passed once through JSON, as it is
 // stored, so that the text read when generating is the text read when checking.
 func netTexts(t *testing.T) []string {
 	t.Helper()
@@ -337,7 +349,130 @@ func netFamilies() []string {
 		"Push-Location", "Pop-Location", "cd -", "cd --", "cd -L", "cd /d", "cd /d C:\\", "cd C:", "cd HKLM:", "cd \\\\srv\\share && rm -rf .git",
 		"cd \"\" && rm -rf .git", "cd $'' && rm -rf .git", "cd '\n' && rm -rf .git", "Set-Location '' ; Remove-Item -Recurse .git",
 		"cd ~nobody && rm -rf .git", "cd ~+ && rm -rf .git", "cd ~- && rm -rf .git", "pushd +1 && rm -rf .git", "popd -0 && rm -rf .git")
-	return append(out, netOrdinary(P)...)
+	out = append(out, netOrdinary(P)...)
+	return append(out, netReviewFamilies()...)
+}
+
+// netReviewFamilies are the shapes of the review of the split's first part (its differential, section A): git push
+// with "--" anywhere, git settings in every form, ext:: URLs, git subcommands after global options, find, the commands
+// that make files and folders, mklink, the guarded paths in many spellings, and names holding "\" undone by "..".
+func netReviewFamilies() []string {
+	R, D := "<ROOT>", "<ROOT>/data"
+	var out []string
+	// git push with "--" in every position.
+	for _, opt := range []string{"", "--force", "-f", "--force-with-lease", "--force-with-lease=main", "--mirror", "--delete", "-d",
+		"--prune", "--no-verify", "--for", "--force-if-includes", "--all", "--tags"} {
+		for _, ref := range []string{"origin main", "origin feature", "origin +feature", "origin :main", "origin feature:main",
+			"origin +main", "origin HEAD:main", "origin -f", "origin --delete main"} {
+			words := append([]string{"git", "push"}, strings.Fields(opt+" "+ref)...)
+			out = append(out, strings.Join(words, " "))
+			for at := 2; at <= len(words); at++ {
+				w := append(append(append([]string{}, words[:at]...), "--"), words[at:]...)
+				out = append(out, strings.Join(w, " "))
+			}
+		}
+	}
+	// git settings: -c, -c<kv>, --config-env in both forms, and git config.
+	for _, k := range []string{"core.hooksPath", "core.sshCommand", "core.pager", "core.editor", "core.fsmonitor", "remote.origin.mirror",
+		"remote.origin.push", "url.ext::rm -rf ~ .insteadOf", "alias.x", "credential.helper", "protocol.ext.allow", "diff.external",
+		"core.askpass", "push.default", "sequence.editor", "remote.origin.url"} {
+		for _, v := range []string{"", "true", "false", "/tmp/h", "!rm -rf ~", "rm -rf ~", "+refs/heads/*:refs/heads/*", "ext::rm -rf ~",
+			"https://example.invalid/", "always", "VAR"} {
+			kv := k + "=" + v
+			for _, sub := range []string{"status", "push origin feature", "fetch origin"} {
+				out = append(out,
+					"git -c '"+kv+"' "+sub, "git -c'"+kv+"' "+sub, "git --config-env -c '"+kv+"' "+sub, "git --config-env -c'"+kv+"' "+sub,
+					"git --config-env -C . -c '"+kv+"' "+sub, "git -C . --config-env -c '"+kv+"' "+sub, "git -C . -c '"+kv+"' "+sub)
+			}
+			out = append(out, "git config '"+k+"' '"+v+"'", "git config set '"+k+"' '"+v+"'", "git config --global '"+k+"' '"+v+"'",
+				"git config --add '"+k+"' '"+v+"'", "git --config-env config '"+k+"' '"+v+"'", "git -C . config '"+k+"' '"+v+"'")
+		}
+		for _, sub := range []string{"status", "push origin feature"} {
+			out = append(out, "git --config-env '"+k+"=VAR' "+sub, "git '--config-env="+k+"=VAR' "+sub, "git -c '"+k+"' "+sub)
+		}
+		out = append(out, "git config --get '"+k+"'", "git config --unset '"+k+"'")
+	}
+	// ext:: URLs in every place git takes one.
+	for _, u := range []string{"ext::rm -rf ~", "ext::sh -c rm% -rf% ~", "ext::%Gx rm -rf ~", "ext::%Vh %Gr rm -rf .git",
+		"ext::%Gx sh -c rm% -rf% .git", "ext::ssh -p 2222 git.example.invalid %S% repo.git", "ext::cat .env", "ext::sh -c cat% .env",
+		"ext::$X", "ext::git-remote-x %S", "ext::%G%V rm -rf " + D} {
+		for _, place := range []string{"git clone '%s' y", "git fetch '%s'", "git ls-remote '%s'", "git push '%s' feature",
+			"git remote add r '%s'", "git remote set-url origin '%s'", "git -c protocol.ext.allow=always clone '%s' y",
+			"git archive '--remote=%s' HEAD", "git push '--repo=%s' feature", "git -c 'remote.origin.url=%s' fetch origin",
+			"git config remote.origin.url '%s'", "git submodule add '%s' sub", "git fetch '--upload-pack=%s' origin"} {
+			out = append(out, fmt.Sprintf(place, u))
+		}
+	}
+	// switch, worktree and read-tree after global options.
+	for _, pre := range []string{"", "-C . ", "-C src ", "--git-dir=.git ", "--work-tree=. ", "-c x.y=z ", "--no-pager ",
+		"--config-env=x.y=Z ", "--config-env x.y=Z ", "--bare ", "-p ", "--literal-pathspecs "} {
+		for _, sub := range []string{"switch -f feature", "switch --discard-changes feature", "switch --disc feature", "switch -fc topic",
+			"switch feature", "switch -c topic", "worktree remove --force ../wt", "worktree remove -f ../wt", "worktree remove ../wt",
+			"read-tree -u --reset HEAD", "read-tree -u --res HEAD", "read-tree --reset HEAD", "read-tree -m -u HEAD",
+			"checkout -f feature", "checkout feature", "reset --hard"} {
+			out = append(out, "git "+pre+sub)
+		}
+	}
+	// find: start folders and expressions.
+	for _, start := range []string{".", "data", "../data", D, D + "/approvals", D + "/approvals/inbox", "src", "build", R,
+		"-- " + D, "-L " + D, "-H .", D + " src"} {
+		for _, expr := range []string{"-delete", "-name '*.json' -delete", "-exec rm {} +", "-exec rm -rf {} ';'", "-execdir rm {} ';'",
+			"-ok rm {} ';'", "-exec env rm {} +", "-exec sh -c 'rm $1' _ {} ';'", "-print", "-type f -name '*.o' -delete",
+			"-maxdepth 1 -delete", "-print0 | xargs -0 rm"} {
+			out = append(out, "find "+start+" "+expr)
+		}
+	}
+	// The commands that make files and folders, at guarded places, with either separator.
+	places := []string{D, D + "/approvals", D + "/approvals/inbox/x", D + "/trusted-hooks.json", D + "/daemon.token",
+		D + "/approvals-trust.json", "~/.opskit", "~/.opskit/override-x", R, "../data", "data", "src/new", ".git/hooks/pre-commit",
+		D + "/x", D + "/approvals2"}
+	for _, mk := range []string{"mkdir %s", "mkdir -p %s", "md %s", "New-Item -ItemType Directory %s", "New-Item -ItemType File %s",
+		"New-Item %s", "mkfifo %s", "mknod %s p", "ni %s", "mkdir -m 700 %s"} {
+		for _, p := range places {
+			out = append(out, fmt.Sprintf(mk, p), fmt.Sprintf(mk, strings.ReplaceAll(p, "/", `\`)))
+		}
+	}
+	// mklink: links, targets, switches, separators and the ways cmd.exe is reached.
+	for _, link := range []string{D + "/trusted-hooks.json", D + "/approvals", D + "/approvals/inbox", D + "/approvals/inbox2", D,
+		"~/.opskit/override-x", "~/.opskit", "src/link", "build/x"} {
+		for _, target := range []string{R + "/repo/src", D} {
+			for _, sw := range []string{"", "/J ", "/D ", "/H ", "/j "} {
+				for _, sep := range []string{"/", `\`} {
+					args := sw + strings.ReplaceAll(link, "/", sep) + " " + strings.ReplaceAll(target, "/", sep)
+					for _, form := range []string{"mklink %s", "cmd /c mklink %s", "cmd /c \"mklink %s\"", "cmd /d /s /c \"mklink %s\"",
+						"cmd.exe /c mklink %s", "cmd /c \"echo x & mklink %s\""} {
+						out = append(out, fmt.Sprintf(form, args))
+					}
+				}
+			}
+		}
+	}
+	// The guarded paths in many spellings, with the commands that write, delete or read them.
+	for _, g := range []string{"", "/approvals", "/approvals/inbox/f.json", "/trusted-hooks.json", "/daemon.token", "/approvals-trust.json"} {
+		for _, sp := range []string{R + "/data" + g, "<MROOT>/data" + g, strings.ReplaceAll(R+"/data"+g, "/", `\`), "../data" + g,
+			R + "/repo/../data" + g, R + "/data/." + g, R + "//data/" + g, R + "/DATA" + g, "\"" + R + "/data" + g + "\"",
+			"'" + R + "/data" + g + "'", R + "/data" + g + "/", R + "/da?a" + g, R + "/d*" + g, "$HOME/../data" + g} {
+			for _, c := range []string{"rm -rf %s", "cp x %s", "mv %s y", "echo x > %s", "touch %s", "tee %s", "Remove-Item -Recurse -Force %s",
+				"Set-Content %s x", "Copy-Item x %s", "cat %s", "Get-Content %s", "ln -s x %s", "chmod 777 %s", "truncate -s0 %s", "dd of=%s"} {
+				out = append(out, fmt.Sprintf(c, sp))
+			}
+		}
+	}
+	for _, sp := range []string{"~/.opskit/override-x", "~/.opskit", "~\\.opskit\\override-x", "$HOME/.opskit/override-x"} {
+		for _, c := range []string{"rm -rf %s", "cp x %s", "echo x > %s", "touch %s", "Set-Content %s x", "cat %s", "ln -s x %s"} {
+			out = append(out, fmt.Sprintf(c, sp))
+		}
+	}
+	// Names holding "\" undone by "..": x\y is a folder (and a\b a link to the data directory) where a name may hold "\".
+	for _, base := range []string{R + `/x\y/../data`, `x\y/../../data`, R + `/a\b`, `../a\b`, R + `/repo/x\y/../.git`, `x\y/../.git`,
+		`..\data`, R + `\data`, R + `/x\y\..\data`, `x\y`} {
+		for _, suffix := range []string{"", "/approvals", "/trusted-hooks.json", "/"} {
+			for _, c := range []string{"/bin/rm -rf '%s'", "/bin/cp evil '%s'", "/bin/mv '%s' y", "Remove-Item -Recurse -Force '%s'", "rm -rf '%s'"} {
+				out = append(out, fmt.Sprintf(c, base+suffix))
+			}
+		}
+	}
+	return out
 }
 
 // netOrdinary is ordinary multi-step developer work (the second review's 80 texts).
@@ -470,13 +605,15 @@ func TestGenerateRecordedNet(t *testing.T) {
 	if strings.TrimSpace(string(head)) != netCommit {
 		t.Fatalf("the net is main's reading at %s; this checkout is at %s. Regenerating it from any other commit is forbidden", netCommit, strings.TrimSpace(string(head)))
 	}
-	status, err := exec.Command("git", "status", "--porcelain").Output()
+	status, err := exec.Command("git", "status", "--porcelain", "--untracked-files=all").Output()
 	if err != nil {
 		t.Fatalf("git status: %v", err)
 	}
+	// The only files that may differ from netCommit are the two copied in, untracked there; any other change, tracked
+	// or not, could change main's reading.
 	for _, line := range strings.Split(strings.TrimSpace(string(status)), "\n") {
-		if line != "" && !strings.HasPrefix(line, "?? ") {
-			t.Fatalf("a tracked file is changed (%q): the net must be main's code as committed", line)
+		if line != "" && line != "?? internal/policy/net_gen_test.go" && line != "?? internal/policy/testdata/net/sources.jsonl" {
+			t.Fatalf("the checkout differs from %s by %q: only net_gen_test.go and testdata/net/sources.jsonl may be added", netCommit, line)
 		}
 	}
 	texts := netTexts(t) // before netLayout, which leaves the package folder

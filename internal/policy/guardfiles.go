@@ -226,11 +226,7 @@ func (s *scan) canon(baseDir string) *paths.Canonicalizer {
 	if s.canons == nil {
 		s.canons = map[string]*paths.Canonicalizer{}
 	}
-	key := baseDir
-	if s.psSpell {
-		key = "ps\x00" + baseDir
-	}
-	if c, ok := s.canons[key]; ok {
+	if c, ok := s.canons[baseDir]; ok {
 		return c
 	}
 	cwd := baseDir
@@ -238,9 +234,22 @@ func (s *scan) canon(baseDir string) *paths.Canonicalizer {
 		cwd = abs
 	}
 	home, _ := os.UserHomeDir()
-	c := paths.NewCanonicalizer(paths.Options{Cwd: cwd, Home: home, Backslash: s.psSpell, Deadline: time.Now().Add(paths.DefaultTimeout), Memo: s.lookups()})
-	s.canons[key] = c
+	c := paths.NewCanonicalizer(paths.Options{Cwd: cwd, Home: home, Deadline: time.Now().Add(paths.DefaultTimeout), Memo: s.lookups()})
+	s.canons[baseDir] = c
 	return c
+}
+
+// pathReadings are the spellings a path's text is judged in, main's first: the text as written, and, in PowerShell
+// text on a system where "\" does not separate names (Linux, macOS), the text with "\" read as "/". PowerShell's
+// own commands read "\" so there; a native program it runs gets the "\" as part of a name. Neither is known from
+// the text, so both are judged and every finding of each is kept. Text with no "\" has one reading. Every judge of
+// a path's text (judgeWrite, judgeRead, protectedDelete, noteCd, and expand's glob listing) goes through here; both
+// readings use the same Canonicalizer, so they share one analysis budget.
+func (s *scan) pathReadings(p string) []string {
+	if s.psSpell && runtime.GOOS != "windows" && strings.Contains(p, `\`) {
+		return []string{p, strings.ReplaceAll(p, `\`, "/")}
+	}
+	return []string{p}
 }
 
 // resolved is the comparable form of p (links followed, 8.3 names expanded, streams stripped), or as far as it
@@ -337,8 +346,19 @@ func (s *scan) namesDataDir(p string) bool {
 	return rest == *below || *below != "" && rest == strings.ToLower(filepath.Base(clean))
 }
 
-// judgeWrite says whether writing w touches the guard's own files, and which.
+// judgeWrite says whether writing w touches the guard's own files, and which, in any reading of its path.
 func (s *scan) judgeWrite(baseDir string, w written) (string, bool) {
+	for _, p := range s.pathReadings(w.path) {
+		w.path = p
+		if what, ok := s.judgeWriteAs(baseDir, w); ok {
+			return what, true
+		}
+	}
+	return "", false
+}
+
+// judgeWriteAs judges one reading of a write.
+func (s *scan) judgeWriteAs(baseDir string, w written) (string, bool) {
 	p := strings.TrimSpace(w.path)
 	if p == "" {
 		return "", false
@@ -383,8 +403,18 @@ func (s *scan) judgeWrite(baseDir string, w written) (string, bool) {
 }
 
 // judgeRead says whether reading p reads one of the guard's own files: one in the data directory, or the override
-// tokens. A name behind a variable counts when its text names the data directory.
+// tokens, in any reading of its path. A name behind a variable counts when its text names the data directory.
 func (s *scan) judgeRead(baseDir, p string) (string, bool) {
+	for _, r := range s.pathReadings(p) {
+		if what, ok := s.judgeReadAs(baseDir, r); ok {
+			return what, true
+		}
+	}
+	return "", false
+}
+
+// judgeReadAs judges one reading of a read.
+func (s *scan) judgeReadAs(baseDir, p string) (string, bool) {
 	p = strings.TrimSpace(p)
 	if p == "" {
 		return "", false
@@ -448,35 +478,50 @@ func (s *scan) expand(baseDir, word string) []string {
 		alts = expandBraces(word, 64)
 	}
 	for _, alt := range alts {
-		// No path is longer than maxGlobBytes, so a longer word (JSON text, say) is never globbed.
-		if !strings.ContainsAny(alt, "*?[") || len(alt) > maxGlobBytes || !s.placeKnown(alt) {
-			out = append(out, alt)
-			continue
-		}
-		pattern := homeRelative(alt)
-		if strings.HasPrefix(pattern, "~") {
-			home, _ := os.UserHomeDir()
-			pattern = home + pattern[1:]
-		} else if !isAbsAnyOS(pattern) && baseDir != "" {
-			pattern = filepath.Join(baseDir, pattern)
-		}
-		// A glob is never listed on the network (a UNC path, a network drive or mount): the resolver's rule, so
-		// that text cannot make the hook wait on, or send credentials to, another host.
-		if s.canon(baseDir).Canonicalize(globDir(pattern)).Reason == paths.ReasonNetwork {
-			out = append(out, alt)
-			continue
-		}
-		matches, err := filepath.Glob(pattern)
-		if err != nil || len(matches) == 0 {
-			out = append(out, alt)
-			continue
-		}
-		if len(matches) > 4096 {
-			matches = matches[:4096]
-		}
-		out = append(out, matches...)
+		out = append(out, s.globReadings(baseDir, alt)...)
 	}
 	return out
+}
+
+// globReadings lists a word's glob in each reading of its text (pathReadings), main's first: each reading's matches,
+// or the reading as written when it matches nothing. With one reading this is main's listing.
+func (s *scan) globReadings(baseDir, word string) []string {
+	readings := s.pathReadings(word)
+	out := s.globOne(baseDir, readings[0])
+	for _, r := range readings[1:] {
+		if names := s.globOne(baseDir, r); len(names) != 1 || names[0] != r {
+			out = append(out, names...) // a reading that matched names adds them; one that matched nothing adds nothing new
+		}
+	}
+	return out
+}
+
+// globOne lists one spelling of a word's glob against the working directory.
+func (s *scan) globOne(baseDir, alt string) []string {
+	// No path is longer than maxGlobBytes, so a longer word (JSON text, say) is never globbed.
+	if !strings.ContainsAny(alt, "*?[") || len(alt) > maxGlobBytes || !s.placeKnown(alt) {
+		return []string{alt}
+	}
+	pattern := homeRelative(alt)
+	if strings.HasPrefix(pattern, "~") {
+		home, _ := os.UserHomeDir()
+		pattern = home + pattern[1:]
+	} else if !isAbsAnyOS(pattern) && baseDir != "" {
+		pattern = filepath.Join(baseDir, pattern)
+	}
+	// A glob is never listed on the network (a UNC path, a network drive or mount): the resolver's rule, so that
+	// text cannot make the hook wait on, or send credentials to, another host.
+	if s.canon(baseDir).Canonicalize(globDir(pattern)).Reason == paths.ReasonNetwork {
+		return []string{alt}
+	}
+	matches, err := filepath.Glob(pattern)
+	if err != nil || len(matches) == 0 {
+		return []string{alt}
+	}
+	if len(matches) > 4096 {
+		matches = matches[:4096]
+	}
+	return matches
 }
 
 // topNames are the top-level names of directory dir, for a copy of its contents ("dir/." or rsync's "dir/").
@@ -780,6 +825,7 @@ func redirPosition(op syntax.RedirOperator) guardPosition {
 // known and lies there, or a target whose text names them (namesDataDir, namesApprovals), or a relative target into
 // the approvals folder after a cd into the data directory. A folder named approvals anywhere else does not count.
 // Once set, the marks stay for the rest of the call. It runs before the cd marks later relative paths as not known.
+// Each reading of the target (pathReadings) is judged, and a mark any of them sets is kept.
 func (s *scan) noteCd(args []string, baseDir string) {
 	target := ""
 	for _, a := range args {
@@ -791,15 +837,23 @@ func (s *scan) noteCd(args []string, baseDir string) {
 	if strings.TrimSpace(target) == "" || s.cwdInApprovals {
 		return
 	}
+	inDataDir, inApp := s.cwdInDataDir, false
+	for _, t := range s.pathReadings(target) {
+		d, a := s.cdMarks(baseDir, t)
+		inDataDir, inApp = inDataDir || d, inApp || a
+	}
+	s.cwdInApprovals, s.cwdInDataDir = inApp, inDataDir
+}
+
+// cdMarks judges one reading of a cd target: whether it lies in the data directory, and whether in its approvals
+// folder.
+func (s *scan) cdMarks(baseDir, target string) (inDataDir, inApp bool) {
 	dataDir := s.dataDirCanon(baseDir)
 	if s.placeKnown(target) && dataDir != "" {
 		r, dd := foldPath(s.resolved(baseDir, target)), foldPath(dataDir)
-		s.cwdInApprovals = inApprovals(r, dd)
-		s.cwdInDataDir = s.cwdInDataDir || r == dd
-		return
+		return r == dd, inApprovals(r, dd)
 	}
-	s.cwdInApprovals = s.namesApprovals(target) || s.cwdInDataDir && startsWithApprovals(target)
-	s.cwdInDataDir = s.cwdInDataDir || s.namesDataDir(target)
+	return s.namesDataDir(target), s.namesApprovals(target) || s.cwdInDataDir && startsWithApprovals(target)
 }
 
 // namesApprovals reports whether the text p names the approvals folder of the data directory or a path in it: a

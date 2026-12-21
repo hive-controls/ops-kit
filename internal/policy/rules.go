@@ -154,6 +154,16 @@ secretLoop:
 			if base, ok := gitInsteadOfExt(g.name); ok {
 				s.runsProgram("ext::", extCommand(base), known, nil, 0, baseDir)
 			}
+			// The name is enough, also with --config-env: any value changes which hooks git runs.
+			if strings.EqualFold(g.name, "core.hooksPath") && !s.disabled["git-no-verify"] {
+				s.add(&ruleFinding{
+					RuleID: "git-no-verify",
+					Reason: "setting git core.hooksPath changes which hooks git runs; to use a repository's own hooks folder, " +
+						"run this command yourself, or run `opskit git-gate install`",
+					ActionKey: "git:hooksPath",
+				})
+				continue
+			}
 			if g.fromEnv {
 				continue // --config-env: the value is an environment variable's, not in the text
 			}
@@ -161,21 +171,17 @@ secretLoop:
 				s.add(&ruleFinding{RuleID: "git-force-push", Reason: reason, ActionKey: "git:push:force"})
 			}
 			switch {
-			case strings.EqualFold(g.name, "core.hooksPath") && !s.disabled["git-no-verify"]:
-				s.add(&ruleFinding{
-					RuleID: "git-no-verify",
-					Reason: "setting git core.hooksPath changes which hooks git runs; to use a repository's own hooks folder, " +
-						"run this command yourself, or run `opskit git-gate install`",
-					ActionKey: "git:hooksPath",
-				})
 			case gitShellKey(g.name, g.value): // git runs the value as a command line
 				s.runsProgram(g.name, strings.TrimPrefix(g.value, "!"), known, nil, 0, baseDir)
 			case strings.HasPrefix(g.value, "ext::"):
 				s.runsProgram("ext::", extCommand(g.value), known, nil, 0, baseDir)
 			}
 		}
-		// An ext:: URL (a remote, a clone source) runs the program it names.
+		// An ext:: URL (a remote, a clone source, or an option's value: --remote=, --repo=) runs the program it names.
 		for i, a := range args {
+			if _, v, ok := strings.Cut(a, "="); ok && strings.HasPrefix(a, "--") && strings.HasPrefix(v, "ext::") {
+				a = v
+			}
 			if strings.HasPrefix(a, "ext::") {
 				s.runsProgram("ext::", extCommand(a), i >= len(argOK) || argOK[i], nil, 0, baseDir)
 			}
@@ -199,13 +205,18 @@ func (s *scan) runsProgram(name, v string, known bool, env map[string]string, de
 
 // extCommand is the command an ext:: URL runs, as shell text of the same words: git splits the URL at unescaped
 // spaces and runs the first word with the others as its arguments, with no shell; "% " is a space inside a word,
-// "%%" a percent sign, "%s" and "%S" the service's name.
+// "%%" a percent sign, "%s" and "%S" the service's name. A word that starts with "%G" or "%V" "will not be passed
+// to <command>" (git-remote-ext), so it is dropped: the program judged is the one git runs.
 func extCommand(url string) string {
 	var words []string
 	var w strings.Builder
+	inWord, drop := false, false
 	rest := strings.TrimPrefix(url, "ext::")
 	for i := 0; i < len(rest); i++ {
 		c := rest[i]
+		if !inWord && c != ' ' {
+			inWord, drop = true, c == '%' && i+1 < len(rest) && (rest[i+1] == 'G' || rest[i+1] == 'V')
+		}
 		switch {
 		case c == '%' && i+1 < len(rest):
 			i++
@@ -218,15 +229,16 @@ func extCommand(url string) string {
 				w.WriteByte(rest[i])
 			}
 		case c == ' ':
-			if w.Len() > 0 {
+			if w.Len() > 0 && !drop {
 				words = append(words, w.String())
-				w.Reset()
 			}
+			w.Reset()
+			inWord = false
 		default:
 			w.WriteByte(c)
 		}
 	}
-	if w.Len() > 0 {
+	if w.Len() > 0 && !drop {
 		words = append(words, w.String())
 	}
 	for i, word := range words {
@@ -305,8 +317,14 @@ func gitSettings(args []string) []gitSetting {
 			// --config-env=<name>=<envvar>: git splits at the last "=", an environment variable's name has none.
 			kv, ok := strings.CutPrefix(a, "--config-env=")
 			if !ok {
+				// The next word is taken only when it can be one: not an option, and holding a "=". main stopped
+				// reading at such a word (a subcommand to it), so taking it can only add findings; any other word is
+				// left to main's reading.
+				kv = args[i+1]
+				if strings.HasPrefix(kv, "-") || !strings.Contains(kv, "=") {
+					continue
+				}
 				i++
-				kv = args[i]
 			}
 			if j := strings.LastIndexByte(kv, '='); j > 0 {
 				out = append(out, gitSetting{name: kv[:j], at: i, fromEnv: true})
@@ -935,8 +953,19 @@ var (
 // protectedDelete reports a delete target that must not be removed with everything in it: isCatastrophicTarget's
 // roots, the working directory however it is spelled ($PWD, $(pwd), %CD%), the repository's own .git folder or
 // everything in it, a protected tree outside its owned folders, and a registry hive. The target is judged as
-// spelled and as the resolver resolves it (links, short names, MSYS and WSL drive forms).
+// spelled and as the resolver resolves it (links, short names, MSYS and WSL drive forms), in every reading of its
+// path (pathReadings).
 func (s *scan) protectedDelete(baseDir, target string) bool {
+	for _, r := range s.pathReadings(target) {
+		if s.protectedDeleteAs(baseDir, r) {
+			return true
+		}
+	}
+	return false
+}
+
+// protectedDeleteAs judges one reading of a delete target.
+func (s *scan) protectedDeleteAs(baseDir, target string) bool {
 	t := strings.TrimSpace(target)
 	for _, wd := range []string{"$PWD", "${PWD}", "%CD%", "%cd%"} {
 		if rest, ok := strings.CutPrefix(t, wd); ok && (rest == "" || rest[0] == '/' || rest[0] == '\\') {
@@ -1185,10 +1214,11 @@ func forcedPushSetting(key, value string) (string, bool) {
 	return "", false
 }
 
-// gitBoolTrue reports a git boolean value that means true.
+// gitBoolTrue reports a git boolean value that means true. Only "key=value" settings are read here, and git reads
+// an empty value ("key=") as false; a key with no "=" at all, which git reads as true, is not read (SECURITY.md).
 func gitBoolTrue(v string) bool {
 	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "", "true", "yes", "on", "1":
+	case "true", "yes", "on", "1":
 		return true
 	}
 	return false

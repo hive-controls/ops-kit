@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -19,13 +20,17 @@ import (
 const netMinRows = 40000
 
 // netException is one row the floor may now read differently from main, on purpose. testdata/net/exceptions.txt holds
-// one per line: "<mode> <id> <reason>", where id is the first 16 hex digits of sha256(text). It starts empty.
-type netException struct{ mode, id, reason string }
+// one per line: "<mode> <id> <prefix> <reason>", where id is the first 16 hex digits of sha256(text) and prefix is
+// netTextPrefix(text) as a Go quoted string. It starts empty.
+type netException struct{ mode, id, prefix, reason string }
 
 func netTextID(text string) string {
 	sum := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(sum[:])[:16]
 }
+
+// netTextPrefix is the part of a text an exception line shows: its first 40 bytes, or all of it.
+func netTextPrefix(text string) string { return text[:min(len(text), 40)] }
 
 func readNetExceptions(t *testing.T) map[string]netException {
 	t.Helper()
@@ -41,11 +46,23 @@ func readNetExceptions(t *testing.T) map[string]netException {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		fields := strings.SplitN(line, " ", 3)
-		if len(fields) < 3 || !slices.Contains(netModes, fields[0]) || len(fields[1]) != 16 || strings.TrimSpace(fields[2]) == "" {
-			t.Fatalf("exceptions.txt line %d: want \"<mode> <16 hex digits> <reason>\", got %q", n, line)
+		bad := func() {
+			t.Fatalf("exceptions.txt line %d: want \"<mode> <16 hex digits> <quoted prefix> <reason>\", got %q", n, line)
 		}
-		out[fields[0]+" "+fields[1]] = netException{fields[0], fields[1], fields[2]}
+		fields := strings.SplitN(line, " ", 3)
+		if len(fields) < 3 || !slices.Contains(netModes, fields[0]) || len(fields[1]) != 16 {
+			bad()
+		}
+		quoted, err := strconv.QuotedPrefix(fields[2])
+		if err != nil {
+			bad()
+		}
+		prefix, _ := strconv.Unquote(quoted)
+		reason := strings.TrimSpace(strings.TrimPrefix(fields[2], quoted))
+		if reason == "" {
+			bad()
+		}
+		out[fields[0]+" "+fields[1]] = netException{fields[0], fields[1], prefix, reason}
 	}
 	if err := sc.Err(); err != nil {
 		t.Fatal(err)
@@ -114,6 +131,15 @@ func TestRecordedNet(t *testing.T) {
 		t.Fatalf("the net holds %d rows, fewer than %d", got, netMinRows)
 	}
 	exceptions := readNetExceptions(t)
+	byID := map[string]string{}
+	for _, row := range rows {
+		byID[netTextID(row.Text)] = row.Text
+	}
+	for key, e := range exceptions {
+		if text, ok := byID[e.id]; !ok || netTextPrefix(text) != e.prefix {
+			t.Errorf("exceptions.txt lists %s with the prefix %q, which is not the start of that row's text %q", key, e.prefix, netTextPrefix(text))
+		}
+	}
 	root := netLayout(t)
 
 	type miss struct{ key, text, loss string }

@@ -40,9 +40,6 @@ type Options struct {
 	// GOOS names the system whose path spelling is read; "" for the running one. A test sets it to read another
 	// system's spellings; only the running system's file system can then be looked at.
 	GOOS string
-	// Backslash makes "\" separate names as "/" does, on every system: PowerShell's spelling, which reads
-	// "dir\file" as "dir/file" on Linux and macOS too. Windows spelling always does.
-	Backslash bool
 	// Cwd joins relative paths. It must itself be absolute; "" means a relative path is not understood.
 	Cwd string
 	// Home is what a leading "~" and "~/" mean. "" means "~" is not understood. Variables are not expanded here: a
@@ -149,16 +146,15 @@ func (r Resolution) Understood() bool { return r.Reason == ReasonNone }
 //
 // A Canonicalizer is not safe for concurrent use.
 type Canonicalizer struct {
-	goos      string
-	win       bool
-	backslash bool // Options.Backslash
-	cwd       spelled
-	cwdProb   *problem
-	hasCwd    bool
-	home      string
-	limit     int
-	deadline  time.Time
-	fs        fsOps
+	goos     string
+	win      bool
+	cwd      spelled
+	cwdProb  *problem
+	hasCwd   bool
+	home     string
+	limit    int
+	deadline time.Time
+	fs       fsOps
 
 	lookups atomic.Int64 // distinct lookups charged
 
@@ -185,7 +181,7 @@ type linkMemo struct {
 func NewCanonicalizer(o Options) *Canonicalizer { return newCanonicalizer(o, nativeFS()) }
 
 func newCanonicalizer(o Options, ops fsOps) *Canonicalizer {
-	c := &Canonicalizer{goos: o.GOOS, backslash: o.Backslash, home: o.Home, limit: o.MaxLookups, deadline: o.Deadline, fs: ops, memo: o.Memo}
+	c := &Canonicalizer{goos: o.GOOS, home: o.Home, limit: o.MaxLookups, deadline: o.Deadline, fs: ops, memo: o.Memo}
 	if c.memo == nil {
 		c.memo = NewMemo()
 	}
@@ -256,12 +252,8 @@ func (c *Canonicalizer) Canonicalize(p string) Resolution {
 	}
 }
 
-// expand reads a leading "~" out of p, and with Options.Backslash reads "\" as "/". Every spelling of a path's text
-// starts here.
+// expand reads a leading "~" out of p.
 func (c *Canonicalizer) expand(p string) (string, *problem) {
-	if c.backslash && !c.win {
-		p = strings.ReplaceAll(p, `\`, "/")
-	}
 	if p == "" || p[0] != '~' {
 		return p, nil
 	}

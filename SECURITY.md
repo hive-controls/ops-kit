@@ -162,7 +162,7 @@ Each command it reads meets the same rules as a bash command. A download kept in
 
 ### Details: git commands (limit 6)
 
-**How it decides.** The floor reads a git command line: its global options (`-c`, `-C`, `--git-dir`), its subcommand and that subcommand's options. A long option counts in any shortened form git accepts (`--forc`), and a one-letter option counts inside a group of them (`-uf`). An `ext::` URL runs a program, so it is judged as that program's command line in three places: as an argument (a remote, a clone source); as the value of a `-c` or `git config` setting; and as the base of a `url.<base>.insteadOf` or `url.<base>.pushInsteadOf` setting made with `-c`, `--config-env` or `git config`.
+**How it decides.** The floor reads a git command line: its global options (`-c`, `-C`, `--git-dir`), its subcommand and that subcommand's options. A long option counts in any shortened form git accepts (`--forc`), and a one-letter option counts inside a group of them (`-uf`). An `ext::` URL runs a program, so it is judged as that program's command line in three places: as an argument (a remote, a clone source) or an option's value (`git archive --remote=ext::…`, `git push --repo=ext::…`); as the value of a `-c` or `git config` setting; and as the base of a `url.<base>.insteadOf` or `url.<base>.pushInsteadOf` setting made with `-c`, `--config-env` or `git config`. A word of the URL that starts with `%G` or `%V` is not passed to the program, as git documents it (git-remote-ext), so it is left out of the command line judged. `core.hooksPath` is refused by its name alone, also with `--config-env`, where the value is not in the text. `--config-env` written as its own word takes the next word as its setting only when that word is not an option and holds a `=`.
 
 **Not covered.** The floor never reads the repository's state, its config, the user's or system config, or the environment.
 
@@ -174,7 +174,7 @@ Each command it reads meets the same rules as a bash command. A download kept in
 - `git send-pack --force`.
 - A global option that takes a value the floor does not know about: `git --attr-source HEAD push --force` is read as the subcommand `HEAD`.
 - A program git runs from an option or setting: `--upload-pack`, `clone -u`, `--receive-pack`, `push --exec`, `remote.<name>.uploadpack`, `core.gitProxy`, `GIT_SSH`, `core.fsmonitor`, `diff.<driver>.textconv`, `filter.<driver>.clean` and `smudge`, and `gpg.program`.
-- An `ext::` URL or `insteadOf` rewrite that comes from config or the environment.
+- An `ext::` URL or `insteadOf` rewrite that comes from config or the environment, or from a subcommand's own `-c` or `--config` (`git clone -c 'url.ext::….insteadOf=…'`).
 - Working-tree commands that can discard changes: `git checkout <path>` without `--`, `git checkout-index -f`, and `git read-tree --reset` with `-u` grouped with other letters (`-vu`). `git rm -f` is allowed: it deletes no more than `rm -rf` of the same files, which is allowed too. `git branch -f` and `-M` on a protected branch are allowed: the remote keeps its history.
 
 ### Details: protected delete targets
@@ -189,7 +189,7 @@ Each command it reads meets the same rules as a bash command. A download kept in
 
 What an ordinary user owns under a system folder stays deletable: anything inside `/usr/local`, `/var/tmp`, `/var/folders`, `/var/home`, `/dev/shm`, their `/private/var` forms on macOS, and `C:\Windows\Temp` (the folder itself is protected). `/opt/<name>` and `/tmp/<name>` are not protected either.
 
-**How it decides.** A target is judged as written and as the path resolver resolves it: links, Windows 8.3 short names (`C:\PROGRA~1`), and the MSYS, Cygwin and WSL drive forms (`/c/Windows`) lead to the place they name. Names are compared without regard to case. In PowerShell text, `\` separates names as `/` does on every system, as PowerShell reads it: `..\data` names the same folder on Linux and macOS as on Windows. Before this version, Linux and macOS read such a PowerShell path as one file name.
+**How it decides.** A target is judged as written and as the path resolver resolves it: links, Windows 8.3 short names (`C:\PROGRA~1`), and the MSYS, Cygwin and WSL drive forms (`/c/Windows`) lead to the place they name. Names are compared without regard to case. In PowerShell text on Linux and macOS, a path that holds `\` is judged in two readings: with `\` as part of a name, which is what a native program PowerShell runs (`/bin/rm`) gets, and with `\` as `/`, which is how PowerShell's own commands (`Remove-Item`) read it. The text does not always show which of the two gets the path, so a refusal in either reading stands: `..\data` is refused, and so is `x\y/../data` where `x\y` is a folder. On Windows `\` always separates names. The same two readings hold for the guard's files below. Before this version, Linux and macOS read such a PowerShell path only as one file name.
 
 **Not covered.** A target whose value is not known (a variable set outside the text, a command's output other than `pwd`), and a delete made by a program or script (limit 1).
 
@@ -206,7 +206,7 @@ What an ordinary user owns under a system folder stays deletable: anything insid
 | --- | --- |
 | a redirection | its target |
 | `cp`, `mv`, `ln`, `install`, `rsync`, `scp`, `xcopy`, `robocopy`, and the PowerShell copy, move and rename commands | the destination: into a directory, each source under its own name; for a copied directory, its contents under their top-level names |
-| `mklink`, with any switch (`/D`, `/H`, `/J` or none), as a word or in `cmd /c` text | the link it makes, its first word that is not a switch |
+| `mklink`, with any switch (`/D`, `/H`, `/J` or none), as a word or in `cmd /c` text (the `cmd` spellings not read are under "Not covered") | the link it makes, its first word that is not a switch |
 | `rm`, `mv`, and the PowerShell remove commands | what they remove |
 | `tee`, `touch`, `truncate`, `mkfifo`, `mknod`, `dd of=`, `sed -i`, `perl -i`, `curl -o`, `wget -O`, `Invoke-WebRequest -OutFile`, and the PowerShell write commands | what they write |
 | `mkdir` | the directory it makes, at one of these files' paths or in the `approvals` folder (it cannot replace the data directory or a folder above it) |
@@ -243,7 +243,10 @@ Reading is denied only for these files in the data directory, also through a glo
 - A read of a bare name after `cd` in the same command. It is judged by its text.
 - A file name produced by command substitution or by another program.
 - A special file (a FIFO) made at the repository's `.opskit.yaml`: that file is not one of these files.
-- A link made in place of the folder that holds the override tokens (`mklink /J` or `ln -s` at `~/.opskit` when it does not exist yet): only the tokens' own names in it are protected. Nor is a link made elsewhere that points at the `approvals` folder.- Deleting a parent of the data directory, which `destructive-fs` judges, or deleting or moving the data directory by a relative name after a `cd` into its parent (`cd <data>/.. && rm -rf data`), which is not refused at all. Either deletes the approvals and the phone-approval files with it.
+- A link made in place of the folder that holds the override tokens (`mklink /J` or `ln -s` at `~/.opskit` when it does not exist yet): only the tokens' own names in it are protected. Nor is a link made elsewhere that points at the `approvals` folder.
+- `mklink` in `cmd` spellings the floor does not read: `cmd /cmklink …`, `cmd /c"mklink …"`, `cmd /q/c mklink …`, `mklink/J …`, and text quoted or escaped with `^` (`cmd /c ^"mklink …^"`, `m^klink`).
+- `find` forms not read as a delete: `find -- <dir> -delete`; `-exec` running `rm` through another program (`-exec env rm`, `-exec command rm`, `-exec busybox rm`) or a shell (`-exec sh -c 'rm …'`); and names piped on to a delete (`find … | xargs rm`).
+- Deleting a parent of the data directory, which `destructive-fs` judges, or deleting or moving the data directory by a relative name after a `cd` into its parent (`cd <data>/.. && rm -rf data`), which is not refused at all. Either deletes the approvals and the phone-approval files with it.
 
 ## Phone approval: built, off and unable to approve
 

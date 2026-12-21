@@ -50,6 +50,52 @@ func TestGitPushAfterDoubleDash(t *testing.T) {
 	}
 }
 
+// --config-env as its own word takes the next word only when it can be a setting (not an option, holding a "="):
+// any other next word is read as main read it, so what main found is still found. core.hooksPath is refused by its
+// name alone, also when its value comes from an environment variable.
+func TestGitConfigEnvTakesOnlyASettingWord(t *testing.T) {
+	repo := t.TempDir()
+	hooks := []string{"git-no-verify|git:hooksPath"}
+	for _, c := range []struct {
+		cmd  string
+		want []string
+	}{
+		{"git --config-env -c 'core.hooksPath=/tmp/h' status", hooks},
+		{"git --config-env -c'core.hooksPath=/tmp/h' status", hooks},
+		{"git --config-env config 'core.hooksPath' '/tmp/h'", hooks},
+		{"git --config-env -C . -c 'core.hooksPath=/tmp/h' status", hooks},
+		{"git -C . --config-env -c 'core.hooksPath=/tmp/h' push origin feature", hooks},
+		{"git --config-env core.hooksPath=HOOKS status", hooks},
+		{"git --config-env=core.hooksPath=HOOKS status", hooks},
+		{"git --config-env core.askpass=ASKPASS fetch origin", nil},
+		{"git --config-env status", nil},
+	} {
+		if got := gitFindings(repo, c.cmd); !slices.Equal(got, c.want) {
+			t.Errorf("%q: findings %v, want %v", c.cmd, got, c.want)
+		}
+	}
+}
+
+// remote.<name>.mirror makes a push a mirror push only when it is true; git reads an empty value ("key=") as false.
+// A key with no "=" (true to git) is not read by the floor: SECURITY.md lists it.
+func TestGitMirrorSettingValue(t *testing.T) {
+	repo := t.TempDir()
+	force := []string{"git-force-push|git:push:force"}
+	for _, c := range []struct {
+		cmd  string
+		want []string
+	}{
+		{"git -c remote.origin.mirror=true push origin", force},
+		{"git -c remote.origin.mirror=yes push origin", force},
+		{"git -c remote.origin.mirror= push origin", nil},
+		{"git -c remote.origin.mirror=false push origin", nil},
+	} {
+		if got := gitFindings(repo, c.cmd); !slices.Equal(got, c.want) {
+			t.Errorf("%q: findings %v, want %v", c.cmd, got, c.want)
+		}
+	}
+}
+
 // gitLongOption counts any prefix of a refused option, so an ordinary long option that is a prefix of none of them
 // must stay allowed, in full and in its "=value" form.
 func TestGitOrdinaryLongOptionsStayAllowed(t *testing.T) {

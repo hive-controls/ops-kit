@@ -38,6 +38,7 @@ func TestGitDiscardsUncommittedWork(t *testing.T) {
 		"git worktree remove ../wt --force":         "git:worktree:remove-force",
 		"git read-tree -u --reset HEAD":             "git:read-tree:reset",
 		"git read-tree --reset -u HEAD":             "git:read-tree:reset",
+		"git read-tree -u --res HEAD":               "git:read-tree:reset", // git takes a unique prefix of a long option
 		"git -C . switch --discard-changes feature": "git:switch:force",
 	}
 	allowed := []string{

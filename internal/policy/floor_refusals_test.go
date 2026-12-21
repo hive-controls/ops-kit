@@ -116,9 +116,9 @@ func TestGitInsteadOfExtIsJudgedAsTheProgram(t *testing.T) {
 	}
 }
 
-// PowerShell separates names with "\" as with "/" on every system, so a guarded folder written with backslashes is
-// refused on Linux and macOS as on Windows. main reads such a path as one file name on Linux and macOS (an older
-// gap, found by CI on Linux and macOS).
+// A guarded folder written with backslashes in PowerShell text is refused on Linux and macOS as on Windows: there
+// the second reading of the path ("\" as "/", pathReadings) reaches it. main reads such a path only as one file
+// name on Linux and macOS (an older gap, found by CI on Linux and macOS).
 func TestPowerShellBackslashPathOnEverySystem(t *testing.T) {
 	root, data, repo := cwdEnv(t)
 	R, D := filepath.ToSlash(root), filepath.ToSlash(data)
@@ -146,6 +146,43 @@ func TestPowerShellBackslashPathOnEverySystem(t *testing.T) {
 	// bash keeps "\" inside a name: a bash file name may hold one.
 	if res := cwdDecide(policy.DialectBash, repo, repo, data, `touch 'a\b'`); res.Decision != policy.DecisionAllow {
 		t.Errorf("bash touch 'a\\b': want allow, got %s %s (%s)", res.Decision, res.RuleID, res.Reason)
+	}
+}
+
+// On Linux and macOS a native program run from PowerShell text gets "\" as part of a name, while PowerShell's own
+// commands read it as "/". Neither is known from the text, so a path holding "\" has both readings there: main's
+// (unchanged, first) and with "\" as "/"; a refusal of either is kept. The folder x\y and the link a\b really exist,
+// so main's reading of each path below reaches the guarded place; the second reading of ..\data does.
+func TestPowerShellBackslashHasBothReadings(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip(`a Windows name cannot hold "\": it separates names there, in main's one reading`)
+	}
+	root, data, repo := cwdEnv(t)
+	for _, d := range []string{filepath.Join(root, `x\y`), filepath.Join(repo, `x\y`), filepath.Join(repo, ".git")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatalf("make %s: %v", d, err)
+		}
+	}
+	if err := os.Symlink(data, filepath.Join(root, `a\b`)); err != nil {
+		t.Fatalf("make the link a\\b: %v", err)
+	}
+	R, P := filepath.ToSlash(root), filepath.ToSlash(repo)
+	for _, c := range []struct{ cwd, cmd, rule string }{
+		{repo, "/bin/rm -rf '" + R + `/x\y/../data'`, "override-tamper"},                     // main's reading
+		{repo, "/bin/cp evil '" + R + `/x\y/../data/trusted-hooks.json'`, "override-tamper"}, // main's reading
+		{repo, "/bin/rm -rf '" + P + `/x\y/../.git'`, "destructive-fs"},                      // main's reading
+		{root, `/bin/rm -rf 'a\b/'`, "override-tamper"},                                      // main's reading: the link
+		{repo, `/bin/rm -rf '..\data'`, "override-tamper"},                                   // the second reading
+		{repo, `Remove-Item -Recurse -Force ..\data`, "override-tamper"},                     // the second reading
+	} {
+		if res := cwdDecide(policy.DialectPowerShell, c.cwd, repo, data, c.cmd); res.Decision != policy.DecisionDeny || res.RuleID != c.rule {
+			t.Errorf("%q: want a %s refusal, got %s %s (%s)", c.cmd, c.rule, res.Decision, res.RuleID, res.Reason)
+		}
+	}
+	for _, cmd := range []string{`/bin/rm -rf 'x\y'`, `/bin/rm -rf 'build\out'`, `New-Item src\notes.md`} {
+		if res := cwdDecide(policy.DialectPowerShell, repo, repo, data, cmd); res.Decision != policy.DecisionAllow {
+			t.Errorf("%q: want allow, got %s %s (%s)", cmd, res.Decision, res.RuleID, res.Reason)
+		}
 	}
 }
 
