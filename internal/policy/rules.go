@@ -6,6 +6,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/hive-controls/ops-kit/internal/formats"
@@ -19,13 +20,18 @@ func (s *scan) toolPaths(toolName string, ps []string, baseDir string) {
 		if strings.TrimSpace(p) == "" {
 			continue
 		}
-		if what, ok := s.guardFile(baseDir, p, pos); ok {
+		found := func(what string) {
 			s.add(&ruleFinding{
 				RuleID:    ruleOverrideTamper,
 				Reason:    fmt.Sprintf("direct tool access to %s %q is prohibited", what, p),
 				ActionKey: "override-tamper:" + filepath.ToSlash(p),
 				Guidance:  guardGuidance,
 			})
+		}
+		if what, ok := s.guardFile(baseDir, p, pos); ok {
+			found(what)
+		} else {
+			s.laterGuardFile(baseDir, p, pos, found)
 		}
 		if isSecretTargetMemo(s.lookups(), baseDir, p, s.pol.ExtraSecretPaths) {
 			guidance := "reference secrets via equip.yaml secret refs instead of reading credential files directly"
@@ -60,6 +66,9 @@ func isSecretTargetMemo(m *paths.Memo, baseDir, candidate string, extraSecrets [
 
 // lookups is the decision's memo of file-system answers, made on first use.
 func (s *scan) lookups() *paths.Memo {
+	if s.extra {
+		return s.x.memo // the added phase's own (added.go)
+	}
 	if s.memo == nil {
 		s.memo = paths.NewMemo()
 	}
@@ -140,6 +149,15 @@ secretLoop:
 	// Check destructive filesystem removal or formatting.
 	if !s.disabled["destructive-fs"] {
 		s.addAll(evaluateDestructiveFS(norm, args, baseDir, s.scopeRoot, func(t string) bool { return s.protectedDelete(baseDir, t) }))
+		// The second reading of a PowerShell "\" path (pathReadings) is an added judgement: after main's reading.
+		if !s.extra && s.psSpell && runtime.GOOS != "windows" && slices.ContainsFunc(args, func(a string) bool { return strings.Contains(a, `\`) }) {
+			args := slices.Clone(args)
+			s.later(func() {
+				if s.chargeReadings(args) {
+					s.addAll(evaluateDestructiveFS(norm, args, baseDir, s.scopeRoot, func(t string) bool { return s.protectedDelete(baseDir, t) }))
+				}
+			})
+		}
 		if s.psNames && psFormatCommands[norm] {
 			s.add(formattingFinding(norm))
 		}
@@ -148,11 +166,16 @@ secretLoop:
 	// Check git bypass / destructive push operations.
 	if norm == "git" {
 		s.addAll(evaluateGitCommand(args, assigns, s.pol, s.disabled))
+		// A program git runs is judged as shell text; one main did not judge (an ext:: program, a setting after the
+		// word main stopped at) is an added judgement, so it runs after main's reading (added.go).
+		addedProgram := func(name, v string, known bool) {
+			s.later(func() { s.runsProgram(name, v, known, nil, 0, baseDir) })
+		}
 		for _, g := range gitSettings(args) {
 			known := g.at >= len(argOK) || argOK[g.at]
 			// url.<base>.insteadOf and pushInsteadOf rewrite a remote's URL to <base>: an ext:: base runs its program.
 			if base, ok := gitInsteadOfExt(g.name); ok {
-				s.runsProgram("ext::", extCommand(base), known, nil, 0, baseDir)
+				addedProgram("ext::", extCommand(base), known)
 			}
 			// The name is enough, also with --config-env: any value changes which hooks git runs.
 			if strings.EqualFold(g.name, "core.hooksPath") && !s.disabled["git-no-verify"] {
@@ -171,10 +194,12 @@ secretLoop:
 				s.add(&ruleFinding{RuleID: "git-force-push", Reason: reason, ActionKey: "git:push:force"})
 			}
 			switch {
-			case gitShellKey(g.name, g.value): // git runs the value as a command line
+			case gitShellKey(g.name, g.value) && !g.beyond: // git runs the value as a command line
 				s.runsProgram(g.name, strings.TrimPrefix(g.value, "!"), known, nil, 0, baseDir)
+			case gitShellKey(g.name, g.value):
+				addedProgram(g.name, strings.TrimPrefix(g.value, "!"), known)
 			case strings.HasPrefix(g.value, "ext::"):
-				s.runsProgram("ext::", extCommand(g.value), known, nil, 0, baseDir)
+				addedProgram("ext::", extCommand(g.value), known)
 			}
 		}
 		// An ext:: URL (a remote, a clone source, or an option's value: --remote=, --repo=) runs the program it names.
@@ -183,7 +208,7 @@ secretLoop:
 				a = v
 			}
 			if strings.HasPrefix(a, "ext::") {
-				s.runsProgram("ext::", extCommand(a), i >= len(argOK) || argOK[i], nil, 0, baseDir)
+				addedProgram("ext::", extCommand(a), i >= len(argOK) || argOK[i])
 			}
 		}
 	}
@@ -248,11 +273,13 @@ func extCommand(url string) string {
 }
 
 // gitSetting is one setting a git command line sets; at is the index of the argument that holds its value. fromEnv:
-// set with --config-env, from an environment variable whose value the text does not hold.
+// set with --config-env, from an environment variable whose value the text does not hold. beyond: after the word
+// main's reading stopped at, so main never read it.
 type gitSetting struct {
 	name, value string
 	at          int
 	fromEnv     bool
+	beyond      bool
 }
 
 // gitInsteadOfExt is the URL base of a url.<base>.insteadOf or url.<base>.pushInsteadOf setting when it is an
@@ -287,6 +314,7 @@ func gitShellKey(key, value string) bool {
 // key value. A config command that reads, lists or removes sets nothing.
 func gitSettings(args []string) []gitSetting {
 	var out []gitSetting
+	beyond := false
 	for i := 0; i < len(args); i++ {
 		switch a := args[i]; {
 		case strings.HasPrefix(a, "-c") && strings.ContainsAny(a, " \t"):
@@ -301,7 +329,7 @@ func gitSettings(args []string) []gitSetting {
 					kv = f[j][2:]
 				}
 				if k, v, ok := strings.Cut(kv, "="); ok {
-					out = append(out, gitSetting{name: k, value: v, at: i})
+					out = append(out, gitSetting{name: k, value: v, at: i, beyond: beyond})
 				}
 			}
 		case a == "-c" && i+1 < len(args), strings.HasPrefix(a, "-c") && len(a) > 2:
@@ -311,7 +339,7 @@ func gitSettings(args []string) []gitSetting {
 				kv = args[i]
 			}
 			if k, v, ok := strings.Cut(kv, "="); ok {
-				out = append(out, gitSetting{name: k, value: v, at: i})
+				out = append(out, gitSetting{name: k, value: v, at: i, beyond: beyond})
 			}
 		case a == "--config-env" && i+1 < len(args), strings.HasPrefix(a, "--config-env="):
 			// --config-env=<name>=<envvar>: git splits at the last "=", an environment variable's name has none.
@@ -325,9 +353,10 @@ func gitSettings(args []string) []gitSetting {
 					continue
 				}
 				i++
+				beyond = true // main stopped at this word: what follows is the added reading's only
 			}
 			if j := strings.LastIndexByte(kv, '='); j > 0 {
-				out = append(out, gitSetting{name: kv[:j], at: i, fromEnv: true})
+				out = append(out, gitSetting{name: kv[:j], at: i, fromEnv: true, beyond: beyond})
 			}
 		case a == "-C" || a == "--git-dir" || a == "--work-tree" || a == "--namespace":
 			i++
@@ -348,7 +377,7 @@ func gitSettings(args []string) []gitSetting {
 				}
 			}
 			if len(pos) >= 2 {
-				out = append(out, gitSetting{name: args[pos[0]], value: args[pos[1]], at: pos[1]})
+				out = append(out, gitSetting{name: args[pos[0]], value: args[pos[1]], at: pos[1], beyond: beyond})
 			}
 			return out
 		default:

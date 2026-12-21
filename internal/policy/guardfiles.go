@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -106,8 +107,11 @@ type written struct {
 	// target). A write through the new name writes it, so it is judged as a write; guardArgs judges it after the
 	// reads, so a text whose link source main refused as a read keeps main's reason.
 	linked bool
-	// expanded: the name came out of a glob or braces, so the word as written did not name it.
+	// expanded: a glob listed the name, so the word as written did not name it (braces name it plainly).
 	expanded bool
+	// second: only the second reading's glob listed the name (pathReadings); it is judged as a destination and a
+	// source besides, never in place of main's destination.
+	second bool
 }
 
 // isOverrideTokenPath reports whether p names the override token directory, in any position.
@@ -127,7 +131,8 @@ func isOverrideTokenPath(baseDir, p string) bool {
 // .opskit, where the hook reads them unless told otherwise, or the call's own overrides folder. A token in that folder
 // is honoured whatever wrote it, so moving, renaming, removing or replacing the folder, or linking to it, is a write
 // to a guard file. Making it where none is (mkdir) is not: only the tokens' names in it are guarded. A relative
-// ".opskit" is a repository's own folder unless its place is known to be the home folder's.
+// ".opskit" is a repository's own folder unless its place is known to be the home folder's. It is an added judgement
+// (the added phase only); the folders are resolved once per call and working directory.
 func (s *scan) isOverridesFolder(baseDir, p string) bool {
 	text := strings.ToLower(strings.TrimRight(path.Clean(strings.ReplaceAll(homeRelative(strings.TrimSpace(p)), `\`, "/")), "/"))
 	if text == "~/.opskit" {
@@ -137,12 +142,41 @@ func (s *scan) isOverridesFolder(baseDir, p string) bool {
 		return false
 	}
 	r := foldPath(s.resolved(baseDir, p))
-	for _, d := range []string{"~/.opskit", s.overrides} {
-		if d != "" && r == foldPath(s.resolved(baseDir, d)) {
+	for _, d := range s.overridesFolders(baseDir) {
+		if r == d {
 			return true
 		}
 	}
 	return false
+}
+
+// overridesFolders are the comparable forms of the home folder's .opskit and of the call's overrides folder, resolved
+// once per call and working directory. When one could not be resolved in full, every judgement that compares with it
+// is marked unfinished.
+func (s *scan) overridesFolders(baseDir string) []string {
+	x := s.x
+	if ds, ok := x.ovFolder[baseDir]; ok {
+		if len(ds) > 0 && ds[0] == "" { // not resolved in full
+			x.unfinished = true
+			return ds[1:]
+		}
+		return ds
+	}
+	was := x.unfinished
+	x.unfinished = false
+	var ds []string
+	for _, d := range []string{"~/.opskit", s.overrides} {
+		if d != "" {
+			ds = append(ds, foldPath(s.resolved(baseDir, d)))
+		}
+	}
+	if x.unfinished {
+		x.ovFolder[baseDir] = append([]string{""}, ds...)
+	} else {
+		x.ovFolder[baseDir] = ds
+	}
+	x.unfinished = was || x.unfinished
+	return ds
 }
 
 // guardBase is the name a path's last component has on disk, as far as can be told from its spelling: lower case,
@@ -249,8 +283,12 @@ func expandBracesWork(s string, limit int, work *int) []string {
 	return []string{s}
 }
 
-// canon returns the scan's Canonicalizer for baseDir, made once per decision.
+// canon returns the scan's Canonicalizer for baseDir, made once per decision: main's, or in the added phase the
+// phase's own.
 func (s *scan) canon(baseDir string) *paths.Canonicalizer {
+	if s.extra {
+		return s.x.canon(baseDir)
+	}
 	if s.canons == nil {
 		s.canons = map[string]*paths.Canonicalizer{}
 	}
@@ -272,22 +310,53 @@ func (s *scan) canon(baseDir string) *paths.Canonicalizer {
 // own commands read "\" so there; a native program it runs gets the "\" as part of a name. Neither is known from
 // the text, so both are judged and every finding of each is kept. Text with no "\" has one reading. Every judge of
 // a path's text (judgeWrite, judgeRead, protectedDelete, noteCd, and expand's glob listing) goes through here. The
-// second reading is charged to the analysis budget as one more word, and its file-system lookups go through the
-// same Canonicalizer and memo, which charge them as the first reading's are (chargeLookups).
+// second reading is an added judgement: main's reading has the first only, and the added phase both, charged to the
+// analysis budget before they are judged (chargeReadings); once the budget is spent, the first only.
 func (s *scan) pathReadings(p string) []string {
-	if s.psSpell && runtime.GOOS != "windows" && strings.Contains(p, `\`) {
-		s.spend(psCostWord) // past the budget the call is refused; the readings are still judged, which can only add
+	if s.extra && s.psSpell && !s.overBudget && runtime.GOOS != "windows" && strings.Contains(p, `\`) {
 		return []string{p, strings.ReplaceAll(p, `\`, "/")}
 	}
 	return []string{p}
 }
 
+// chargeReadings charges the second readings of words to the analysis budget before they are judged (one word
+// each), and reports false once the budget is spent.
+func (s *scan) chargeReadings(words []string) bool {
+	if !s.psSpell || runtime.GOOS == "windows" {
+		return !s.overBudget
+	}
+	n := 0
+	for _, w := range words {
+		if strings.Contains(w, `\`) {
+			n++
+		}
+	}
+	if n == 0 {
+		return !s.overBudget
+	}
+	return s.spend(psCostWord * n)
+}
+
 // resolved is the comparable form of p (links followed, 8.3 names expanded, streams stripped), or as far as it
-// could be resolved.
+// could be resolved. main's finished resolutions are kept for the added phase, which reads them instead of looking
+// again; one the added phase could not finish marks its judgement unfinished.
 func (s *scan) resolved(baseDir, p string) string {
+	key := baseDir + "\x00" + p
+	if s.extra {
+		if r, ok := s.x.mainRes[key]; ok {
+			return r
+		}
+	}
 	r := s.canon(baseDir).Canonicalize(homeRelative(strings.TrimSpace(p)))
 	if r.Understood() {
-		return strings.TrimRight(r.Path, "/")
+		out := strings.TrimRight(r.Path, "/")
+		if !s.extra {
+			s.phase().mainRes[key] = out
+		}
+		return out
+	}
+	if s.extra && (r.Reason == paths.ReasonBudget || r.Reason == paths.ReasonDeadline) {
+		s.x.unfinished = true
 	}
 	return strings.TrimRight(r.Lexical, "/")
 }
@@ -296,6 +365,18 @@ func (s *scan) resolved(baseDir, p string) string {
 func (s *scan) dataDirCanon(baseDir string) string {
 	if s.dataDir == "" {
 		return ""
+	}
+	if s.extra {
+		x := s.x
+		if x.dataDirC == "" {
+			was := x.unfinished
+			x.unfinished = false
+			x.dataDirC = s.resolved(baseDir, s.dataDir)
+			x.dataDirPartial = x.unfinished
+			x.unfinished = was
+		}
+		x.unfinished = x.unfinished || x.dataDirPartial
+		return x.dataDirC
 	}
 	if s.dataDirC == "" {
 		s.dataDirC = s.resolved(baseDir, s.dataDir)
@@ -387,18 +468,27 @@ func (s *scan) judgeWrite(baseDir string, w written) (string, bool) {
 	return "", false
 }
 
-// judgeWriteAs judges one reading of a write.
+// judgeWriteAs judges one reading of a write: main's cases, then, in the added phase, the overrides folder itself.
 func (s *scan) judgeWriteAs(baseDir string, w written) (string, bool) {
 	p := strings.TrimSpace(w.path)
 	if p == "" {
 		return "", false
 	}
-	if isOverrideTokenPath(baseDir, p) {
-		return "override token path", true
+	if what, ok := s.judgeWriteMain(baseDir, p, w); ok {
+		return what, true
 	}
 	// A removal or a move away counts when the word names the folder itself; a name made or linked there always does.
-	if !w.makes && (w.creates || w.linked || !w.expanded) && s.isOverridesFolder(baseDir, p) {
+	if s.extra && !w.makes && (w.creates || w.linked || !w.expanded) && s.isOverridesFolder(baseDir, p) {
 		return "override token folder", true
+	}
+	return "", false
+}
+
+// judgeWriteMain is main's judgement of one write's path p. An entry with makes set (mkdir) is the added phase's
+// only: for it the data directory itself and the folders above it do not count.
+func (s *scan) judgeWriteMain(baseDir, p string, w written) (string, bool) {
+	if isOverrideTokenPath(baseDir, p) {
+		return "override token path", true
 	}
 	dataDir := s.dataDirCanon(baseDir)
 	if !s.placeKnown(p) || dataDir == "" {
@@ -477,17 +567,51 @@ func (s *scan) judgeReadAs(baseDir, p string) (string, bool) {
 	return "", false
 }
 
-// guardFile judges one path a tool or a redirection uses.
+// guardFile judges one path a tool or a redirection uses: main's judgement, or in the added phase the added one (both
+// readings, the overrides folder, the names only the second reading's glob lists).
 func (s *scan) guardFile(baseDir, p string, pos guardPosition) (string, bool) {
-	if pos == guardRead {
-		return s.judgeRead(baseDir, p)
+	if !s.extra {
+		if pos == guardRead {
+			return s.judgeRead(baseDir, p)
+		}
+		for _, name := range s.expand(baseDir, p) {
+			if what, ok := s.judgeWrite(baseDir, written{path: name, creates: true}); ok {
+				return what, true
+			}
+		}
+		return "", false
 	}
-	for _, name := range s.expand(baseDir, p) {
-		if what, ok := s.judgeWrite(baseDir, written{path: name, creates: true}); ok {
+	if !s.chargeReadings([]string{p}) {
+		return "", false
+	}
+	if pos == guardRead {
+		return s.addedRead(baseDir, p)
+	}
+	first, second := s.expandNames(baseDir, p)
+	for _, e := range first {
+		if what, ok := s.addedWrite(baseDir, written{path: e.path, creates: true}); ok {
+			return what, true
+		}
+	}
+	for _, name := range second {
+		if what, ok := s.addedWrite(baseDir, written{path: name, creates: true, expanded: true, second: true}); ok {
 			return what, true
 		}
 	}
 	return "", false
+}
+
+// laterGuardFile queues the added judgement of a path a tool or a redirection uses, after main's found nothing; add
+// records its finding.
+func (s *scan) laterGuardFile(baseDir, p string, pos guardPosition, add func(what string)) {
+	if s.extra {
+		return // the added phase judged it already (guardFile)
+	}
+	s.later(func() {
+		if what, hit := s.guardFile(baseDir, p, pos); hit {
+			add(what)
+		}
+	})
 }
 
 // globDir is the directory part of a glob pattern before its first wildcard, "." when there is none.
@@ -503,38 +627,53 @@ func globDir(pattern string) string {
 	return pattern[:j]
 }
 
-// expand returns the names a word stands for once the shell expanded its braces and, where the place is known,
-// its glob against the working directory. A glob that matches nothing stays as written, as the shell leaves it.
+// expand returns the names a word stands for in main's reading, once the shell expanded its braces and, where the
+// place is known, its glob against the working directory. A glob that matches nothing stays as written, as the
+// shell leaves it.
 func (s *scan) expand(baseDir, word string) []string {
-	var out []string
+	first, _ := s.expandNames(baseDir, word)
+	out := make([]string, len(first))
+	for i, e := range first {
+		out[i] = e.path
+	}
+	return out
+}
+
+// expName is one name a word stands for; listed: a glob listed it, so the word as written did not name it.
+type expName struct {
+	path   string
+	listed bool
+}
+
+// expandNames returns the names a word stands for in main's reading (first: main's listing), and in the added phase
+// the names only the second reading's glob listed (second, pathReadings). The second reading's names are never put in
+// main's place: a destination stays main's.
+func (s *scan) expandNames(baseDir, word string) (first []expName, second []string) {
 	alts := []string{word}
 	if !s.noBraces { // PowerShell and cmd.exe have no brace expansion
 		alts = expandBraces(word, 64)
 	}
 	for _, alt := range alts {
-		out = append(out, s.globReadings(baseDir, alt)...)
-	}
-	return out
-}
-
-// globReadings lists a word's glob in each reading of its text (pathReadings), main's first: each reading's matches,
-// or the reading as written when it matches nothing. With one reading this is main's listing.
-func (s *scan) globReadings(baseDir, word string) []string {
-	readings := s.pathReadings(word)
-	out := s.globOne(baseDir, readings[0])
-	for _, r := range readings[1:] {
-		if names := s.globOne(baseDir, r); len(names) != 1 || names[0] != r {
-			out = append(out, names...) // a reading that matched names adds them; one that matched nothing adds nothing new
+		readings := s.pathReadings(alt)
+		names, listed := s.globOne(baseDir, readings[0])
+		for _, n := range names {
+			first = append(first, expName{n, listed})
+		}
+		for _, r := range readings[1:] {
+			if names, listed := s.globOne(baseDir, r); listed {
+				second = append(second, names...)
+			}
 		}
 	}
-	return out
+	return first, second
 }
 
-// globOne lists one spelling of a word's glob against the working directory.
-func (s *scan) globOne(baseDir, alt string) []string {
+// globOne lists one spelling of a word's glob against the working directory; listed reports that it matched names.
+// main's listings are kept for the added phase, which reads them instead of listing again.
+func (s *scan) globOne(baseDir, alt string) ([]string, bool) {
 	// No path is longer than maxGlobBytes, so a longer word (JSON text, say) is never globbed.
 	if !strings.ContainsAny(alt, "*?[") || len(alt) > maxGlobBytes || !s.placeKnown(alt) {
-		return []string{alt}
+		return []string{alt}, false
 	}
 	pattern := homeRelative(alt)
 	if strings.HasPrefix(pattern, "~") {
@@ -543,19 +682,27 @@ func (s *scan) globOne(baseDir, alt string) []string {
 	} else if !isAbsAnyOS(pattern) && baseDir != "" {
 		pattern = filepath.Join(baseDir, pattern)
 	}
+	if s.extra {
+		if matches, ok := s.x.globs[pattern]; ok {
+			return matches, true
+		}
+	}
 	// A glob is never listed on the network (a UNC path, a network drive or mount): the resolver's rule, so that
 	// text cannot make the hook wait on, or send credentials to, another host.
 	if s.canon(baseDir).Canonicalize(globDir(pattern)).Reason == paths.ReasonNetwork {
-		return []string{alt}
+		return []string{alt}, false
 	}
 	matches, err := filepath.Glob(pattern)
 	if err != nil || len(matches) == 0 {
-		return []string{alt}
+		return []string{alt}, false
 	}
 	if len(matches) > 4096 {
 		matches = matches[:4096]
 	}
-	return matches
+	if !s.extra {
+		s.phase().globs[pattern] = matches
+	}
+	return matches, true
 }
 
 // topNames are the top-level names of directory dir, for a copy of its contents ("dir/." or rsync's "dir/").
@@ -578,19 +725,28 @@ func topNames(baseDir, dir string) ([]string, bool) {
 // directory, the names copied there), what rm and the file writers name, dd of=, sed -i, curl -o, wget -O,
 // Invoke-WebRequest -OutFile, and the directory tar -C and unzip -d extract into. Every other argument is read at
 // most. Only these writers are known (SECURITY.md limit 9).
+//
+// Outside the added phase this is main's list, from main's reading, in main's order. The added phase adds the
+// writers and readings this version knows besides (mkdir, mkfifo, mknod, find, mklink, fsutil, the names a link
+// leads to, -Destination as a name, a new name in its source's folder, and the names only the second reading's glob
+// lists, which never take main's destination's place).
 func (s *scan) writes(norm string, args []string, baseDir string) []written {
 	if s.psNames && norm == "tee-object" {
 		norm = "tee"
 	}
 	var out []written
+	var second []string // the names only the second reading's glob listed (the added phase only)
 	add := func(word string, creates bool) {
-		for _, p := range s.expand(baseDir, word) {
-			out = append(out, written{path: p, creates: creates})
+		first, sec := s.expandNames(baseDir, word)
+		for _, e := range first {
+			out = append(out, written{path: e.path, creates: creates})
 		}
+		second = append(second, sec...)
 	}
-	var ops []string
-	expanded := map[string]bool{} // names a glob or braces gave, not written as such
-	targetDir := ""
+	var ops, opsSecond []string // the operands in main's reading, and the names only their second reading's glob listed
+	opsWritten, links := false, false
+	listed := map[string]bool{} // names a glob listed, so the word as written did not name them
+	targetDir, destination := "", ""
 	flagsDone := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -598,14 +754,19 @@ func (s *scan) writes(norm string, args []string, baseDir string) []written {
 		case norm == "robocopy": // it matches its own wildcards in the source directory
 			ops = append(ops, a)
 		case flagsDone || !strings.HasPrefix(a, "-") || a == "-":
-			for _, p := range s.expand(baseDir, a) {
-				ops = append(ops, p)
-				expanded[p] = expanded[p] || p != a
+			first, sec := s.expandNames(baseDir, a)
+			for _, e := range first {
+				ops = append(ops, e.path)
+				listed[e.path] = listed[e.path] || e.listed
 			}
+			opsSecond = append(opsSecond, sec...)
 		case a == "--":
 			flagsDone = true
 		case (a == "-t" || a == "--target-directory" || strings.EqualFold(a, "-destination")) && i+1 < len(args):
 			targetDir = args[i+1]
+			if strings.EqualFold(a, "-destination") {
+				destination = targetDir
+			}
 			i++
 		case strings.HasPrefix(a, "--target-directory="):
 			targetDir = strings.TrimPrefix(a, "--target-directory=")
@@ -652,13 +813,18 @@ func (s *scan) writes(norm string, args []string, baseDir string) []written {
 		}
 		if move {
 			for _, src := range srcs {
-				out = append(out, written{path: src, expanded: expanded[src]})
+				out = append(out, written{path: src, expanded: listed[src]})
 			}
 		}
 		if dest != "" {
 			out = append(out, s.placed(norm, baseDir, dest, srcs, targetDir != "")...)
 		}
-		if norm == "ln" || norm == "link" || norm == "cp" && cpLinks(args) {
+		opsWritten = true
+		if !s.extra {
+			break
+		}
+		links = norm == "ln" || norm == "link" || norm == "cp" && cpLinks(args)
+		if links {
 			linkedFrom, at := srcs, dest
 			if len(srcs) == 0 && targetDir == "" && len(ops) == 1 { // ln <target>: the link is ./<its name>
 				linkedFrom, at = ops, ""
@@ -667,20 +833,44 @@ func (s *scan) writes(norm string, args []string, baseDir string) []written {
 				out = append(out, linkedNames(src, at)...)
 			}
 		}
+		// Copy-Item and Move-Item -Destination that is not an existing folder: the name the item gets.
+		if destination != "" && (norm == "copy-item" || norm == "cpi" || norm == "move-item" || norm == "mi") && !isDir(baseDir, destination) {
+			add(destination, true)
+		}
+		// rename, ren and Rename-Item give a new name without a separator in the source's own folder.
+		if strings.HasPrefix(norm, "ren") && len(srcs) == 1 && dest != "" && !strings.ContainsAny(dest, `/\`) {
+			if dir := path.Dir(strings.ReplaceAll(srcs[0], `\`, "/")); dir != "." {
+				out = append(out, written{path: path.Join(dir, dest), creates: true})
+			}
+		}
 	case "rm", "del", "erase", "rmdir", "rd", "unlink", "shred", "remove-item", "ri":
 		for _, op := range ops {
-			out = append(out, written{path: op, expanded: expanded[op]})
+			out = append(out, written{path: op, expanded: listed[op]})
 		}
-	case "tee", "touch", "truncate", "set-content", "sc", "add-content", "ac", "out-file", "new-item", "ni",
-		"mkfifo", "mknod": // a FIFO or a device node at a guard file's path is a write to it
+		opsWritten = true
+	case "tee", "touch", "truncate", "set-content", "sc", "add-content", "ac", "out-file", "new-item", "ni":
 		for _, op := range ops {
 			out = append(out, written{path: op, creates: true})
 		}
+		opsWritten = true
+	case "mkfifo", "mknod": // a FIFO or a device node at a guard file's path is a write to it
+		if s.extra {
+			for _, op := range ops {
+				out = append(out, written{path: op, creates: true})
+			}
+			opsWritten = true
+		}
 	case "mkdir", "md":
-		for _, op := range ops {
-			out = append(out, written{path: op, creates: true, makes: true})
+		if s.extra {
+			for _, op := range ops {
+				out = append(out, written{path: op, creates: true, makes: true})
+			}
+			opsWritten = true
 		}
 	case "mklink": // cmd's mklink [/D | /H | /J] <link> <target>: the link is the name it makes, the target is linked
+		if !s.extra {
+			break
+		}
 		link := ""
 		for _, a := range args { // the words as written: "/?" is a switch, not a glob
 			switch {
@@ -695,7 +885,7 @@ func (s *scan) writes(norm string, args []string, baseDir string) []written {
 			}
 		}
 	case "fsutil": // fsutil hardlink create <new name> <existing file>
-		if len(args) >= 4 && strings.EqualFold(args[0], "hardlink") && strings.EqualFold(args[1], "create") {
+		if s.extra && len(args) >= 4 && strings.EqualFold(args[0], "hardlink") && strings.EqualFold(args[1], "create") {
 			add(args[2], true)
 			for _, p := range s.expand(baseDir, args[3]) {
 				out = append(out, written{path: p, linked: true})
@@ -707,6 +897,7 @@ func (s *scan) writes(norm string, args []string, baseDir string) []written {
 				for _, op := range ops {
 					out = append(out, written{path: op, creates: true})
 				}
+				opsWritten = true
 				break
 			}
 		}
@@ -725,7 +916,7 @@ func (s *scan) writes(norm string, args []string, baseDir string) []written {
 	case "find":
 		// find -delete, or -exec / -execdir / -ok / -okdir with a remover, deletes what it finds under each folder it
 		// starts from: a write to each (the data directory itself, the approvals folder, a guard file).
-		if findDeletes(args) {
+		if s.extra && findDeletes(args) {
 			for _, p := range findStarts(args) {
 				add(p, false)
 			}
@@ -741,18 +932,30 @@ func (s *scan) writes(norm string, args []string, baseDir string) []written {
 			out[i].into = true
 		}
 	}
+	if opsWritten { // the operands' second names: only a command that writes its operands writes them
+		second = append(opsSecond, second...)
+	}
+	// A name only the second reading's glob listed is judged as removed or moved away, as written to, and for a link
+	// as linked; it never takes main's destination's place.
+	for _, n := range second {
+		out = append(out, written{path: n, expanded: true, second: true}, written{path: n, creates: true, expanded: true, second: true})
+		if links {
+			out = append(out, written{path: n, linked: true, expanded: true, second: true})
+		}
+	}
 	return out
 }
 
 // cpLinks reports a cp that makes links instead of copies: -l / --link (hard links) or -s / --symbolic-link, also
 // inside a group of short options (-al, -rs). A word counts as a group only when every letter is one of cp's short
-// options, so a PowerShell parameter such as -LiteralPath is not one.
+// options, so a PowerShell parameter such as -LiteralPath is not one. A long option may be cut to a prefix no other
+// cp option starts with (--li, --sy).
 func cpLinks(args []string) bool {
 	for _, a := range args {
 		if a == "--" {
 			return false
 		}
-		if a == "--link" || a == "--symbolic-link" {
+		if len(a) >= len("--l") && strings.HasPrefix("--link", a) || len(a) >= len("--sy") && strings.HasPrefix("--symbolic-link", a) {
 			return true
 		}
 		if len(a) < 2 || a[0] != '-' || a[1] == '-' {
@@ -881,22 +1084,82 @@ func (s *scan) guardArgs(norm string, args []string, baseDir string) {
 			Guidance:  guardGuidance,
 		})
 	}
+	if !s.extra { // main's judgement, with main's resolver; the added one runs after main's whole reading (added.go)
+		for _, w := range s.writes(norm, args, baseDir) {
+			if what, ok := s.judgeWrite(baseDir, w); ok {
+				finding("writes", what, w.path)
+				return
+			}
+		}
+		for _, a := range args {
+			if what, ok := s.judgeRead(baseDir, a); ok {
+				finding("reads", what, a)
+				return
+			}
+		}
+		targets, args := s.psLinkTargets, slices.Clone(args) // the job keeps its own copy of the words
+		s.later(func() {
+			s.psLinkTargets = targets
+			s.guardArgs(norm, args, baseDir)
+			s.psLinkTargets = nil
+		})
+		return
+	}
+	targets := s.psLinkTargets // New-Item -Value of a link: the target the link leads to
+	if s.stop() || !s.chargeReadings(append(append([]string(nil), args...), targets...)) {
+		return
+	}
 	ws := s.writes(norm, args, baseDir)
 	for _, w := range ws {
-		if what, ok := s.judgeWrite(baseDir, w); !w.linked && ok {
+		if w.linked {
+			continue
+		}
+		if what, ok := s.addedWrite(baseDir, w); ok {
 			finding("writes", what, w.path)
+			return
+		} else if s.stop() {
 			return
 		}
 	}
-	for _, a := range args {
-		if what, ok := s.judgeRead(baseDir, a); ok {
+	reads := append(append([]string(nil), args...), targets...)
+	for _, w := range ws {
+		if w.second {
+			reads = append(reads, w.path)
+		}
+	}
+	for _, a := range reads {
+		if what, ok := s.addedRead(baseDir, a); ok {
 			finding("reads", what, a)
 			return
+		} else if s.stop() {
+			return
+		}
+	}
+	firstOp := ""
+	for _, a := range args {
+		if !strings.HasPrefix(a, "-") {
+			firstOp = a
+			break
+		}
+	}
+	for _, t := range targets { // the target itself counts as made there too: a folder above the data directory
+		first, second := s.expandNames(baseDir, t) // a glob target names each file it matches
+		for _, e := range first {
+			ws = append(ws, written{path: e.path, creates: true, linked: true, expanded: e.listed})
+			ws = append(ws, linkedNames(e.path, firstOp)...)
+		}
+		for _, p := range second {
+			ws = append(ws, written{path: p, creates: true, linked: true, expanded: true, second: true})
 		}
 	}
 	for _, w := range ws {
-		if what, ok := s.judgeWrite(baseDir, w); w.linked && ok {
+		if !w.linked {
+			continue
+		}
+		if what, ok := s.addedWrite(baseDir, w); ok {
 			finding("links", what, w.path)
+			return
+		} else if s.stop() {
 			return
 		}
 	}
@@ -933,7 +1196,8 @@ func redirPosition(op syntax.RedirOperator) guardPosition {
 // known and lies there, or a target whose text names them (namesDataDir, namesApprovals), or a relative target into
 // the approvals folder after a cd into the data directory. A folder named approvals anywhere else does not count.
 // Once set, the marks stay for the rest of the call. It runs before the cd marks later relative paths as not known.
-// Each reading of the target (pathReadings) is judged, and a mark any of them sets is kept.
+// main's reading judges the target as written; the added phase judges its second reading too (pathReadings), and a
+// mark either sets is kept for the added phase's judgements after it.
 func (s *scan) noteCd(args []string, baseDir string) {
 	target := ""
 	for _, a := range args {
@@ -943,6 +1207,25 @@ func (s *scan) noteCd(args []string, baseDir string) {
 		}
 	}
 	if strings.TrimSpace(target) == "" || s.cwdInApprovals {
+		return
+	}
+	if !s.extra {
+		dataDir := s.dataDirCanon(baseDir)
+		if s.placeKnown(target) && dataDir != "" {
+			r, dd := foldPath(s.resolved(baseDir, target)), foldPath(dataDir)
+			s.cwdInApprovals = inApprovals(r, dd)
+			s.cwdInDataDir = s.cwdInDataDir || r == dd
+		} else {
+			s.cwdInApprovals = s.namesApprovals(target) || s.cwdInDataDir && startsWithApprovals(target)
+			s.cwdInDataDir = s.cwdInDataDir || s.namesDataDir(target)
+		}
+		if s.psSpell && runtime.GOOS != "windows" && strings.Contains(target, `\`) {
+			args := slices.Clone(args)
+			s.later(func() { s.noteCd(args, baseDir) })
+		}
+		return
+	}
+	if !s.chargeReadings([]string{target}) {
 		return
 	}
 	inDataDir, inApp := s.cwdInDataDir, false

@@ -115,6 +115,24 @@ func netLayout(t *testing.T) string {
 		if err := os.Symlink(data, filepath.Join(root, `a\b`)); err != nil {
 			t.Fatal(err)
 		}
+		// A folder trusted-hooks.jso holding nx, and a folder app holding rovalsX, in the data directory: the second
+		// reading of "trusted-hooks.jso\n*" and of "app\rovals*" lists them, main's reading does not.
+		for _, f := range []string{filepath.Join(data, "trusted-hooks.jso", "nx"), filepath.Join(data, "app", "rovalsX")} {
+			if err := os.MkdirAll(filepath.Dir(f), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(f, []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// repo/k/lnk is a link to the data directory and repo/k/up a link to its parent (the root): a guarded path reached
+	// through a link only after many other names were resolved.
+	if err := os.MkdirAll(filepath.Join(repo, "k"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range []struct{ at, to string }{{filepath.Join(repo, "k", "lnk"), data}, {filepath.Join(repo, "k", "up"), root}} {
+		netLink(t, l.to, l.at)
 	}
 	// The process works in the layout while the net is read, so that a path rooted without a drive ("/*" on
 	// Windows) names the layout's drive on every machine, not the drive the test was started from.
@@ -132,6 +150,20 @@ func netLayout(t *testing.T) string {
 		})
 	}
 	return root
+}
+
+// netLink makes a link at to folder target: a junction on Windows (no privilege needed), a symbolic link elsewhere.
+func netLink(t *testing.T, target, at string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		if out, err := exec.Command("cmd", "/c", "mklink", "/J", at, target).CombinedOutput(); err != nil {
+			t.Fatalf("mklink /J: %v: %s", err, out)
+		}
+		return
+	}
+	if err := os.Symlink(target, at); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // netMsys is p in Git Bash's spelling (C:/x is /c/x); other systems' paths are unchanged.
@@ -516,6 +548,55 @@ func netReviewFamilies() []string {
 			}
 		}
 	}
+	return append(out, netCapFamilies()...)
+}
+
+// netCapFamilies are the shapes of the third review: a guarded path reached through a link after K other names, for K
+// on both sides of every limit of main's resolver (its lookup cap, 128 a decision's working folder); names only the
+// second reading's glob lists (M3); a second cd after a cd into the data directory (X13); core.hooksPath in any case
+// (N4).
+func netCapFamilies() []string {
+	D := "<ROOT>/data"
+	var out []string
+	ks := []int{1, 40, 55, 59, 60, 80, 90, 100, 105, 125, 126, 127, 128, 129, 130, 135, 140, 160, 200}
+	for k := 108; k <= 124; k++ { // main's own limit lies here on Windows (measured: between 110 and 118)
+		ks = append(ks, k)
+	}
+	for _, k := range ks {
+		names := make([]string, k)
+		for i := range names {
+			names[i] = fmt.Sprintf("t%d", i)
+		}
+		ts := strings.Join(names, " ")
+		for _, g := range []string{"trusted-hooks.json", "approvals/limits.json"} {
+			for _, form := range []string{
+				"ln -s %[1]s k/lnk/%[2]s build", "ln %[1]s k/up/data/%[2]s build", "cp %[1]s k/lnk/%[2]s build",
+				"mv %[1]s k/lnk/%[2]s build", "touch %[1]s && echo x > k/lnk/%[2]s", "touch %[1]s; echo x > k/up/data/%[2]s",
+				"cp -l %[1]s k/up/data/%[2]s build", "ln -s %[1]s k\\lnk\\%[2]s build",
+			} {
+				out = append(out, fmt.Sprintf(form, ts, g))
+			}
+		}
+	}
+	// The second reading's glob: its names are judged besides main's destination, never in its place.
+	for _, c := range []string{"Copy-Item <ROOT>/repo/evil %s", "Move-Item <ROOT>/repo/evil %s", "cp <ROOT>/repo/evil %s", "Copy-Item -Path <ROOT>/repo/evil -Destination %s"} {
+		for _, p := range []string{D + `/trusted-hooks.jso\n*`, D + `/app\rovals*`, D + `/app\rovalsX`, D + `/trusted-hooks.jso\nx`} {
+			out = append(out, fmt.Sprintf(c, p))
+		}
+	}
+	// A second cd after a cd into the data directory: the mark stays.
+	for _, second := range []string{"cd src", "cd <ROOT>/repo", "cd /no-such", "cd .", "cd ..", "Set-Location src", "Set-Location <ROOT>/repo"} {
+		for _, w := range []string{"touch approvals/x", "rm -rf approvals", "echo x > approvals/limits.json", "Set-Content approvals/limits.json x", "mv approvals y"} {
+			for _, first := range []string{"cd " + D, "Set-Location " + D} {
+				out = append(out, first+" && "+second+" && "+w, first+"; "+second+"; "+w)
+			}
+		}
+	}
+	// core.hooksPath in any case and form.
+	for _, k := range []string{"core.hookspath", "CORE.HOOKSPATH", "Core.HooksPath", "core.HOOKSPATH"} {
+		out = append(out, "git -c "+k+"=x status", "git -c'"+k+"=x' commit -m y", "git '--config-env="+k+"=V' status", "git --config-env "+k+"=V status",
+			"git config "+k+" x", "git config --global "+k+" x")
+	}
 	return out
 }
 
@@ -649,12 +730,12 @@ func TestGenerateRecordedNet(t *testing.T) {
 	if strings.TrimSpace(string(head)) != netCommit {
 		t.Fatalf("the net is main's reading at %s; this checkout is at %s. Regenerating it from any other commit is forbidden", netCommit, strings.TrimSpace(string(head)))
 	}
-	status, err := exec.Command("git", "status", "--porcelain", "--untracked-files=all").Output()
+	status, err := exec.Command("git", "status", "--porcelain", "--untracked-files=all", "--ignored").Output()
 	if err != nil {
 		t.Fatalf("git status: %v", err)
 	}
 	// The only files that may differ from netCommit are the two copied in, untracked there; any other change, tracked
-	// or not, could change main's reading.
+	// or not, ignored or not, could change main's reading.
 	for _, line := range strings.Split(strings.TrimSpace(string(status)), "\n") {
 		if line != "" && line != "?? internal/policy/net_gen_test.go" && line != "?? internal/policy/testdata/net/sources.jsonl" {
 			t.Fatalf("the checkout differs from %s by %q: only net_gen_test.go and testdata/net/sources.jsonl may be added", netCommit, line)

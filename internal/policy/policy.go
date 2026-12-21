@@ -166,6 +166,7 @@ func Decide(req Request) Decision {
 			sc.evalText(req.Dialect, cmd, baseDir)
 		}
 	}
+	sc.runAdded() // after main's whole reading of the call (added.go)
 
 	if len(sc.findings) == 0 {
 		res := Result{Decision: DecisionAllow}

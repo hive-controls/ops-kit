@@ -47,6 +47,9 @@ const (
 
 const ruleAnalysisBudget = "analysis-budget"
 
+// analysisBudgetReason is the reason of every analysis-budget refusal.
+const analysisBudgetReason = "the command is too large or nested too deeply for opskit to read in full; split it into smaller commands"
+
 // spend charges units of work and reports whether the budget still holds. The first time it does not, the call
 // gets the analysis-budget finding (permanent: no action key, no override, no disabling).
 func (s *scan) spend(units int) bool {
@@ -60,7 +63,7 @@ func (s *scan) spend(units int) bool {
 	s.overBudget = true
 	s.add(&ruleFinding{
 		RuleID: ruleAnalysisBudget,
-		Reason: "the command is too large or nested too deeply for opskit to read in full; split it into smaller commands",
+		Reason: analysisBudgetReason,
 	})
 	return false
 }
@@ -708,7 +711,9 @@ func (s *scan) judgePSCommand(e *psElem, env *psEnv, prev psListed, depth int, b
 			args, ok = append(args, n), append(ok, true)
 		}
 	}
+	s.psLinkTargets = info.linkTargets
 	s.runCommand(name, args, ok, env.env, depth, baseDir)
+	s.psLinkTargets = nil
 	// On Linux and macOS these names are not aliases: they run the system's own program. Both readings are judged.
 	if raw := strings.ToLower(strings.TrimSpace(rawName)); psUnixNative[raw] {
 		nargs, nok, _ := psArgs(raw, e.args, env)
@@ -890,6 +895,8 @@ type psArgInfo struct {
 	operands []string // literal operands (not parameters or their dropped values)
 	names    []string // the values of -Filter and -Include: names it picks
 	filtered bool     // -Filter, -Include or -Exclude narrows what it lists
+	// linkTargets: a New-Item link's targets (-Value), judged in the added phase only.
+	linkTargets []string
 }
 
 // psProviderPrefixes name the file system provider before a path ("FileSystem::C:\").
@@ -939,7 +946,8 @@ func psArgs(name string, words []*psWord, env *psEnv) ([]string, []bool, psArgIn
 		}
 	}
 	// New-Item -ItemType SymbolicLink, Junction or HardLink takes the link's target in -Value: a path, which the link
-	// leads writes to. It is handed to the rules after every other word, so a refusal of another word comes first.
+	// leads writes to. main drops -Value's word, so the target goes to the added phase only (info.linkTargets), not
+	// to the arguments main's rules read.
 	linkItem := name == "new-item" && psNewItemMakesLink(words, env)
 	var linkTargets []*psWord
 	targetNext := false
@@ -1026,7 +1034,8 @@ func psArgs(name string, words []*psWord, env *psEnv) ([]string, []bool, psArgIn
 		valueAfter()
 	}
 	for _, w := range linkTargets {
-		operand(w)
+		t, _ := env.resolve(w)
+		info.linkTargets = append(info.linkTargets, stripPSProvider(t))
 	}
 	if name == "remove-item" && whatIf {
 		var kept []string

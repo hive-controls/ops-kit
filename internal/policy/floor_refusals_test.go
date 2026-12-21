@@ -166,7 +166,18 @@ func TestPowerShellBackslashHasBothReadings(t *testing.T) {
 	if err := os.Symlink(data, filepath.Join(root, `a\b`)); err != nil {
 		t.Fatalf("make the link a\\b: %v", err)
 	}
+	// trusted-hooks.jso/nx and app/rovalsX in the data directory: the second reading of "trusted-hooks.jso\n*" and of
+	// "app\rovals*" lists them. Their names are judged besides main's destination, never in its place.
+	for _, f := range []string{filepath.Join(data, "trusted-hooks.jso", "nx"), filepath.Join(data, "app", "rovalsX")} {
+		if err := os.MkdirAll(filepath.Dir(f), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	R, P := filepath.ToSlash(root), filepath.ToSlash(repo)
+	D := filepath.ToSlash(data)
 	for _, c := range []struct{ cwd, cmd, rule string }{
 		{repo, "/bin/rm -rf '" + R + `/x\y/../data'`, "override-tamper"},                         // main's reading
 		{repo, "/bin/cp evil '" + R + `/x\y/../data/trusted-hooks.json'`, "override-tamper"},     // main's reading
@@ -178,6 +189,8 @@ func TestPowerShellBackslashHasBothReadings(t *testing.T) {
 		{repo, `/bin/rm -rf '..\dat*'`, "override-tamper"},                                       // the second reading: the glob
 		{repo, `/bin/rm -rf '..\repo\.git'`, "destructive-fs"},                                   // the second reading: protectedDelete
 		{repo, `Set-Location ..\data; Remove-Item -Recurse -Force approvals`, "override-tamper"}, // the second reading: noteCd
+		{repo, "Copy-Item " + P + "/evil " + D + `/trusted-hooks.jso\n*`, "override-tamper"},     // main's destination stays
+		{repo, "Copy-Item " + P + "/evil " + D + `/app\rovals*`, "override-tamper"},              // main's destination stays
 	} {
 		if res := cwdDecide(policy.DialectPowerShell, c.cwd, repo, data, c.cmd); res.Decision != policy.DecisionDeny || res.RuleID != c.rule {
 			t.Errorf("%q: want a %s refusal, got %s %s (%s)", c.cmd, c.rule, res.Decision, res.RuleID, res.Reason)

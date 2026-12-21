@@ -205,9 +205,9 @@ What an ordinary user owns under a system folder stays deletable: anything insid
 | Command | What counts as written |
 | --- | --- |
 | a redirection | its target |
-| `cp`, `mv`, `ln`, `install`, `rsync`, `scp`, `xcopy`, `robocopy`, and the PowerShell copy, move and rename commands | the destination: into a directory, each source under its own name; for a copied directory, its contents under their top-level names |
+| `cp`, `mv`, `ln`, `install`, `rsync`, `scp`, `xcopy`, `robocopy`, and the PowerShell copy, move and rename commands | the destination: into a directory, each source under its own name; for a copied directory, its contents under their top-level names. A `-Destination` of `Copy-Item` or `Move-Item` that is not an existing folder also counts as the item's new name, and a new name without a folder given to `Rename-Item`, `ren` or `rename` counts in the item's own folder |
 | `mklink`, with any switch (`/D`, `/H`, `/J` or none), as a word or in `cmd /c` text (the `cmd` spellings not read are under "Not covered") | the link it makes, its first word that is not a switch, and what it links to |
-| the link-making commands: `ln` (hard or `-s`), `link`, `cp -l`, `--link`, `-s` or `--symbolic-link` (also in a group such as `-al`), `mklink`, `fsutil hardlink create`, and `New-Item -ItemType HardLink`, `Junction` or `SymbolicLink` with `-Target` or `-Value` | besides the new name, what it links to or from, in either position: a write through the new name writes it. A relative symbolic link target is also read from the link's own folder |
+| the link-making commands: `ln` (hard or `-s`), `link`, `cp -l`, `--link`, `-s` or `--symbolic-link` (also in a group such as `-al`, or a long option cut short as `cp` accepts it), `mklink`, `fsutil hardlink create`, and `New-Item -ItemType HardLink`, `Junction` or `SymbolicLink` with `-Target` or `-Value` | besides the new name, what it links to or from, in either position: a write through the new name writes it. A relative symbolic link target is also read from the link's own folder |
 | `rm`, `mv`, and the PowerShell remove commands | what they remove |
 | `tee`, `touch`, `truncate`, `mkfifo`, `mknod`, `dd of=`, `sed -i`, `perl -i`, `curl -o`, `wget -O`, `Invoke-WebRequest -OutFile`, and the PowerShell write commands | what they write |
 | `mkdir` | the directory it makes, at one of these files' paths or in the `approvals` folder (it cannot replace the data directory or a folder above it) |
@@ -215,9 +215,11 @@ What an ordinary user owns under a system folder stays deletable: anything insid
 | `find` with `-delete`, or with `-exec`, `-execdir`, `-ok` or `-okdir` running `rm`, `rmdir`, `unlink` or `shred` | each folder it starts from |
 | a file tool other than a read, list or search tool | any path it is given |
 
-Before this version, `mklink` was not read as a writer. A link was refused only where one of its words named a guard file or an override token, as a read. A junction or link at the `approvals` folder, in it, or at the data directory was allowed. So was a hard or symbolic link made from a folder of the agent's to a file of the `approvals` folder (a request's record, the limits, the machine state), through which a later write changed that file, and the overrides folder could be moved away and replaced by a folder of the agent's. Both are refused now, and so is `New-Item … -Value` naming a guard file as a link's target, which was read as text before.
+Before this version, `mklink` was not read as a writer. A link was refused only where one of its words named a guard file or an override token, as a read. A junction or link at the `approvals` folder, in it, or at the data directory was allowed. So was a hard or symbolic link made from a folder of the agent's to a file of the `approvals` folder (a request's record, the limits, the machine state), through which a later write changed that file, and the overrides folder could be moved away and replaced by a folder of the agent's. Both are refused now for the plain forms in the table, and so is `New-Item … -Value` naming a guard file as a link's target, which was read as text before. What stays open is listed by class under "Not covered".
 
-Globs and braces are expanded against the working directory as the shell would. So `cp build/* dist/` is judged by what `build/` holds. A glob under a network path (a UNC path, a network drive or mount) is never listed: it is judged as written.
+Globs and braces are expanded against the working directory as the shell would. So `cp build/* dist/` is judged by what `build/` holds. A glob under a network path (a UNC path, a network drive or mount) is never listed: it is judged as written. For the overrides folder itself, a word names it when it is written as its name or with braces (`~/.opskit{,.old}`); a glob that lists it does not count (see "Not covered").
+
+**A call that names very many paths.** A path is followed through links only as far as the path resolver's limits allow in one call. The checks this version adds read every path the call writes or links, and every guard file name it reads, again after the first reading, with limits of their own: at most 8,192 paths in one call, and 0.4 seconds. When a path cannot be followed in full within them, or the call names more paths than that, the call is refused as too large to read (`analysis-budget`, permanent: "split it into smaller commands"). It is not allowed. An ordinary call that writes a few thousand names, or one glob's listing, stays within these limits.
 
 A write is denied when the place is known and:
 
@@ -249,6 +251,13 @@ Reading is denied only for these files in the data directory, also through a glo
 - The overrides folder moved or removed through a glob that lists it (`mv ~/.opsk* x`), or by a relative name after `cd ~`: only a name made in its place is judged then, and that is refused. A parent of the overrides folder or of the data directory moved away and made again (the home folder, the folder that holds the data directory): what is written into the new one by a guard file's name is refused, but the move itself is not.
 - `mklink` in `cmd` spellings the floor does not read: `cmd /cmklink …`, `cmd /c"mklink …"`, `cmd /q/c mklink …`, `mklink/J …`, and text quoted or escaped with `^` (`cmd /c ^"mklink …^"`, `m^klink`).
 - `find` forms not read as a delete: `find -- <dir> -delete`; `-exec` running `rm` through another program (`-exec env rm`, `-exec command rm`, `-exec busybox rm`) or a shell (`-exec sh -c 'rm …'`); and names piped on to a delete (`find … | xargs rm`).
+- A hard-link copy of a folder above the data directory: its files get second names outside it.
+- `rsync --link-dest`, which can hard-link files instead of copying them.
+- Archive extraction into the home folder (`tar -C`, `unzip -d`, `Expand-Archive`): only the data directory's own folder is judged for these, not the overrides folder.
+- `git clone`, `git worktree add` and `git -C` aimed at the overrides folder: these git commands are not read as writers.
+- An item type `New-Item` gets from a computed value rather than written out: it is not read as a link (limit 6).
+- The forms after a `cd` in the same command that the rows above do not reach.
+- The token reader does not check whether the overrides folder is itself a link; only the commands that would make it one are refused.
 - Deleting a parent of the data directory, which `destructive-fs` judges, or deleting or moving the data directory by a relative name after a `cd` into its parent (`cd <data>/.. && rm -rf data`), which is not refused at all. Either deletes the approvals and the phone-approval files with it.
 
 ## Phone approval: built, off and unable to approve

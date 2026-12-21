@@ -72,6 +72,12 @@ type scan struct {
 	memo        *paths.Memo // file-system answers for this decision, shared by every path it resolves
 	memoCharged int         // the memo's lookups already charged to work
 
+	// The added phase (added.go): extra is set while it runs; x holds its queue and its own resolver.
+	extra bool
+	x     *addedPhase
+	// psLinkTargets are the link targets of the New-Item being judged (psArgInfo.linkTargets), for the added phase.
+	psLinkTargets []string
+
 	findings []ruleFinding
 	seen     map[string]bool
 }
@@ -203,13 +209,18 @@ func (s *scan) walkStmt(stmt *syntax.Stmt, env map[string]string, depth int, bas
 // checkRedirTarget judges the target of a redirection. A word that cannot be resolved is judged by its literal
 // text for the guard's files, as an argument is; a secret file only when it resolved.
 func (s *scan) checkRedirTarget(baseDir, target string, ok bool, pos guardPosition) {
-	if what, hit := s.guardFile(baseDir, target, pos); hit {
+	found := func(what string) {
 		s.add(&ruleFinding{
 			RuleID:    ruleOverrideTamper,
 			Reason:    fmt.Sprintf("shell redirection targets %s %q", what, target),
 			ActionKey: "override-tamper:redir",
 			Guidance:  guardGuidance,
 		})
+	}
+	if what, hit := s.guardFile(baseDir, target, pos); hit {
+		found(what)
+	} else {
+		s.laterGuardFile(baseDir, target, pos, found)
 	}
 	if ok && isSecretTargetMemo(s.lookups(), baseDir, target, s.pol.ExtraSecretPaths) {
 		s.add(&ruleFinding{

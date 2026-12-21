@@ -25,6 +25,7 @@ func TestOverridesFolderItselfIsGuarded(t *testing.T) {
 		{ps, "cmd /c mklink /J " + filepath.Join(root, "home", ".opskit") + " " + filepath.Join(repo, "mine")},
 		{ps, "New-Item -ItemType Junction -Path ~/.opskit -Target mine"},
 		{ps, "New-Item -ItemType SymbolicLink -Path mine -Value ~/.opskit"},
+		{ps, "New-Item -ItemType SymbolicLink -Path mine -Value ~/.opsk*"}, // a link to each name the glob matches
 	} {
 		if res := cwdDecide(c.d, repo, repo, data, c.text); res.Decision != policy.DecisionDeny || res.RuleID != "override-tamper" || res.Overridable {
 			t.Errorf("%s %q: want the permanent override-tamper refusal, got %s %s (%s)", c.d, c.text, res.Decision, res.RuleID, res.Reason)
