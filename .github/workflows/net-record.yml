@@ -100,7 +100,7 @@ jobs:
           # Each job holds only its own system's new net, so the test that reads all three is skipped here.
           go test -count=1 -skip 'TestRecordedNetsArePresent$' ./internal/policy/ ./internal/paths/ ./internal/hookrt/
           go test -count=1 -run 'TestRecordedNet$|TestPowerShellBackslash' -v ./internal/policy/ | grep -E '^(=== RUN|--- |    net_test)' | head -20
-          OPSKIT_COUNT=1 go test -count=1 -run TestZZCountNewRows -v ./internal/policy/ | grep -oE '(COUNT|NEWDENY-CONTROL) .*' | sort
+          OPSKIT_COUNT=1 go test -count=1 -run TestZZCountNewRows -v ./internal/policy/ | grep -oE '(COUNT|NEWDENY-CONTROL|STILL-ALLOWED) .*' | sort
       - name: Break each fix once and name the tests that fail
         shell: bash
         run: |

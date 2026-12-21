@@ -53,6 +53,9 @@ func TestZZCountNewRows(t *testing.T) {
 			if strings.HasPrefix(g, "links: repository") && r.Results[i].Decision == "allow" && now.Decision != "allow" {
 				t.Logf("NEWDENY-CONTROL %s | %s | %s", m, r.Text, now.Rule)
 			}
+			if (g == "links: approvals folder" || g == "links: trust file or token") && now.Decision == "allow" && (m == "powershell" || !strings.Contains(r.Text, `\`)) {
+				t.Logf("STILL-ALLOWED %s | %s | %s", g, m, r.Text)
+			}
 		}
 	}
 	for key, c := range n {
