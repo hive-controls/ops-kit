@@ -267,3 +267,36 @@ func TestPrune(t *testing.T) {
 		t.Fatal("the token of a decided record is still there")
 	}
 }
+
+// The hook reads a token's expiry itself: past the record's token expiry the record reads expired and the token
+// allows nothing, before any daemon pass has ended it (N4, the token part).
+func TestRemoteTokenExpiresInTheHook(t *testing.T) {
+	dir, over := t.TempDir(), t.TempDir()
+	rec := recordFixture(t, dir)
+	exp := testNow.Add(2 * time.Minute)
+	if _, err := Transition(dir, rec.RequestID, StatePending, StateApproved, testNow, nil); err != nil {
+		t.Fatal(err)
+	}
+	applied, err := Transition(dir, rec.RequestID, StateApproved, StateApplied, testNow, func(x *Request) error {
+		x.TokenExpiresAt = exp.UTC().Format(time.RFC3339)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteRemoteToken(over, applied.Request, exp, testNow); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(RemoteTokenPath(over, rec.RequestID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := RemoteChecker{DataDir: dir, MachineID: rec.MachineID, Call: applied.call()}
+	const notUsable = "the request is not approved and unused"
+	if _, err := c.Check(raw, nil, exp.Add(-time.Minute)); err == nil || strings.Contains(err.Error(), notUsable) {
+		t.Fatalf("before the expiry the record must still read applied: %v", err)
+	}
+	if _, err := c.Check(raw, nil, exp); err == nil || !strings.Contains(err.Error(), notUsable) {
+		t.Fatalf("at the token's expiry: %v", err)
+	}
+}

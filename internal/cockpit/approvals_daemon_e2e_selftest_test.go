@@ -460,6 +460,69 @@ func TestPhoneApprovalRevokedBeforeTheRetry(t *testing.T) {
 	f.wantState(id, approvals.StateApplied)
 }
 
+// The first pass after a token's expiry ends the record expired and removes the token, and the retry is refused
+// (N4, the token part; the hook's own reading of the expiry is TestRemoteTokenExpiresInTheHook).
+func TestPhoneApprovalTokenExpires(t *testing.T) {
+	f := newPhoneFixture(t)
+	f.pass()
+	id := f.approvedAndApplied()
+	f.clock.advance(approvals.DefaultTokenTTL + time.Second)
+	f.pass()
+	f.wantState(id, approvals.StateExpired)
+	if exists(f.tokenPath(id)) {
+		t.Fatal("the expired token is still there")
+	}
+	if a := f.hook(); a.Decision != "deny" {
+		t.Fatalf("the retry after the token's expiry: %+v", a)
+	}
+}
+
+// A rule taken off the trust file between the request and the answer rejects the answer with V2 (N5).
+func TestPhoneApprovalRuleRemovedBeforeTheAnswer(t *testing.T) {
+	f := newPhoneFixture(t)
+	f.pass()
+	id := f.offered()
+	f.pass()
+	f.approve(id)
+	cur, err := approvals.LoadTrust(f.data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := approvals.WriteTrust(f.data, approvals.TrustEdit{Enabled: true, Rules: []string{"git-no-verify"}}, cur.SHA256, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	f.pass()
+	if r := f.wantState(id, approvals.StateRejected); r.Check != approvals.CheckV2 {
+		t.Fatalf("rejected by %s, want V2", r.Check)
+	}
+	if exists(f.tokenPath(id)) {
+		t.Fatal("a token was written")
+	}
+}
+
+// A token whose machine id is another machine's allows nothing here (N3, the token part).
+func TestPhoneApprovalTokenFromAnotherMachine(t *testing.T) {
+	f := newPhoneFixture(t)
+	f.pass()
+	id := f.approvedAndApplied()
+	b, err := os.ReadFile(f.tokenPath(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tok map[string]any
+	if err := json.Unmarshal(b, &tok); err != nil {
+		t.Fatal(err)
+	}
+	tok["machine_id"] = "fake-machine-2"
+	if err := os.WriteFile(f.tokenPath(id), mustJSON(t, tok), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if a := f.hook(); a.Decision != "deny" {
+		t.Fatalf("another machine's token: %+v", a)
+	}
+	f.wantState(id, approvals.StateApplied)
+}
+
 // A revoke between the pull and the counter write-back wins: the answer is rejected (V3), no token is written,
 // and the Cockpit hears rejected. A second phone stays enrolled, so the machine stays armed and the check that
 // fails is the revoked passkey's own.
