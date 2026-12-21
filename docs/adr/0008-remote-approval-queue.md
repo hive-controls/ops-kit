@@ -4,6 +4,7 @@
 - **Date:** 2026-12-14
 - **Decided 2026-12-16 (`not-understood`):** [ADR-0009](0009-policy-floor-shell-analysis.md) deletes `unparsed-shell` and `indirect-shell-exec` and replaces them with `not-understood`; the maintainers decided it MAY be approved remotely, with the full text shown, on the terms of Decision 9.1a; `analysis-budget` is never approvable. Decision 9, Decision 3.3, Decision 6, the negative controls N6 and N18, the residual-risk section and the Non-Goals are adjusted to match.
 - **Note 2026-12-17 (`not-understood` is not built):** the [amendment to ADR-0009](0009-policy-floor-shell-analysis.md#amendment-2026-12-17-step-4-outcome) dropped the walk that would have produced `not-understood`, so `unparsed-shell` and `indirect-shell-exec` are not deleted. Where this ADR says they are, read that they stay and are never remotely approvable. Whether the terms of Decision 9.1a carry over to them is open, and is decided before this ADR is accepted.
+- **Decided 2026-12-21 (owner decisions O1 to O7):** the owner answered the [open decisions](#the-owners-decisions-2026-12-21); O4 differs from the recommendation: every session is offered, the ones the daemon launched included. The status stays Proposed until phone approval is switched on.
 - **Amendment 2026-12-20 (build plan):** the [amendment at the end of this ADR](#amendment-2026-12-20-build-plan) replaces Decision 4's session-only wording (A10, A11), Decision 8.1 (A8), Decision 9.1a (A3), `max_pending` in Decision 9.3 and Decision 11 (A7), and Decision 11's `profile.yaml` block (A8). It also records that hardening 1a, 1b and 1c are met (A1, A2). The status stays Proposed.
 - **Scope:** Threat model and security contract for approving a locally blocked agent action from a browser or phone through the optional Cockpit companion server: daemon-originated pending requests, WebAuthn (passkey) assertions verified by the local daemon against a TTY-enrolled public key, signed override tokens re-verified at consume time, the per-machine opt-in and rule allowlist, trust-material placement, CLI verbs, `opskit doctor` mechanism states, negative-control tests, and the mapping of all prerequisites onto the hardening steps **1a / 1b / 1c** and Cockpit delivery **step 7**. Server architecture (hosting, session auth, token tiers, route table, SPA) is owned by [ADR-0007](0007-cockpit-v2-control-plane.md) (`docs/adr/0007-cockpit-v2-control-plane.md`).
 - **Relation to ADR-0005 Decision 4.2:** this is the dedicated security ADR that 4.2 called for, **scoped to single-use approvals only**. Remote rollout *execution* (`upgrade`, `fleet update`) remains deferred and unchanged (see [Amends / Relates](#amends--relates)).
@@ -274,7 +275,7 @@ sequenceDiagram
 
 ## Residual Risk — "What You See Is What You Sign"
 
-The authenticator signs an opaque challenge and shows only the relying party and account; the SPA chooses both the challenge and the rendered text. A compromised server or SPA can show request A while obtaining a signature over the challenge of malicious pending request B. D5–D7 all hold and B executes. B must genuinely exist locally (D3), which needs an agent to attempt it — **and with relay dispatch enabled the compromised server can inject that prompt itself (F11)**. The practical precondition is then **a compromised server plus one approval tap** (adjudicated as accurate).
+The authenticator signs an opaque challenge and shows only the relying party and account; the SPA chooses both the challenge and the rendered text. A compromised server or SPA can show request A while obtaining a signature over the challenge of malicious pending request B. D5–D7 all hold and B executes. B must genuinely exist locally (D3), which needs an agent to attempt it — **and with relay dispatch enabled the compromised server can inject that prompt itself (F11)**. The practical precondition is then **a compromised server plus one approval tap** (adjudicated as accurate). Owner decision O4 (2026-12-21) offers every session, the ones the daemon launched included, so nothing narrows this for a session the server started: with session starts or relay turns on, a Cockpit that has been taken over can start or prompt a session, have it try a command the owner listed, and show false text for that one pending request. What still stands between it and an approval is the owner's list of rules (O5), the limits, and the person reading the request before the passkey unlock.
 
 | Mitigation | Closes or narrows? |
 |---|---|
@@ -291,7 +292,7 @@ Remote approval is **strictly weaker than the terminal** against a compromised C
 
 ## Adjacent Risk — Relay Prompt Path (Recommendations Only)
 
-1. **Relay-started sessions non-approvable by default** (`allow_relay_tainted: false`): requests from a session the daemon woke or launched for a relay turn are marked tainted and refused remotely. **Open design problem:** the hook payload carries no harness session/thread id today, so matching a block to a relay-started session needs per-harness design before this can be enforced; until then step 7 must document the gap.
+1. *(Not taken: owner decision O4 offers these sessions, and the daemon's session mark is only recorded.)* **Relay-started sessions non-approvable by default** (`allow_relay_tainted: false`): requests from a session the daemon woke or launched for a relay turn are marked tainted and refused remotely. **Open design problem:** the hook payload carries no harness session/thread id today, so matching a block to a relay-started session needs per-harness design before this can be enforced; until then step 7 must document the gap.
 2. Treat `daemon.launch_if_down` and relay dispatch as their own opt-ins with `doctor` states in a future ADR.
 3. Relay turns never carry approval material or request ids as instructions.
 
@@ -476,7 +477,7 @@ Which harnesses can take part:
 | Command changed between ask and run | Nothing | The command digest covers the exact bytes, paths, cwd, repo, tool, harness and session, and the hook recomputes it at retry. A request is offered only where the shell that runs the text was measured (today Antigravity's `run_command` on Windows), so no Linux or macOS host and no other harness is offered, and `opskit doctor` says so | Nothing |
 | Look-alike command on screen | Nothing | Printable ASCII only, one line, at most 1,024 bytes, full text shown before approve is enabled, length shown, the rules in words | Deceptive plain ASCII (a branch named like another) still rests on the person reading |
 | Prompt fatigue | Nothing | One pending request per machine; 10 an hour per machine; a 15-minute cooldown after a refusal; a passkey unlock for every approval; no batch | A person who taps without reading |
-| Wrong or hostile server | It can delay, refuse to deliver, show false text for the one real pending request, and, with relay on, prompt an agent to try an allowlisted command | It cannot invent a request (V1), cannot sign, and cannot swap the request under the tap (one pending). The machine checks everything. | It can **mislabel**, as the residual-risk section describes. See the sentence below and O1 and O4. |
+| Wrong or hostile server | It can delay, refuse to deliver, and show false text for the one real pending request. With session starts or relay turns on, it can start or prompt a session, which is offered like any other (O4), have it try a command the owner listed, and show false text for that one pending request | It cannot invent a request (V1), cannot sign, and cannot swap the request under the tap (one pending). The machine checks everything. | It can **mislabel**, as the residual-risk section describes. What still stands between it and an approval is the owner's list of rules (O5), the limits (one pending request, 10 an hour, the cooldown after a refusal) and the person reading the request before the passkey unlock. See the sentence below and O1 and O4. |
 | Network attacker | Nothing | TLS; the signature binds origin and RP ID (V6, V7) | Denial of service |
 
 **The sentence for the owner:** *The Cockpit cannot approve anything by itself, but you must trust it to show you the true command. A Cockpit that has been taken over could show you a harmless command while you approve the real pending one.* What that means in each deployment shape of the Cockpit's deployment guide:
@@ -522,7 +523,7 @@ S1 and S2 can be built side by side. S3 needs S2's types. S4 needs S2 merged. S5
 
 ### Open decisions for the owner
 
-These are **not decided**. Until the owner decides, the build uses the recommended option for each.
+The owner decided these on 2026-12-21 ([below](#the-owners-decisions-2026-12-21)). The table keeps the options as they were put.
 
 | # | Choice | Options | Recommended | Cost |
 |---|---|---|---|---|
@@ -536,6 +537,16 @@ These are **not decided**. Until the owner decides, the build uses the recommend
 
 Open Questions 6 (token custody) and 7 (quorum) are unchanged and stay out of scope for this build.
 
+### The owner's decisions (2026-12-21)
+
+- **O1, (a):** the Cockpit's screen is accepted, with one pending request per machine.
+- **O2, (a):** synced passkeys are allowed; their backup flags are recorded.
+- **O3, (a):** enrolment is trust on first use.
+- **O4, (c):** every session is offered, the ones the daemon launched (a session start or a relay turn) included. The daemon still marks the sessions it launches (`OPSKIT_DAEMON_SESSION`); the mark is a fact about the session, recorded in the local request record and its audit line, and never a reason to refuse. The upload of contract 1.10 has no field that can carry it, so the phone screen does not show it; that would be a contract change, decided separately. What this costs is in the threat table's "Wrong or hostile server" row and in the residual-risk section.
+- **O5, (a):** no rule may be phone-approved until the owner lists it, per machine.
+- **O6, (b):** a browser push notification before the live test, as its own design.
+- **O7, (a):** the RP ID is the exact Cockpit host.
+
 ### Not verified (ASSUMED)
 
 - The Claude Code and Gemini CLI hook payloads carry `session_id`. That is from documentation, not read in code. Antigravity's `conversationId` was seen in one measured Windows payload, outside the repository.
@@ -545,6 +556,6 @@ Open Questions 6 (token custody) and 7 (quorum) are unchanged and stay out of sc
 - The PowerShell reader can report "no part read by name only" with a small change. The place where it falls back to name-only reading was seen (`internal/policy/powershell_judge.go`, `judgePSCommand`), not how the flag would travel.
 - A strict bash shape check can be written on `mvdan.cc/sh/v3/syntax` in about 150 lines.
 - Playwright's Chromium virtual authenticator works in the Cockpit's end-to-end setup.
-- An agent cannot change the environment of the harness process that started it. O4 (a) rests on this.
+- An agent cannot change the environment of the harness process that started it. O4 (a) rested on this; with (c), chosen, the mark decides nothing and is only recorded.
 - Harness shell tools allow a call long enough for `opskit approvals wait` (default 120 s).
 - Slice sizes are estimates.

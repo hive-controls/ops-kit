@@ -180,9 +180,9 @@ func runDaemonRun(args []string, stdout, stderr io.Writer) (code int) {
 // every process it starts inherits it.
 //   - A Windows task has no environment of its own, so it names the folders as flags. They go into this process's
 //     environment, where the launchd and systemd units put them, so everything the daemon starts sees them too.
-//   - The session mark: every harness session the daemon launches (a session start or a relay turn) inherits it,
-//     and the hook never offers phone approval in such a session (ADR-0008, owner decision O4; SECURITY.md says
-//     what it does not cover).
+//   - The session mark: every harness session the daemon launches (a session start or a relay turn) inherits it.
+//     Phone approval is offered in such a session like any other, and its request records the mark (ADR-0008,
+//     owner decision O4; SECURITY.md says what the mark does not cover).
 func daemonEnvironment(dataDirFlag, configDirFlag string) [][2]string {
 	var out [][2]string
 	for _, kv := range [][2]string{{"OPSKIT_DATA_DIR", dataDirFlag}, {"OPSKIT_CONFIG_DIR", configDirFlag}} {

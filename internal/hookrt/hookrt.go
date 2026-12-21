@@ -715,7 +715,7 @@ func phoneApprovalLine(opts Options, res paths.Resolver, cache *hookConfigCache,
 		ShellMeasured: ShellMeasured(harnessName, payload.ToolName, dialectOS(opts, res)),
 	}
 	if state == approvals.StateArmed || state == approvals.StateLive || opts.ApprovalsInput != nil {
-		in.MachineID, in.DaemonSessions = machineFacts(res, cache)
+		in.MachineID, in.DaemonSession = machineFacts(res, cache)
 	}
 	if opts.ApprovalsInput != nil {
 		opts.ApprovalsInput(&in)
@@ -725,21 +725,22 @@ func phoneApprovalLine(opts Options, res paths.Resolver, cache *hookConfigCache,
 
 // machineFacts reads the machine id the Cockpit knows this machine by (profile.yaml and the environment), and
 // whether this session was started by the opskit daemon: the daemon marks every harness session it launches (a
-// session start or a relay turn) with approvals.DaemonSessionEnv in the session's environment (owner decision O4).
-func machineFacts(res paths.Resolver, cache *hookConfigCache) (machineID, daemonSessions string) {
+// session start or a relay turn) with approvals.DaemonSessionEnv in the session's environment. The mark is recorded
+// in the request; it never stops an offer (owner decision O4).
+func machineFacts(res paths.Resolver, cache *hookConfigCache) (machineID string, daemonSession bool) {
 	lookup := res.LookupEnv
 	if lookup == nil {
 		lookup = os.LookupEnv
 	}
 	if v, ok := lookup(approvals.DaemonSessionEnv); ok && strings.TrimSpace(v) != "" {
-		daemonSessions = "this session was started by the opskit daemon"
+		daemonSession = true
 	}
 	prof, _, err := cache.getProfile(res)
 	if err != nil {
-		return "", daemonSessions
+		return "", daemonSession
 	}
 	cfg := cockpit.ResolveConfig(prof, lookup)
-	return strings.TrimSpace(cfg.MachineID), daemonSessions
+	return strings.TrimSpace(cfg.MachineID), daemonSession
 }
 
 // hookState is the state function the hook uses: approvals.StateOf, or the test's, then the test's ApprovalsInput

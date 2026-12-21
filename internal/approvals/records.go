@@ -72,6 +72,10 @@ type Request struct {
 	CooldownKey   string    `json:"cooldown_key"`
 	Challenge     string    `json:"challenge"` // base64url
 	ApprovalCode  string    `json:"approval_code"`
+	// DaemonSession says that the session carried the daemon's session mark (DaemonSessionEnv) as the hook read
+	// it: the opskit daemon started it (a session start or a relay turn). It is a fact for the person and the
+	// log, never a reason to allow or refuse (O4), and the hook's word for it is all there is.
+	DaemonSession bool `json:"daemon_session,omitempty"`
 
 	// Record fields: absent in an inbox file, and cleared when one is read from there (handOff), so only a record
 	// in requests/ can carry them. Only Transition writes a record.
@@ -113,7 +117,7 @@ func (r Request) handOff() Request {
 		Version: r.Version, RequestID: r.RequestID, CreatedAt: r.CreatedAt, ExpiresAt: r.ExpiresAt, MachineID: r.MachineID,
 		Harness: r.Harness, SessionID: r.SessionID, Tool: r.Tool, Dialect: r.Dialect, Command: r.Command, Paths: r.Paths,
 		Cwd: r.Cwd, RepoRoot: r.RepoRoot, Nonce: r.Nonce, Covers: r.Covers, CommandDigest: r.CommandDigest,
-		CooldownKey: r.CooldownKey, Challenge: r.Challenge, ApprovalCode: r.ApprovalCode,
+		CooldownKey: r.CooldownKey, Challenge: r.Challenge, ApprovalCode: r.ApprovalCode, DaemonSession: r.DaemonSession,
 	}
 }
 
@@ -162,7 +166,7 @@ func newRequest(in Input, covers []Covered, ttl time.Duration) (Request, error) 
 		Version: RequestVersion, RequestID: id, CreatedAt: now.Format(time.RFC3339), ExpiresAt: exp.Format(time.RFC3339),
 		MachineID: in.MachineID, Harness: in.Harness, SessionID: in.SessionID, Tool: in.Tool, Dialect: dialectName(in.Dialect),
 		Command: in.Command, Paths: append([]string{}, in.Paths...), Cwd: in.Cwd, RepoRoot: in.RepoRoot, Nonce: nonceHex,
-		Covers: covers, CommandDigest: digest, CooldownKey: CooldownDigest(cmd),
+		Covers: covers, CommandDigest: digest, CooldownKey: CooldownDigest(cmd), DaemonSession: in.DaemonSession,
 	}
 	ch := Challenge(ChallengeInput{RequestID: id, MachineID: in.MachineID, Covers: covers, CommandDigest: r.CommandDigest, ExpiresAt: exp, Nonce: nonce})
 	r.Challenge, r.ApprovalCode = ChallengeText(ch), ApprovalCode(ch)
@@ -480,6 +484,8 @@ type AuditEvent struct {
 	State       string     `json:"state,omitempty"`
 	Flags       *AuthFlags `json:"flags,omitempty"`
 	SignCount   *uint32    `json:"sign_count,omitempty"`
+	// DaemonSession is set on a request made in a session the opskit daemon started (Request.DaemonSession).
+	DaemonSession bool `json:"daemon_session,omitempty"`
 }
 
 // Audit appends one event to audit.jsonl (0600, append only).
