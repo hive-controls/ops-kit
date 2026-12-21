@@ -1,0 +1,119 @@
+name: Record floor net 3 (do not merge)
+
+# Throwaway: records main's floor net at NET_COMMIT on Linux and macOS, then, on fix/floor-refusals' code (this
+# branch's parent commit), runs the floor's tests against that net, counts the rows newly refused, breaks each fix
+# once, and times large texts on main and on the branch. Not for merging.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+env:
+  NET_COMMIT: f76f741ca2286ee506b60f2e47729dfdd0ee6393
+
+jobs:
+  net:
+    name: Net, checks, breaks, timing (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    env:
+      OPSKIT_CONFIG_DIR: ${{ runner.temp }}/oc
+      OPSKIT_DATA_DIR: ${{ runner.temp }}/od
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Check out the net's commit beside this one and copy the generator in
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "branch code: $(git rev-parse HEAD^) (this run's head $(git rev-parse HEAD))"
+          git worktree add --detach "$RUNNER_TEMP/main" "$NET_COMMIT"
+          m="$RUNNER_TEMP/main"
+          mkdir -p "$m/internal/policy/testdata/net"
+          cp internal/policy/net_gen_test.go "$m/internal/policy/"
+          cp internal/policy/testdata/net/sources.jsonl "$m/internal/policy/testdata/net/"
+          cd "$m"
+          test "$(git rev-parse HEAD)" = "$NET_COMMIT"
+          echo "git status in the net's checkout (only the generator files may be untracked):"
+          git status --porcelain --untracked-files=all --ignored
+          test -z "$(git status --porcelain --untracked-files=all --ignored | grep -v '^?? internal/policy/net_gen_test.go$' | grep -v '^?? internal/policy/testdata/net/sources.jsonl$' || true)"
+      - name: Generate the net twice and compare
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/main"
+          for n in 1 2; do
+            OPSKIT_NET_GENERATE="$RUNNER_TEMP/net$n" go test -count=1 -run 'TestGenerateRecordedNet$' -v -timeout 30m ./internal/policy/ | tail -3
+          done
+          f="net_$(go env GOOS).jsonl.gz"
+          cmp "$RUNNER_TEMP/net1/$f" "$RUNNER_TEMP/net2/$f"
+          shasum -a 256 "$RUNNER_TEMP/net1/$f" "$RUNNER_TEMP/net2/$f"
+          ls -l "$RUNNER_TEMP/net1/$f"
+      - name: Upload the net
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: net-${{ matrix.os }}
+          path: ${{ runner.temp }}/net1/
+          if-no-files-found: error
+      - name: The branch's tests against the new net
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp "$RUNNER_TEMP/net1/net_$(go env GOOS).jsonl.gz" internal/policy/testdata/net/
+          go test -count=1 -skip 'TestRecordedNetsArePresent$' ./internal/policy/ ./internal/hookrt/ ./internal/paths/
+      - name: Rows main allowed that the branch refuses, and those the re-resolution adds
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp .github/net3/zz_r3count_test.go internal/policy/
+          ZZ_OUT="$RUNNER_TEMP/newdeny.tsv" go test -count=1 -run 'TestZZR3Count$' -v ./internal/policy/ | grep -E 'newly|^ok'
+          cp internal/policy/guardfiles.go "$RUNNER_TEMP/g.orig"; cp internal/policy/added.go "$RUNNER_TEMP/a.orig"
+          perl -0pi -e 's/(\tif s\.extra && \(r\.Reason == paths\.ReasonBudget \|\| r\.Reason == paths\.ReasonDeadline\) \{\n\t\ts\.x\.unfinished = true\n\t\})/\tif !s.extra \&\& (r.Reason == paths.ReasonBudget || r.Reason == paths.ReasonDeadline) {\n\t\ts.phase().mainRes[key] = strings.TrimRight(r.Lexical, "\/")\n\t}\n$1/' internal/policy/guardfiles.go
+          perl -0pi -e 's/if x\.refuse && !s\.overBudget \{/if false \&\& x.refuse \&\& !s.overBudget {/' internal/policy/added.go
+          if cmp -s internal/policy/guardfiles.go "$RUNNER_TEMP/g.orig" || cmp -s internal/policy/added.go "$RUNNER_TEMP/a.orig"; then echo "MUTATION NOT APPLIED"; exit 1; fi
+          ZZ_OUT="$RUNNER_TEMP/newdeny-noB.tsv" go test -count=1 -run 'TestZZR3Count$' -v ./internal/policy/ | grep -E 'newly|^ok'
+          cp "$RUNNER_TEMP/g.orig" internal/policy/guardfiles.go; cp "$RUNNER_TEMP/a.orig" internal/policy/added.go
+          rm -f internal/policy/zz_r3count_test.go
+          git diff --exit-code -- '*.go'
+          echo "COUNT by mode and rule:"; cut -f2,3 "$RUNNER_TEMP/newdeny.tsv" | sort | uniq -c
+          echo "RERESOLVE rows (refused only because the added phase resolves again):"
+          comm -23 <(cut -f1,2 "$RUNNER_TEMP/newdeny.tsv" | sort) <(cut -f1,2 "$RUNNER_TEMP/newdeny-noB.tsv" | sort) > "$RUNNER_TEMP/b-ids.txt"
+          wc -l < "$RUNNER_TEMP/b-ids.txt"
+          grep -F -f <(cut -f1 "$RUNNER_TEMP/b-ids.txt" | sort -u) "$RUNNER_TEMP/newdeny.tsv" | cut -f2,4 | sed -E 's/t[0-9]+( t[0-9]+)*/tK/' | sort | uniq -c | sort -rn
+          echo "ANALYSIS-BUDGET rows:"; awk -F"\t" '$3 == "analysis-budget"' "$RUNNER_TEMP/newdeny.tsv"
+          mkdir -p "$RUNNER_TEMP/out"; cp "$RUNNER_TEMP/newdeny.tsv" "$RUNNER_TEMP/newdeny-noB.tsv" "$RUNNER_TEMP/out/"
+      - name: Break each fix once
+        shell: bash
+        run: |
+          RUNNER_TEMP="$RUNNER_TEMP" bash .github/net3/breaks.sh | tee "$RUNNER_TEMP/out/breaks.txt" || true
+      - name: Time large texts on main and on the branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          for tree in "$RUNNER_TEMP/main" "$GITHUB_WORKSPACE"; do
+            echo "== $tree"
+            cp .github/net3/zz_timing_test.go "$tree/internal/policy/" 2>/dev/null || cp "$GITHUB_WORKSPACE/.github/net3/zz_timing_test.go" "$tree/internal/policy/"
+            (cd "$tree" && OPSKIT_TIMING=1 go test -count=1 -run 'TestZZTimeR3$' -v -timeout 30m ./internal/policy/ | grep -o 'TIMING.*')
+            rm -f "$tree/internal/policy/zz_timing_test.go"
+          done | tee "$RUNNER_TEMP/out/timing.txt"
+      - name: Upload the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: results-${{ matrix.os }}
+          path: ${{ runner.temp }}/out/
+          if-no-files-found: warn
