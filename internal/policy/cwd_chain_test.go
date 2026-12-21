@@ -121,8 +121,9 @@ func TestCwdChainOrdinaryWork(t *testing.T) {
 	}
 }
 
-// The override of a destructive-fs refusal binds the folder the command acts in after its cd chain: "rm -rf ." in a
-// build folder is still overridable, but with its own action, never the one of "rm -rf ." in the repository (G3).
+// A destructive-fs refusal after a cd chain is judged twice: in the text's own reading, with the action as written
+// ("rm-rf:."), as the floor always judged it, and in the folder the chain leads to, with that folder in its action
+// ("rm-rf:build"). An override for "rm -rf ." in one folder so never releases the same text in another (G3).
 func TestDestructiveKeyBindsTheFolderACdChainReaches(t *testing.T) {
 	_, data, repo := cwdEnv(t)
 	plain := cwdDecide(policy.DialectBash, repo, repo, data, "rm -rf .")
@@ -130,25 +131,28 @@ func TestDestructiveKeyBindsTheFolderACdChainReaches(t *testing.T) {
 		t.Fatalf("rm -rf . in the repository: want the overridable rm-rf:. refusal as before, got %+v", plain)
 	}
 	for _, c := range []struct {
-		d       policy.Dialect
-		cmd     string
-		wantKey string
+		d    policy.Dialect
+		cmd  string
+		keys []string
 	}{
-		{policy.DialectBash, "cd build && rm -rf .", "rm-rf:build"},
-		{policy.DialectBash, "cd src && cd ../build && rm -rf .", "rm-rf:build"},
-		{policy.DialectPowerShell, "Set-Location build; Remove-Item -Recurse -Force .", "rm-rf:build"},
-		{policy.DialectBash, "cd $SOMEWHERE && rm -rf .", "rm-rf:(unknown)/."},
+		{policy.DialectBash, "cd build && rm -rf .", []string{"rm-rf:.", "rm-rf:build"}},
+		{policy.DialectBash, "cd src && cd ../build && rm -rf .", []string{"rm-rf:.", "rm-rf:build"}},
+		{policy.DialectPowerShell, "Set-Location build; Remove-Item -Recurse -Force .", []string{"rm-rf:.", "rm-rf:build"}},
+		// A folder the text does not spell out: the text's own reading alone, as before.
+		{policy.DialectBash, "cd $SOMEWHERE && rm -rf .", []string{"rm-rf:."}},
 	} {
 		res := cwdDecide(c.d, repo, repo, data, c.cmd)
 		if res.Decision != policy.DecisionDeny || res.RuleID != "destructive-fs" || !res.Overridable {
 			t.Errorf("%q: want an overridable destructive-fs refusal, got %+v", c.cmd, res)
 			continue
 		}
-		if !strings.Contains(res.Reason, `--action "`+c.wantKey+`"`) {
-			t.Errorf("%q: want the override to name %q, got %s", c.cmd, c.wantKey, res.Reason)
+		for _, k := range c.keys {
+			if !strings.Contains(res.Reason, `--action "`+k+`"`) {
+				t.Errorf("%q: want an override naming %q, got %s", c.cmd, k, res.Reason)
+			}
 		}
-		if c.d == policy.DialectBash && strings.Contains(res.Reason, `--action "rm-rf:."`) {
-			t.Errorf("%q: the override must not be the repository's rm-rf:., got %s", c.cmd, res.Reason)
+		if n := strings.Count(res.Reason, "opskit override "); n != len(c.keys) {
+			t.Errorf("%q: want %d overrides, got %d: %s", c.cmd, len(c.keys), n, res.Reason)
 		}
 	}
 }

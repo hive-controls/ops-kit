@@ -93,16 +93,18 @@ func matchesExtraSecret(candidate string, extraSecrets []string) bool {
 func (s *scan) commandRules(cmd string, args []string, argOK []bool, assigns map[string]string, baseDir string) {
 	norm := normalizeCommandName(cmd)
 
-	// The guard's own files, judged by the names the command writes and where (guardfiles.go), in each folder the
-	// call's cd chain may have led to (cwd.go).
-	s.cwdOK = nil
+	// The guard's own files, judged by the names the command writes and where (guardfiles.go): in the text's own
+	// reading, and in each folder its cd chain may have led to (cwd.go).
+	direct := s.cdDirect
+	s.cdDirect = nil
 	if cwdCommands[norm] {
 		s.noteCd(args, baseDir)
-		s.moveCwd(norm, args, baseDir)
+		s.moveCwd(norm, args, argOK, direct, baseDir)
 		s.cwdMoved = true
 	}
+	s.cdRedefined(norm, args, assigns, baseDir)
 	// override-tamper and secret-file-access are the permanent floor (see registry.go): never gated by `disabled`.
-	s.atGuardPlaces(baseDir, func(dir string) { s.guardArgs(norm, args, dir) })
+	s.atPlaces(baseDir, len(args), func(dir string, _ func(string) string) { s.guardArgs(norm, args, dir) })
 
 	// The commands that grant what the floor withholds are for a person at their own terminal, never for an
 	// agent tool call (permanent, like the tokens they write).
@@ -142,12 +144,11 @@ secretLoop:
 
 	// Check destructive filesystem removal or formatting.
 	if !s.disabled["destructive-fs"] {
-		// Judged in each folder the command may run in; the action key binds that folder (placedTarget).
-		for _, pl := range s.places(baseDir) {
-			s.addAll(evaluateDestructiveFS(norm, args, pl.dir, s.scopeRoot,
-				func(t string) bool { return s.protectedDelete(pl.dir, t) },
-				func(t string) string { return placedTarget(baseDir, pl, t) }))
-		}
+		// Judged in the text's own reading and in each folder the command may run in; the action key binds that
+		// folder (placedTarget).
+		s.atPlaces(baseDir, len(args), func(dir string, keyOf func(string) string) {
+			s.addAll(evaluateDestructiveFS(norm, args, dir, s.scopeRoot, func(t string) bool { return s.protectedDelete(dir, t) }, keyOf))
+		})
 		if s.psNames && psFormatCommands[norm] {
 			s.add(formattingFinding(norm))
 		}
@@ -157,6 +158,14 @@ secretLoop:
 	if norm == "git" {
 		s.addAll(evaluateGitCommand(args, assigns, s.pol, s.disabled))
 		for _, g := range gitSettings(args) {
+			known := g.at >= len(argOK) || argOK[g.at]
+			// url.<base>.insteadOf and pushInsteadOf rewrite a remote's URL to <base>: an ext:: base runs its program.
+			if base, ok := gitInsteadOfExt(g.name); ok {
+				s.runsProgram("ext::", extCommand(base), known, nil, 0, baseDir)
+			}
+			if g.fromEnv {
+				continue // --config-env: the value is an environment variable's, not in the text
+			}
 			if reason, forced := forcedPushSetting(g.name, g.value); forced && !s.disabled["git-force-push"] {
 				s.add(&ruleFinding{RuleID: "git-force-push", Reason: reason, ActionKey: "git:push:force"})
 			}
@@ -168,11 +177,10 @@ secretLoop:
 						"run this command yourself, or run `opskit git-gate install`",
 					ActionKey: "git:hooksPath",
 				})
-			case gitShellKey(g.name, g.value):
-				known := g.at >= len(argOK) || argOK[g.at] // git runs the value as a command line
+			case gitShellKey(g.name, g.value): // git runs the value as a command line
 				s.runsProgram(g.name, strings.TrimPrefix(g.value, "!"), known, nil, 0, baseDir)
 			case strings.HasPrefix(g.value, "ext::"):
-				s.runsProgram("ext::", extCommand(g.value), g.at >= len(argOK) || argOK[g.at], nil, 0, baseDir)
+				s.runsProgram("ext::", extCommand(g.value), known, nil, 0, baseDir)
 			}
 		}
 		// An ext:: URL (a remote, a clone source) runs the program it names.
@@ -236,10 +244,28 @@ func extCommand(url string) string {
 	return strings.Join(words, " ")
 }
 
-// gitSetting is one setting a git command line sets; at is the index of the argument that holds its value.
+// gitSetting is one setting a git command line sets; at is the index of the argument that holds its value. fromEnv:
+// set with --config-env, from an environment variable whose value the text does not hold.
 type gitSetting struct {
 	name, value string
 	at          int
+	fromEnv     bool
+}
+
+// gitInsteadOfExt is the URL base of a url.<base>.insteadOf or url.<base>.pushInsteadOf setting when it is an
+// ext:: URL.
+func gitInsteadOfExt(key string) (string, bool) {
+	l := strings.ToLower(key)
+	if !strings.HasPrefix(l, "url.") {
+		return "", false
+	}
+	for _, suf := range []string{".pushinsteadof", ".insteadof"} {
+		if strings.HasSuffix(l, suf) {
+			base := key[len("url.") : len(key)-len(suf)]
+			return base, strings.HasPrefix(base, "ext::")
+		}
+	}
+	return "", false
 }
 
 // gitShellKey reports a git setting whose value git runs as a command line; an alias or credential helper only
@@ -272,7 +298,7 @@ func gitSettings(args []string) []gitSetting {
 					kv = f[j][2:]
 				}
 				if k, v, ok := strings.Cut(kv, "="); ok {
-					out = append(out, gitSetting{k, v, i})
+					out = append(out, gitSetting{name: k, value: v, at: i})
 				}
 			}
 		case a == "-c" && i+1 < len(args), strings.HasPrefix(a, "-c") && len(a) > 2:
@@ -282,7 +308,17 @@ func gitSettings(args []string) []gitSetting {
 				kv = args[i]
 			}
 			if k, v, ok := strings.Cut(kv, "="); ok {
-				out = append(out, gitSetting{k, v, i})
+				out = append(out, gitSetting{name: k, value: v, at: i})
+			}
+		case a == "--config-env" && i+1 < len(args), strings.HasPrefix(a, "--config-env="):
+			// --config-env=<name>=<envvar>: git splits at the last "=", an environment variable's name has none.
+			kv, ok := strings.CutPrefix(a, "--config-env=")
+			if !ok {
+				i++
+				kv = args[i]
+			}
+			if j := strings.LastIndexByte(kv, '='); j > 0 {
+				out = append(out, gitSetting{name: kv[:j], at: i, fromEnv: true})
 			}
 		case a == "-C" || a == "--git-dir" || a == "--work-tree" || a == "--namespace":
 			i++
@@ -303,7 +339,7 @@ func gitSettings(args []string) []gitSetting {
 				}
 			}
 			if len(pos) >= 2 {
-				out = append(out, gitSetting{args[pos[0]], args[pos[1]], pos[1]})
+				out = append(out, gitSetting{name: args[pos[0]], value: args[pos[1]], at: pos[1]})
 			}
 			return out
 		default:
@@ -1213,24 +1249,6 @@ func evaluateGitDestructiveWorktree(sub string, rest []string) *ruleFinding {
 				RuleID:    "git-destructive-worktree",
 				Reason:    "git read-tree -u --reset overwrites uncommitted working tree changes",
 				ActionKey: "git:read-tree:reset",
-			}
-		}
-	case "rm":
-		force, cached := "", false
-		for _, a := range rest {
-			if a == "--" {
-				break
-			}
-			if force == "" && (gitLongOption(a, []string{"force"}) || shortFlagClusterHas(a, 'f', "")) {
-				force = a
-			}
-			cached = cached || gitLongOption(a, []string{"cached"})
-		}
-		if force != "" && !cached {
-			return &ruleFinding{
-				RuleID:    "git-destructive-worktree",
-				Reason:    fmt.Sprintf("git rm %s deletes files with uncommitted changes", force),
-				ActionKey: "git:rm:force",
 			}
 		}
 	case "reset":

@@ -309,8 +309,8 @@ func (s *scan) placeKnown(p string) bool {
 	if strings.ContainsAny(p, "$%") {
 		return false
 	}
-	if s.at != nil { // judged in one folder of the cd chain (atGuardPlaces)
-		return !s.at.lost || isAbsAnyOS(p)
+	if s.at != "" { // judged in one folder the text's cd chain may have led to (cwd.go)
+		return true
 	}
 	return !s.cwdMoved || isAbsAnyOS(p)
 }
@@ -617,6 +617,14 @@ func (s *scan) writes(norm string, args []string, baseDir string) []written {
 		valueAfter("-O", "--output-document")
 	case "invoke-webrequest", "iwr", "invoke-restmethod", "irm":
 		valueAfter("", "-OutFile")
+	case "find":
+		// find -delete, or -exec / -execdir / -ok / -okdir with a remover, deletes what it finds under each folder it
+		// starts from: a write to each (the data directory itself, the approvals folder, a guard file).
+		if findDeletes(args) {
+			for _, p := range findStarts(args) {
+				add(p, false)
+			}
+		}
 	case "tar", "bsdtar", "unzip":
 		short, long := "-C", "--directory"
 		if norm == "unzip" {
@@ -627,6 +635,47 @@ func (s *scan) writes(norm string, args []string, baseDir string) []written {
 		for i := before; i < len(out); i++ {
 			out[i].into = true
 		}
+	}
+	return out
+}
+
+// findDeletes reports a find that deletes what it finds: -delete, or -exec, -execdir, -ok or -okdir running a
+// remover.
+func findDeletes(args []string) bool {
+	for i, a := range args {
+		switch a {
+		case "-delete":
+			return true
+		case "-exec", "-execdir", "-ok", "-okdir":
+			if i+1 < len(args) {
+				switch normalizeCommandName(args[i+1]) {
+				case "rm", "rmdir", "unlink", "shred":
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// findStarts are the folders a find starts from: the words after its -H, -L, -P, -D and -O options and before its
+// expression, "." when there are none.
+func findStarts(args []string) []string {
+	i := 0
+	for ; i < len(args); i++ {
+		a := args[i]
+		if a == "-D" {
+			i++
+		} else if !(a == "-H" || a == "-L" || a == "-P" || strings.HasPrefix(a, "-O")) {
+			break
+		}
+	}
+	var out []string
+	for ; i < len(args) && !strings.HasPrefix(args[i], "-") && args[i] != "(" && args[i] != "!" && args[i] != ","; i++ {
+		out = append(out, args[i])
+	}
+	if len(out) == 0 {
+		out = []string{"."}
 	}
 	return out
 }

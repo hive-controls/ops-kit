@@ -310,6 +310,24 @@ func (c *Canonicalizer) spellAbs(p string) (spelled, *problem) {
 	return c.absolutize(sp)
 }
 
+// Folder is the folder a shell's cd to p leads to from the working directory: p spelled as Canonicalize spells it
+// (separators, the MSYS and WSL drive forms, "~", the Windows name rules), joined to the working directory, with
+// ".." applied by name as cd does by default, and no lookup. Case is kept, and a drive's root ends in a slash
+// ("c:/"). ok is false when p cannot be read as an absolute folder (a "~user", a drive-relative path, a name the
+// Windows rules reject, no working directory).
+func (c *Canonicalizer) Folder(p string) (string, bool) {
+	sp, prob := c.spellAbs(p)
+	if prob != nil || !sp.rooted {
+		return "", false
+	}
+	sp.comps = cleanDotDot(sp.comps)
+	f := sp.join()
+	if sp.vol != "" && len(sp.comps) == 0 {
+		f += "/"
+	}
+	return f, true
+}
+
 // lexical is p's spelling without a lookup, as well as it can be read; for a path that is not understood before
 // the walk starts.
 func (c *Canonicalizer) lexical(p string) string {

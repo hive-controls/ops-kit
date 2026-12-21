@@ -38,9 +38,6 @@ func TestGitDiscardsUncommittedWork(t *testing.T) {
 		"git worktree remove ../wt --force":         "git:worktree:remove-force",
 		"git read-tree -u --reset HEAD":             "git:read-tree:reset",
 		"git read-tree --reset -u HEAD":             "git:read-tree:reset",
-		"git rm -f src/main.go":                     "git:rm:force",
-		"git rm -rf src":                            "git:rm:force",
-		"git rm --force src/main.go":                "git:rm:force",
 		"git -C . switch --discard-changes feature": "git:switch:force",
 	}
 	allowed := []string{
@@ -55,6 +52,10 @@ func TestGitDiscardsUncommittedWork(t *testing.T) {
 		"git read-tree HEAD",
 		"git read-tree -m -u HEAD feature",
 		"git rm src/main.go",
+		// git rm -f deletes no more than rm -rf of the same files, which is allowed: refusing it would protect nothing.
+		"git rm -f src/main.go",
+		"git rm -rf src",
+		"git rm --force src/main.go",
 		"git rm --cached -f src/main.go",
 		"git rm -r --cached src",
 		"git rebase --abort",

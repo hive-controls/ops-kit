@@ -49,6 +49,10 @@ type Request struct {
 	// ApprovalErr is set when the approvals could not be read (an unreadable or corrupt trust ledger): Unapproved
 	// then holds every weakening asked for, and a block says the ledger is the cause.
 	ApprovalErr error
+
+	// noCwdTracking judges every command only in the text's own reading, as the floor did before it followed the
+	// folders a cd leads to (cwd.go). Only a test of this package sets it.
+	noCwdTracking bool
 }
 
 // Result reports the deterministic outcome of Evaluate. When a call raises several findings, RuleID, Reason and
@@ -151,6 +155,7 @@ func Decide(req Request) Decision {
 
 	sc := newScan(req.Policy, disabled, scopeRoot)
 	sc.dataDir = strings.TrimSpace(req.DataDir)
+	sc.noCwdTracking = req.noCwdTracking
 	sc.toolPaths(req.ToolName, req.Paths, baseDir)
 	for _, cmd := range append([]string{req.Command}, req.Commands...) {
 		if strings.TrimSpace(cmd) != "" {
