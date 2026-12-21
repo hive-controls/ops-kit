@@ -92,7 +92,7 @@ func TestCheckEveryReason(t *testing.T) {
 	}
 	// The same command while it is pending is offered again (the same request).
 	in := armedInput()
-	same := &Record{Request: Request{RequestID: "0123456789abcdef0123456789abcdef", CommandDigest: CommandDigest(in.commandInput())}}
+	same := &Record{Request: Request{RequestID: "0123456789abcdef0123456789abcdef", CommandDigest: mustDigest(t, in.commandInput())}}
 	if _, ok := Check(in, Local{Pending: same}); !ok {
 		t.Error("the same command while pending was not offered")
 	}

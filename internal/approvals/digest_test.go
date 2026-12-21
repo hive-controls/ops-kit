@@ -23,6 +23,15 @@ func sumHex(parts ...[]byte) string {
 	return hex.EncodeToString(s[:])
 }
 
+func mustDigest(t *testing.T, in CommandInput) string {
+	t.Helper()
+	d, err := CommandDigest(in)
+	if err != nil {
+		t.Fatalf("CommandDigest: %v", err)
+	}
+	return d
+}
+
 var vectorCommand = CommandInput{
 	Tool:      "Bash",
 	Command:   "git push --force origin feature",
@@ -54,7 +63,7 @@ func TestDigestVectors(t *testing.T) {
 	cmdWant := sumHex([]byte(CommandDigestDomain), []byte("Bash"), []byte("git push --force origin feature"),
 		[]byte("a/one.txt\x00b/two.txt"), []byte("C:/work/repo/sub"), []byte("C:/work/repo"), []byte("claude"),
 		[]byte("00000000-0000-0000-0000-000000000001"))
-	if got := CommandDigest(vectorCommand); got != cmdWant {
+	if got := mustDigest(t, vectorCommand); got != cmdWant {
 		t.Fatalf("CommandDigest = %s, by hand %s", got, cmdWant)
 	}
 	coolWant := sumHex([]byte(CooldownDigestDomain), []byte("Bash"), []byte("git push --force origin feature"),
@@ -86,7 +95,7 @@ func TestDigestVectors(t *testing.T) {
 
 	// The same values, fixed: a change here changes the format other parts check against.
 	fixed := map[string][2]string{
-		"command digest":  {CommandDigest(vectorCommand), "c7f710059e6b1384195974bd1762706b3e2da8adafa24259b79ae5a28fcf28c2"},
+		"command digest":  {mustDigest(t, vectorCommand), "c7f710059e6b1384195974bd1762706b3e2da8adafa24259b79ae5a28fcf28c2"},
 		"cooldown digest": {CooldownDigest(vectorCommand), "33cc8424c4b15c0c14a2faf16a95145c331230babe7cd93e466792fa60aae2c4"},
 		"challenge":       {hex.EncodeToString(ch[:]), "5536828045811ef86d9ad65d61586ed1d7432b99d10a325ac98eced86fcbc9fc"},
 		"approval code":   {ApprovalCode(ch), "55368280"},
@@ -101,7 +110,7 @@ func TestDigestVectors(t *testing.T) {
 
 // Each field of the command digest changes it: an approval is for one exact call.
 func TestCommandDigestBindsEveryField(t *testing.T) {
-	base := CommandDigest(vectorCommand)
+	base := mustDigest(t, vectorCommand)
 	for name, mod := range map[string]func(*CommandInput){
 		"tool":       func(c *CommandInput) { c.Tool = "PowerShell" },
 		"command":    func(c *CommandInput) { c.Command = "git push --force origin main" },
@@ -116,7 +125,7 @@ func TestCommandDigestBindsEveryField(t *testing.T) {
 		c := vectorCommand
 		c.Paths = append([]string{}, vectorCommand.Paths...)
 		mod(&c)
-		if CommandDigest(c) == base {
+		if mustDigest(t, c) == base {
 			t.Errorf("changing the %s left the command digest unchanged", name)
 		}
 	}

@@ -27,12 +27,14 @@ import (
 const guardGuidance = "override tokens and trust approvals are created only by 'opskit override', 'opskit hook trust', 'opskit git-gate trust' and 'opskit approvals trust' run by a person in their own terminal"
 
 // guardFileNames are the guard's own files in the machine data directory: the trust ledgers (approved repository
-// hook commands, lifecycle hooks and policy weakenings), the phone-approval trust file and the local daemon's
+// hook commands, lifecycle hooks and policy weakenings), the phone-approval trust file and its lock (held by every
+// writer of the trust file; replacing or deleting it would let two writers in at once) and the local daemon's
 // bearer token.
 var guardFileNames = map[string]string{
 	"trusted-hooks.json":           "trust ledger",
 	"trusted-lifecycle-hooks.json": "trust ledger",
 	"approvals-trust.json":         "approvals trust file",
+	"approvals-trust.lock":         "approvals trust file", // its lock: the same label keeps a glob over both stable
 	"daemon.token":                 "daemon token",
 }
 
@@ -40,8 +42,9 @@ var guardFileNames = map[string]string{
 // folder and everything in it is a guard file: a command may not write, move or delete any of it.
 const ApprovalsDirName = "approvals"
 
-// approvalsShortName is the Windows 8.3 short spelling of the approvals folder or trust file (APPROV~1, APPROV~1.JSO).
-var approvalsShortName = regexp.MustCompile(`^approv~[0-9]+(\.jso)?$`)
+// approvalsShortName is the Windows 8.3 short spelling of the approvals folder, the trust file or its lock
+// (APPROV~1, APPROV~1.JSO, APPROV~1.LOC).
+var approvalsShortName = regexp.MustCompile(`^approv~[0-9]+(\.jso|\.loc)?$`)
 
 // startsWithApprovals reports whether the relative path p starts with a folder named like the approvals folder (its
 // plain or short spelling). It judges a relative write or cd after a cd into the data directory.

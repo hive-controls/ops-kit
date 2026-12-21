@@ -115,11 +115,15 @@ func newRequest(in Input, covers []Covered, ttl time.Duration) (Request, error) 
 	now := in.Now.UTC().Truncate(time.Second)
 	exp := now.Add(ttl)
 	cmd := in.commandInput()
+	digest, err := CommandDigest(cmd)
+	if err != nil {
+		return Request{}, err
+	}
 	r := Request{
 		Version: RequestVersion, RequestID: id, CreatedAt: now.Format(time.RFC3339), ExpiresAt: exp.Format(time.RFC3339),
 		MachineID: in.MachineID, Harness: in.Harness, SessionID: in.SessionID, Tool: in.Tool, Dialect: dialectName(in.Dialect),
 		Command: in.Command, Paths: append([]string{}, in.Paths...), Cwd: in.Cwd, RepoRoot: in.RepoRoot, Nonce: nonceHex,
-		Covers: covers, CommandDigest: CommandDigest(cmd), CooldownKey: CooldownDigest(cmd),
+		Covers: covers, CommandDigest: digest, CooldownKey: CooldownDigest(cmd),
 	}
 	ch := Challenge(ChallengeInput{RequestID: id, MachineID: in.MachineID, Covers: covers, CommandDigest: r.CommandDigest, ExpiresAt: exp, Nonce: nonce})
 	r.Challenge, r.ApprovalCode = ChallengeText(ch), ApprovalCode(ch)
@@ -135,13 +139,20 @@ func dialectName(d policy.Dialect) string {
 
 // ensureDir makes dir (0700) under the data directory and refuses a symbolic link anywhere on the way.
 func ensureDir(dataDir, dir string) error {
+	name := filepath.Base(dir)
+	if rel, err := filepath.Rel(dataDir, dir); err == nil {
+		name = filepath.ToSlash(rel)
+	}
 	if err := paths.RejectSymlinks(dataDir, dir); err != nil {
-		return err
+		return errLinkOnTheWay(name)
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+		return fmt.Errorf("%s: cannot be made (%v)", name, pathErrCause(err))
 	}
-	return paths.RejectSymlinks(dataDir, dir)
+	if err := paths.RejectSymlinks(dataDir, dir); err != nil {
+		return errLinkOnTheWay(name)
+	}
+	return nil
 }
 
 // writeInbox writes r to the inbox: atomically, 0600, never over an existing file.
@@ -323,8 +334,9 @@ func DenyLocal(dataDir, id string, now time.Time) (Record, bool, error) {
 // AuditEvent is one line of audit.jsonl.
 type AuditEvent struct {
 	At          string `json:"at"`
-	Event       string `json:"event"` // requested, dropped, denied (later slices add the rest)
+	Event       string `json:"event"` // requested, dropped, denied, enrolled, revoked (later slices add the rest)
 	RequestID   string `json:"request_id,omitempty"`
+	Credential  string `json:"credential,omitempty"` // a passkey's short id (Credential.ShortID)
 	CooldownKey string `json:"cooldown_key,omitempty"`
 	Source      string `json:"source,omitempty"`
 	Reason      string `json:"reason,omitempty"`

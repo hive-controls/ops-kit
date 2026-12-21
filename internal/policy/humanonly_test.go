@@ -58,6 +58,15 @@ func TestHumanOnlyCommandsDeniedInToolCalls(t *testing.T) {
 		`opskit room owner`,
 		`sh -c 'opskit room owner deny-request --request q1'`,
 		`go run ./cmd/opskit room owner create --name x`,
+		`opskit approvals enroll`,
+		`opskit approvals revoke --all`,
+		`sh -c 'opskit approvals enroll --label p'`,
+		`env X=1 opskit approvals revoke 0a1b2c3d`,
+		`go run ./cmd/opskit approvals enroll`,
+		`cmd /c opskit approvals revoke --all`,
+		`pwsh -Command opskit approvals enroll`,
+		`Start-Process opskit -ArgumentList 'approvals enroll'`,
+		`echo ok && opskit approvals revoke --all`,
 	}
 	for _, cmd := range denied {
 		res := eval(cmd)
@@ -75,6 +84,9 @@ func TestHumanOnlyCommandsDeniedInToolCalls(t *testing.T) {
 		`opskit hook trust -h`,
 		`opskit fleet trust --help`,
 		`opskit room owner --help`,
+		`opskit approvals enroll --help`,
+		`opskit approvals status`,
+		`echo "opskit approvals revoke --all"`,
 		`opskit room list`,
 		`opskit room read r --json`,
 		`opskit room requests`,

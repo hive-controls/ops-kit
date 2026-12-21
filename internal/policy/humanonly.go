@@ -6,7 +6,7 @@ import (
 )
 
 // humanOnlySubcommand returns the opskit command that only a person may run (override, hook trust, git-gate
-// trust, fleet trust, approvals trust, and room owner, which acts as the owner of a Cockpit's rooms) that the simple command cmd args invokes, directly or through `go run <path>/opskit`
+// trust, fleet trust, approvals trust, approvals enroll, approvals revoke, and room owner, which acts as the owner of a Cockpit's rooms) that the simple command cmd args invokes, directly or through `go run <path>/opskit`
 // (wrappers and launchers are stripped before: innerCommand). A call that only asks for its help (`opskit override --help`) is not one. Text that merely
 // mentions such a command (echo, grep, a commit message) is not a call of it.
 func humanOnlySubcommand(cmd string, args []string) (string, bool) {
@@ -39,6 +39,8 @@ func humanOnlyArgs(args []string) (string, bool) {
 		name, rest = "opskit override", args[1:]
 	case len(args) >= 2 && args[1] == "trust" && (args[0] == "hook" || args[0] == "git-gate" || args[0] == "fleet" || args[0] == "approvals"):
 		name, rest = "opskit "+args[0]+" trust", args[2:]
+	case len(args) >= 2 && args[0] == "approvals" && (args[1] == "enroll" || args[1] == "revoke"):
+		name, rest = "opskit approvals "+args[1], args[2:]
 	case len(args) >= 2 && args[0] == "room" && args[1] == "owner":
 		name, rest = "opskit room owner", args[2:]
 	default:

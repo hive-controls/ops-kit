@@ -154,7 +154,7 @@ func Check(in Input, local Local) (reason string, ok bool) {
 		return in.DaemonSessions + "; a session the daemon started must not be offered, and those sessions are not marked yet", false
 	}
 	if p := local.Pending; p != nil {
-		if p.CommandDigest == CommandDigest(in.commandInput()) {
+		if d, err := CommandDigest(in.commandInput()); err == nil && p.CommandDigest == d {
 			return "", true
 		}
 		return fmt.Sprintf("request %s is already waiting; one request at a time", p.RequestID), false
