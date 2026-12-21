@@ -63,13 +63,19 @@ type Cooldown struct {
 	Until string `json:"until"`
 }
 
+// LimitsClockSkew is how far after now an entry of the limits file may be dated (review S-4). This opskit dates
+// each entry by the machine's clock when it writes it, so an entry from further ahead was not written by it, or
+// the clock went back. Such a file is unusable (nothing is offered), never kept counting for ever.
+const LimitsClockSkew = 2 * time.Minute
+
 // ErrNoLimits is returned when there is no limits file.
 var ErrNoLimits = errors.New(LimitsFileName + " is missing")
 
 // loadLimits reads the limits file and its digest. A missing file is ErrNoLimits; a file that is not a regular file
 // of at most maxLimitsBytes, does not parse, or holds more entries than the bounds or a value of the wrong shape,
-// is an error: such a file is unusable, never taken as empty.
-func loadLimits(dataDir string) (Limits, string, error) {
+// is an error: such a file is unusable, never taken as empty. So is a file with an entry dated later than this
+// opskit could have written it by now (LimitsClockSkew).
+func loadLimits(dataDir string, now time.Time) (Limits, string, error) {
 	path := LimitsPath(dataDir)
 	if err := checkFolder(dataDir, Dir(dataDir), approvalsFolderName); err != nil {
 		return Limits{}, "", err
@@ -87,13 +93,16 @@ func loadLimits(dataDir string) (Limits, string, error) {
 	if err := dec.Decode(&l); err != nil {
 		return Limits{}, "", fmt.Errorf("%s does not parse", LimitsFileName)
 	}
-	if why := l.problem(); why != "" {
+	if why := l.problem(now); why != "" {
 		return Limits{}, "", fmt.Errorf("%s %s", LimitsFileName, why)
 	}
 	return l, sha, nil
 }
 
-func (l Limits) problem() string {
+// problem says why l is unusable at now, "" when it is usable.
+func (l Limits) problem(now time.Time) string {
+	// The latest time each kind of entry can carry when this opskit wrote it at a moment up to now.
+	latestAt, latestUntil := now.Add(LimitsClockSkew), now.Add(RefusalCooldown+LimitsClockSkew)
 	switch {
 	case l.Version != LimitsVersion:
 		return "has another version"
@@ -103,18 +112,30 @@ func (l Limits) problem() string {
 		return fmt.Sprintf("holds more than %d cooldowns", MaxCooldownKeys)
 	}
 	for _, r := range l.Requested {
-		if _, err := time.Parse(time.RFC3339, r.At); err != nil || !ValidRequestID(r.RequestID) {
+		at, err := time.Parse(time.RFC3339, r.At)
+		if err != nil || !ValidRequestID(r.RequestID) {
 			return "holds a request that is not an id and a time"
+		}
+		if at.After(latestAt) {
+			return "holds a request dated in the future"
 		}
 	}
 	for _, c := range l.Cooldowns {
-		if _, err := time.Parse(time.RFC3339, c.Until); err != nil || !cooldownKeyShape(c.Key) {
+		until, err := time.Parse(time.RFC3339, c.Until)
+		if err != nil || !cooldownKeyShape(c.Key) {
 			return "holds a cooldown that is not a key and a time"
+		}
+		if until.After(latestUntil) {
+			return "holds a cooldown that ends later than a refusal now could"
 		}
 	}
 	if l.FullUntil != "" {
-		if _, err := time.Parse(time.RFC3339, l.FullUntil); err != nil {
+		full, err := time.Parse(time.RFC3339, l.FullUntil)
+		if err != nil {
 			return "holds a full_until that is not a time"
+		}
+		if full.After(latestUntil) {
+			return "holds a full_until later than a refusal now could set"
 		}
 	}
 	return ""
@@ -204,7 +225,7 @@ func writeLimitsLocked(dataDir string, l Limits, sha string, now time.Time) erro
 	if l.Cooldowns == nil {
 		l.Cooldowns = []Cooldown{}
 	}
-	if why := l.problem(); why != "" {
+	if why := l.problem(now); why != "" {
 		return fmt.Errorf("%s would be unusable: it %s", LimitsFileName, why)
 	}
 	b, err := json.MarshalIndent(l, "", "  ")
@@ -217,9 +238,9 @@ func writeLimitsLocked(dataDir string, l Limits, sha string, now time.Time) erro
 	return writeFile(LimitsPath(dataDir), append(b, '\n'), true, sha)
 }
 
-// LimitsProblem says why the limits file cannot be used now, "" when it can.
-func LimitsProblem(dataDir string) string {
-	_, _, err := loadLimits(dataDir)
+// LimitsProblem says why the limits file cannot be used at now, "" when it can.
+func LimitsProblem(dataDir string, now time.Time) string {
+	_, _, err := loadLimits(dataDir, now)
 	if err == nil {
 		return ""
 	}
@@ -231,7 +252,7 @@ func LimitsProblem(dataDir string) string {
 // calls it: that is how a person clears a missing or broken limits file.
 func EnsureLimits(dataDir string, now time.Time) (fresh bool, err error) {
 	err = withRecords(dataDir, recordsLockWait, func() error {
-		if _, _, lerr := loadLimits(dataDir); lerr == nil {
+		if _, _, lerr := loadLimits(dataDir, now); lerr == nil {
 			return nil
 		}
 		sha := ""
@@ -263,7 +284,7 @@ func Deny(dataDir, id, from string, now time.Time, set func(*Request) error) (Re
 		if out, err = transitionLocked(dataDir, id, from, StateDenied, now, set); err != nil {
 			return err
 		}
-		l, sha, lerr := loadLimits(dataDir)
+		l, sha, lerr := loadLimits(dataDir, now)
 		if lerr != nil {
 			// Nothing is offered while the file is unusable, and a person who clears it chooses to start afresh.
 			return fmt.Errorf("the request is refused, but its cooldown cannot be kept: %v", lerr)

@@ -33,7 +33,8 @@ func writeLimitsForTest(t *testing.T, dir string, l Limits, now time.Time) {
 
 func loadLimitsForTest(t *testing.T, dir string) Limits {
 	t.Helper()
-	l, _, err := loadLimits(dir)
+	// Read as of a day later: no entry these tests write is dated after that.
+	l, _, err := loadLimits(dir, testNow.Add(24*time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,13 +153,13 @@ func TestSwitchingOnClearsOnlyABrokenLimitsFile(t *testing.T) {
 	if err := os.WriteFile(LimitsPath(dir), []byte("{broken"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if why := LimitsProblem(dir); why == "" {
+	if why := LimitsProblem(dir, testNow); why == "" {
 		t.Fatal("a broken limits file was taken as usable")
 	}
 	if fresh, err := EnsureLimits(dir, testNow); err != nil || !fresh {
 		t.Fatalf("a broken limits file: fresh %v, %v", fresh, err)
 	}
-	if why := LimitsProblem(dir); why != "" {
+	if why := LimitsProblem(dir, testNow); why != "" {
 		t.Fatal(why)
 	}
 }

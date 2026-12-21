@@ -235,7 +235,7 @@ func Run(opts Options, stdin io.Reader, stdout, stderr io.Writer) (code int) {
 		}
 	}
 	if denied, ok := decision.Denied(); ok {
-		line := phoneApprovalLine(opts, res, cfgCache, dataDir, harnessName, dialect, payload, cwd, repoRoot, decision, now)
+		line := phoneApprovalLine(opts, res, cfgCache, dataDir, overridesDir, harnessName, dialect, payload, cwd, repoRoot, decision, now)
 		return emitDeny(harnessName, eventName, withLine(denied.Reason, line), stdout)
 	}
 	if blocked, reason := runPreToolLifecycleHooks(clock, opts, res, cfgCache, harnessName, repoRoot, cwd, payload, stderr); blocked {
@@ -701,10 +701,10 @@ func withLine(reason, line string) string {
 // phoneApprovalLine is the one line a policy refusal gains about phone approval, "" when this machine has no
 // approvals trust file (the refusal then stays byte for byte what it was). It only reads, except when the state is
 // armed and every check passes: then approvals.Offer writes the request to the local inbox. It never turns the
-// refusal into anything else.
-func phoneApprovalLine(opts Options, res paths.Resolver, cache *hookConfigCache, dataDir, harnessName string, dialect policy.Dialect, payload parsedHookPayload, cwd, repoRoot string, decision policy.Decision, now func() time.Time) string {
+// refusal into anything else. The state also checks the overrides folder the hook reads tokens from (review S-5).
+func phoneApprovalLine(opts Options, res paths.Resolver, cache *hookConfigCache, dataDir, overridesDir, harnessName string, dialect policy.Dialect, payload parsedHookPayload, cwd, repoRoot string, decision policy.Decision, now func() time.Time) string {
 	trust, terr := approvals.LoadTrust(dataDir)
-	state, why := approvals.StateOfMachine(dataDir, trust, terr, now(), opts.ApprovalsState)
+	state, why := approvals.StateOfMachineWith(dataDir, overridesDir, trust, terr, now(), opts.ApprovalsState)
 	if state == approvals.StateAbsent && opts.ApprovalsInput == nil {
 		return ""
 	}

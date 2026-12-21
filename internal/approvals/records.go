@@ -24,7 +24,6 @@ const (
 	RequestsDirName = "requests" // the machine's own records of requests, with their state
 	AuditFileName   = "audit.jsonl"
 	RequestVersion  = 1
-	auditTailBytes  = 256 << 10
 )
 
 // Dir is the approvals folder.
