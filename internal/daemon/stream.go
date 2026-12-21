@@ -35,11 +35,12 @@ const (
 	streamWakeNone       streamWake = iota // keep-alive, another consumer's type, or unknown
 	streamWakeTick                         // run the tick that calls relay/claim
 	streamWakeFleetIndex                   // refetch the fleet index, ignoring its sweep interval
+	streamWakeApprovals                    // pull the decided phone-approval requests at once
 )
 
 // classifyStreamEvent maps an SSE event type to the daemon's reaction. The
-// daemon acts only on its own types, relay and fleet-index (ADR-0007 Decision
-// 5.2). Every other event is ignored: the legacy server's session_pause,
+// daemon acts only on its own types, relay, fleet-index and approvals (ADR-0007
+// Decision 5.2; approvals, ADR-0008, carries a request id only and wakes a pull). Every other event is ignored: the legacy server's session_pause,
 // session_resume, hum and memory, an event with no type, ping, and the types
 // that belong to other consumers. A daemon that is connected to a legacy server
 // therefore uses the stream as liveness only, and its poll timer does the work.
@@ -49,6 +50,8 @@ func classifyStreamEvent(eventType string) streamWake {
 		return streamWakeTick
 	case cockpitapi.StreamEventFleetIndex:
 		return streamWakeFleetIndex
+	case cockpitapi.StreamEventApprovals:
+		return streamWakeApprovals
 	}
 	return streamWakeNone
 }
@@ -59,6 +62,8 @@ func (d *Daemon) handleStreamEvent(eventType string) {
 		d.signalWake()
 	case streamWakeFleetIndex:
 		d.signalFleetIndex()
+	case streamWakeApprovals:
+		d.signalApprovals()
 	}
 }
 

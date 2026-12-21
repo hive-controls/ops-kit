@@ -18,17 +18,19 @@ import (
 	"github.com/hive-controls/ops-kit/internal/redact"
 )
 
-const approvalsUsage = `usage: opskit approvals <status|list|show|deny|wait|trust|enroll|revoke>
+const approvalsUsage = `usage: opskit approvals <status|list|show|deny|wait|test|trust|enroll|revoke>
 
 Phone approval lets a person approve one exact refused command from a phone (ADR-0008). In this version
-nothing can approve anything yet: a phone can be enrolled, but no answer from it is checked for a request,
-so the state is never armed.
+nothing can approve anything yet: the daemon's side is built, but the switch that arms it is off, so the
+state is never armed.
 
   status                     the state on this machine and why, the trust file, the rules, the limits, the phones
   list                       the requests this machine has, newest first
   show <id>                  one request in full
   deny <id>                  refuse a request here; it is never sent, and its command cools down for 15 minutes
   wait <id> [--timeout 120]  read the request once a second until it is decided (at most 600 seconds)
+  test [--timeout 120]       send a request that runs nothing to the phone; the answer is checked in full
+                             (V1 to V10) and mints no token; a verified answer makes the state live
   trust [--rule <id>]...     a person at the terminal switches phone approval on and lists the rules a phone
                              may approve (none by default; allowed: %s)
   trust --off                a person at the terminal switches phone approval off (the rules stay listed); this
@@ -71,6 +73,8 @@ func runApprovalsWithDeps(args []string, dataDir string, gate humanGate, now fun
 		return runApprovalsDeny(args[1:], dataDir, now, stdout, stderr)
 	case "wait":
 		return runApprovalsWait(args[1:], dataDir, now, poll, stdout, stderr)
+	case "test":
+		return runApprovalsTest(args[1:], dataDir, now, poll, loadApprovalsMachineID, stdout, stderr)
 	case "trust":
 		return runApprovalsTrust(args[1:], dataDir, gate, now, stdout, stderr)
 	case "enroll":
@@ -101,7 +105,7 @@ func runApprovalsStatus(args []string, dataDir string, now func() time.Time, std
 		return 2
 	}
 	t, terr := approvals.LoadTrust(dataDir)
-	state, why := approvals.StateOf(t, terr)
+	state, why := approvals.StateOfMachine(dataDir, t, terr, now(), nil)
 	line := "Phone approval: " + string(state)
 	if why != "" {
 		line += " (" + why + ")"
@@ -114,7 +118,7 @@ func runApprovalsStatus(args []string, dataDir string, now func() time.Time, std
 		if len(t.Rules) > 0 {
 			rules = strings.Join(t.Rules, ", ")
 		}
-		fmt.Fprintf(stdout, "Enabled: %t\nRules a phone may approve: %s\nEnrolled phones: %d\n", t.Enabled, rules, t.ActiveCredentials())
+		fmt.Fprintf(stdout, "Enabled: %t\nRules a phone may approve: %s\nEnrolled phones: %d\n", t.Enabled, rules, len(t.UsableCredentials()))
 		fmt.Fprintf(stdout, "Limits: a request lasts %s; %d requests an hour; one request at a time; %s cooldown after a refusal\n",
 			t.RequestTTL, t.MaxPerHour, approvals.RefusalCooldown)
 		for _, line := range credentialLines(t) {
@@ -128,11 +132,46 @@ func runApprovalsStatus(args []string, dataDir string, now func() time.Time, std
 		return 1
 	}
 	for _, r := range recs {
-		if r.EffectiveState(now()) == approvals.StatePending {
+		switch st := r.EffectiveState(now()); st {
+		case approvals.StatePending:
 			fmt.Fprintf(stdout, "Waiting: request %s (expires %s)\n", r.RequestID, field(r.ExpiresAt))
+		case approvals.StateApproved, approvals.StateApplied:
+			fmt.Fprintf(stdout, "Approved, not yet used: request %s (%s; expires %s)\n", r.RequestID, st, field(r.ExpiresAt))
 		}
 	}
+	for _, line := range machineStateLines(dataDir) {
+		fmt.Fprintln(stdout, line)
+	}
 	return 0
+}
+
+// machineStateLines is the daemon's report on phone approval (approvals/state.json), for status and show.
+func machineStateLines(dataDir string) []string {
+	ms, ok, err := approvals.LoadMachineState(dataDir)
+	if err != nil {
+		return []string{"Daemon report: cannot be read (" + field(err.Error()) + ")"}
+	}
+	if !ok {
+		return nil
+	}
+	var out []string
+	if ms.PulledAt != "" {
+		out = append(out, "Daemon last reached the Cockpit: "+field(ms.PulledAt))
+	}
+	if ms.Inert != "" {
+		out = append(out, "Present-inert since "+field(ms.InertSince)+": "+field(ms.Inert))
+	}
+	if ms.VerifiedAt != "" {
+		out = append(out, "Last verified answer: "+field(ms.VerifiedAt))
+	}
+	if d := ms.LastDisagreement; d != nil {
+		line := fmt.Sprintf("Last disagreement: at %s the Cockpit refused status %s of request %s (%d)", field(d.At), field(d.State), field(d.RequestID), d.Status)
+		if d.Check != "" {
+			line += " (check " + field(d.Check) + ")"
+		}
+		out = append(out, line)
+	}
+	return out
 }
 
 func runApprovalsList(args []string, dataDir string, now func() time.Time, stdout, stderr io.Writer) int {
@@ -193,6 +232,31 @@ func runApprovalsShow(args []string, dataDir string, now func() time.Time, stdou
 	fmt.Fprintf(stdout, "Request: %s\nState: %s\nCreated: %s\nExpires: %s\n", r.RequestID, field(r.EffectiveState(now())), field(r.CreatedAt), field(r.ExpiresAt))
 	if r.DecidedAt != "" {
 		fmt.Fprintf(stdout, "Decided: %s (%s)\n", field(r.DecidedAt), field(r.Source))
+	}
+	if r.Check != "" {
+		fmt.Fprintf(stdout, "Failed check: %s\n", field(r.Check))
+	}
+	if r.Reason != "" {
+		fmt.Fprintf(stdout, "Why: %s\n", field(r.Reason))
+	}
+	if r.Test {
+		fmt.Fprintln(stdout, "A test request: it runs nothing and mints no token")
+	}
+	if r.UploadedAt != "" {
+		fmt.Fprintf(stdout, "Uploaded: %s\n", field(r.UploadedAt))
+	}
+	if r.Credential != "" {
+		fmt.Fprintf(stdout, "Approved with passkey: %s\n", field(r.Credential))
+	}
+	if r.TokenExpiresAt != "" {
+		fmt.Fprintf(stdout, "Token expires: %s\n", field(r.TokenExpiresAt))
+	}
+	if len(r.Reported) > 0 {
+		reported := make([]string, 0, len(r.Reported))
+		for _, x := range r.Reported {
+			reported = append(reported, field(x))
+		}
+		fmt.Fprintf(stdout, "Reported to the Cockpit: %s\n", strings.Join(reported, ", "))
 	}
 	fmt.Fprintf(stdout, "Approval code: %s\nHarness: %s (session %s)\nTool: %s (%s)\nFolder: %s\nRepository: %s\n",
 		field(r.ApprovalCode), field(r.Harness), field(r.SessionID), field(r.Tool), field(r.Dialect), field(r.Cwd), field(r.RepoRoot))

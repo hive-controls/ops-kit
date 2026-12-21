@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -49,6 +50,9 @@ type Request struct {
 	// ApprovalErr is set when the approvals could not be read (an unreadable or corrupt trust ledger): Unapproved
 	// then holds every weakening asked for, and a block says the ledger is the cause.
 	ApprovalErr error
+	// Remote, when set, lets a phone-approval token (override-remote.*, ADR-0008) cover a call that no terminal
+	// override token covers. Nil means no such file is read: the decision is what it was without phone approval.
+	Remote RemoteTokens
 }
 
 // Result reports the deterministic outcome of Evaluate. When a call raises several findings, RuleID, Reason and
@@ -86,6 +90,7 @@ type Decision struct {
 	pending  Pending
 	rules    []string // RuleIDs of the overridden findings, for messages
 	findings []Finding
+	remote   *remoteGrant // a phone approval that covers every finding, spent by Commit
 }
 
 // Denied returns the deny result when the decision is already a deny.
@@ -107,6 +112,9 @@ func (d Decision) Findings() []Finding { return append([]Finding(nil), d.finding
 // Commit consumes the overrides the decision relies on (all or none) and returns the final result. A failed
 // consume denies the call and says whether the overrides were left intact or spent.
 func (d Decision) Commit() Result {
+	if d.result.Decision != DecisionDeny && d.remote != nil {
+		return d.remote.commit(d.rules)
+	}
 	if d.result.Decision == DecisionDeny || d.pending.Empty() {
 		return d.result
 	}
@@ -188,6 +196,16 @@ func Decide(req Request) Decision {
 	missing := needs
 	if strings.TrimSpace(req.OverridesDir) != "" {
 		pending, missing = CheckOverrides(req.OverridesDir, needs)
+	}
+	if len(missing) > 0 && req.Remote != nil && strings.TrimSpace(req.OverridesDir) != "" {
+		// A phone approval covers every finding of the call or none: terminal tokens found for some are left alone.
+		if g := findRemote(req.OverridesDir, req.Remote, found, time.Now().UTC()); g != nil {
+			rules := make([]string, 0, len(found))
+			for _, f := range found {
+				rules = append(rules, f.RuleID)
+			}
+			return Decision{result: Result{Decision: DecisionAllow, RuleID: found[0].RuleID}, rules: rules, findings: found, remote: g}
+		}
 	}
 	if len(missing) > 0 {
 		return Decision{result: withNote(uncoveredResult(sc.findings, missing, scopeRoot), note, req.ApprovalErr != nil), findings: found}

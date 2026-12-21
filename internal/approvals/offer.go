@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hive-controls/ops-kit/cockpitapi"
 	"github.com/hive-controls/ops-kit/internal/policy"
 )
 
@@ -36,13 +37,19 @@ func StateOf(t Trust, loadErr error) (State, string) {
 		return StatePresentInert, "phone approval is off on this machine"
 	case len(t.Rules) == 0:
 		return StatePresentInert, "no rule is listed for phone approval"
-	case t.ActiveCredentials() == 0:
+	case len(t.UsableCredentials()) == 0:
+		// Only a readable, unrevoked passkey whose id is in the file once counts (ruling 11).
 		return StatePresentInert, "no phone is enrolled on this machine"
 	case !verifierBuilt:
 		return StatePresentInert, "this opskit cannot check a phone's answer yet"
 	}
 	return StateArmed, ""
 }
+
+// DaemonSessionEnv marks a harness session the opskit daemon launched (a session start or a relay turn): the
+// daemon sets it in its own environment, which every process it starts inherits, and the hook never offers phone
+// approval in a session that carries it (owner decision O4). SECURITY.md says what it does not cover.
+const DaemonSessionEnv = "OPSKIT_DAEMON_SESSION"
 
 // Input is what the hook knows about one refused call.
 type Input struct {
@@ -66,9 +73,9 @@ type Input struct {
 	Harness      string
 	SessionID    string
 	MachineID    string
-	// DaemonSessions names why the daemon may hand turns to agent sessions on this machine (relay turns or session
-	// starts), "" when it does not. Owner decision O4 asks that a session the daemon launched is never offered; the
-	// daemon does not mark the sessions it launches yet, so while it may launch any, nothing is offered.
+	// DaemonSessions says, when it is not "", that this session was started by the opskit daemon (a session start
+	// or a relay turn): the daemon marks every harness session it launches in the session's environment, and owner
+	// decision O4 asks that such a session is never offered.
 	DaemonSessions string
 	Now            time.Time
 }
@@ -79,7 +86,7 @@ func (in Input) commandInput() CommandInput {
 
 // Local is what the machine's own records say, for the checks that need them.
 type Local struct {
-	Pending           *Record   // a request still waiting, if any (at most one per machine)
+	Pending           *Record   // a request still in flight (pending, approved or applied), if any (at most one per machine)
 	RequestedLastHour int       // requests created in the last hour
 	CooledUntil       time.Time // the end of a refusal cooldown on this exact command
 }
@@ -150,8 +157,11 @@ func Check(in Input, local Local) (reason string, ok bool) {
 			return fmt.Sprintf("the %s is not plain text of at most %d characters", f.name, maxIdentityBytes), false
 		}
 	}
+	if len(in.SessionID) < cockpitapi.ApprovalSessionHintBytes {
+		return fmt.Sprintf("the session id is shorter than the %d characters the phone shows of it", cockpitapi.ApprovalSessionHintBytes), false
+	}
 	if in.DaemonSessions != "" {
-		return in.DaemonSessions + "; a session the daemon started must not be offered, and those sessions are not marked yet", false
+		return in.DaemonSessions + "; a session the daemon started is never offered", false
 	}
 	if p := local.Pending; p != nil {
 		if d, err := CommandDigest(in.commandInput()); err == nil && p.CommandDigest == d {
@@ -174,13 +184,22 @@ func Check(in Input, local Local) (reason string, ok bool) {
 
 // readLocal reads the machine's records for Check.
 func readLocal(dataDir string, cooldownKey string, now time.Time) (Local, error) {
+	return readLocalExcept(dataDir, cooldownKey, now, "")
+}
+
+// readLocalExcept is readLocal without request except: its own record or inbox file and its own "requested" event,
+// so the daemon's second run of Check on an inbox file counts what came before it, as the hook's run did.
+func readLocalExcept(dataDir string, cooldownKey string, now time.Time, except string) (Local, error) {
 	var l Local
-	recs, err := ListRecords(dataDir)
+	recs, err := listRecordsBounded(dataDir)
 	if err != nil {
 		return l, err
 	}
 	for i := range recs {
-		if recs[i].EffectiveState(now) == StatePending {
+		// A request still in flight (waiting, approved, or approved with its token unused) is the one request of
+		// the machine: the same command is offered it again, any other waits.
+		st := recs[i].EffectiveState(now)
+		if (except == "" || recs[i].RequestID != except) && (st == StatePending || st == StateApproved || st == StateApplied) {
 			l.Pending = &recs[i]
 			break
 		}
@@ -196,7 +215,7 @@ func readLocal(dataDir string, cooldownKey string, now time.Time) (Local, error)
 		}
 		switch ev.Event {
 		case "requested":
-			if now.Sub(at) < time.Hour {
+			if (except == "" || ev.RequestID != except) && now.Sub(at) < time.Hour {
 				l.RequestedLastHour++
 			}
 		case "denied":

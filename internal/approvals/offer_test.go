@@ -22,7 +22,7 @@ func armedInput() Input {
 		Trust:    Trust{Present: true, Version: 1, Enabled: true, Rules: []string{"git-force-push"}, RequestTTL: DefaultRequestTTL, MaxPerHour: DefaultMaxPerHour},
 		Findings: []policy.Finding{{RuleID: "git-force-push", ActionKey: "git:push:force", ActionDigest: "aa", ScopeRoot: "/work/repo"}},
 		Dialect:  policy.DialectBash, Tool: "Bash", Command: "git push --force origin feature",
-		Cwd: "/work/repo", RepoRoot: "/work/repo", Harness: "claude", SessionID: "s-1", MachineID: "m-1", Now: testNow,
+		Cwd: "/work/repo", RepoRoot: "/work/repo", Harness: "claude", SessionID: "session-1", MachineID: "m-1", Now: testNow,
 		ShellMeasured: true,
 	}
 }
@@ -61,7 +61,8 @@ func TestCheckEveryReason(t *testing.T) {
 		{"command not on the phone list", func(in *Input) { in.Command = "dd if=/dev/zero of=/dev/sda" }, Local{}, `"dd" is not a command a phone may approve`},
 		{"no session", func(in *Input) { in.SessionID = "  " }, Local{}, "session"},
 		{"no machine id", func(in *Input) { in.MachineID = "" }, Local{}, "machine id"},
-		{"daemon sessions", func(in *Input) { in.DaemonSessions = "this machine takes relay turns from a Cockpit" }, Local{}, "relay turns"},
+		{"daemon session", func(in *Input) { in.DaemonSessions = "this session was started by the opskit daemon" }, Local{}, "a session the daemon started is never offered"},
+		{"session id shorter than its hint", func(in *Input) { in.SessionID = "s-1" }, Local{}, "shorter than the 8 characters"},
 		{"another pending", func(*Input) {}, Local{Pending: pending}, "already waiting"},
 		{"hourly limit", func(*Input) {}, Local{RequestedLastHour: 10}, "10 requests an hour"},
 		{"lower hourly limit", func(in *Input) { in.Trust.MaxPerHour = 2 }, Local{RequestedLastHour: 2}, "2 requests an hour"},
@@ -74,7 +75,7 @@ func TestCheckEveryReason(t *testing.T) {
 		{"no override printable: scope root with a double quote", func(in *Input) { in.Findings[0].ScopeRoot = `/work/re"po` }, Local{}, "the terminal prints no override command"},
 		{"session id with a control character", func(in *Input) { in.SessionID = "s\x1b[31m" }, Local{}, "session id is not plain text"},
 		{"session id too long", func(in *Input) { in.SessionID = strings.Repeat("s", 129) }, Local{}, "session id is not plain text"},
-		{"session id padded", func(in *Input) { in.SessionID = " s-1" }, Local{}, "session id is not plain text"},
+		{"session id padded", func(in *Input) { in.SessionID = " session-1" }, Local{}, "session id is not plain text"},
 		{"harness name not ascii", func(in *Input) { in.Harness = "clau\u00e9de" }, Local{}, "harness name is not plain text"},
 		{"machine id too long", func(in *Input) { in.MachineID = strings.Repeat("m", 200) }, Local{}, "machine id is not plain text"},
 	}
@@ -97,7 +98,7 @@ func TestCheckEveryReason(t *testing.T) {
 		t.Error("the same command while pending was not offered")
 	}
 	// The same command from another session is another command.
-	in.SessionID = "s-2"
+	in.SessionID = "session-2"
 	if _, ok := Check(in, Local{Pending: same}); ok {
 		t.Error("the same text from another session matched the pending request")
 	}
@@ -164,7 +165,7 @@ func TestOfferWritesOneRequestAndReusesIt(t *testing.T) {
 	}
 	var onDisk Request
 	b, _ := os.ReadFile(path)
-	if err := json.Unmarshal(b, &onDisk); err != nil || onDisk.Command != in.Command || onDisk.SessionID != "s-1" || onDisk.Harness != "claude" {
+	if err := json.Unmarshal(b, &onDisk); err != nil || onDisk.Command != in.Command || onDisk.SessionID != "session-1" || onDisk.Harness != "claude" {
 		t.Fatalf("inbox file: %s (%v)", b, err)
 	}
 	// The challenge and code in the file are what Challenge gives for the file's own fields.

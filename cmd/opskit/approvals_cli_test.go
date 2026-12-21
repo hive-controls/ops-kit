@@ -31,7 +31,7 @@ func TestShippedHookNeverWritesAnInbox(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cfg, "profile.yaml"), []byte("version: 1\ncockpit:\n  machine_id: machine-test\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	trust := `{"version":1,"enabled":true,"rules":["git-force-push"],"credentials":[{"id":"phone-1"}]}`
+	trust := `{"version":1,"enabled":true,"rules":["git-force-push"],"credentials":[{"id":"cGhvbmUtMQ"}]}`
 	if err := os.WriteFile(approvals.TrustPath(data), []byte(trust), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +128,7 @@ func approvalsCLIRequest(t *testing.T, data string, now time.Time) *approvals.Re
 		Trust:    approvals.Trust{Present: true, Version: 1, Enabled: true, Rules: []string{"git-force-push"}, RequestTTL: approvals.DefaultRequestTTL, MaxPerHour: approvals.DefaultMaxPerHour},
 		Findings: []policy.Finding{{RuleID: "git-force-push", ActionKey: "git:push:force", ActionDigest: "aa", ScopeRoot: "/work/repo"}},
 		Dialect:  policy.DialectBash, Tool: "Bash", Command: "git push --force origin feature",
-		Cwd: "/work/repo", RepoRoot: "/work/repo", Harness: "claude", SessionID: "s-1", MachineID: "m-1", Now: now,
+		Cwd: "/work/repo", RepoRoot: "/work/repo", Harness: "claude", SessionID: "session-1", MachineID: "m-1", Now: now,
 		ShellMeasured: true, // a test record; the CLI reads records whatever shell made them
 	})
 	if !out.Offered {

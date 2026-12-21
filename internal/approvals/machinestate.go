@@ -1,0 +1,273 @@
+package approvals
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// The daemon's report of phone approval on this machine (ADR-0008 Decision 11): approvals/state.json, written by
+// the daemon after each pull from the Cockpit and read by the hook, `status` and `doctor`. It turns the trust
+// file's armed into the honest state: present-inert while the daemon has not reached the Cockpit lately or the
+// Cockpit dropped the 1.10 fields of an upload; live once an answer was verified within LiveWindow.
+
+// MachineStateFileName is the daemon's report, in the approvals folder.
+const MachineStateFileName = "state.json"
+
+// LiveWindow is how recent a verified answer must be for the state to be live.
+const LiveWindow = 30 * 24 * time.Hour
+
+// minStale is the shortest time after which a daemon that has not pulled counts as not reaching the Cockpit.
+const minStale = 10 * time.Second
+
+// Disagreement is the last status the Cockpit refused (a 409 or 403 on a status report).
+type Disagreement struct {
+	At        string `json:"at"`
+	RequestID string `json:"request_id"`
+	State     string `json:"state"`
+	Check     string `json:"check,omitempty"`
+	Status    int    `json:"status"`
+}
+
+// MachineState is approvals/state.json.
+type MachineState struct {
+	Version     int    `json:"version"`
+	UpdatedAt   string `json:"updated_at"`
+	PollSeconds int    `json:"poll_seconds"`
+	// PulledAt is the daemon's last successful pull of decided requests.
+	PulledAt string `json:"pulled_at,omitempty"`
+	// Inert says why nothing is offered although the trust file is armed: the Cockpit answered an upload without
+	// the 1.10 fields as sent (or does not serve the approvals routes). InertHandshakeAt is the handshake time the
+	// daemon had then; the reason stays until a later handshake and a later upload show otherwise.
+	Inert            string        `json:"inert,omitempty"`
+	InertSince       string        `json:"inert_since,omitempty"`
+	InertHandshakeAt string        `json:"inert_handshake_at,omitempty"`
+	VerifiedAt       string        `json:"verified_at,omitempty"`
+	LastDisagreement *Disagreement `json:"last_disagreement,omitempty"`
+}
+
+// MachineStatePath is the report's path.
+func MachineStatePath(dataDir string) string {
+	return filepath.Join(Dir(dataDir), MachineStateFileName)
+}
+
+const maxMachineStateBytes = 16 << 10
+
+// LoadMachineState reads the daemon's report; ok is false when there is none.
+func LoadMachineState(dataDir string) (MachineState, bool, error) {
+	path := MachineStatePath(dataDir)
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		return MachineState{}, false, nil
+	}
+	data, _, exists, err := readRegular(path, maxMachineStateBytes)
+	if err != nil {
+		return MachineState{}, false, fmt.Errorf("%s cannot be read (%v)", MachineStateFileName, pathErrCause(err))
+	}
+	if !exists {
+		return MachineState{}, false, nil
+	}
+	var ms MachineState
+	if err := json.Unmarshal(data, &ms); err != nil {
+		return MachineState{}, false, fmt.Errorf("%s does not parse", MachineStateFileName)
+	}
+	return ms, true, nil
+}
+
+// UpdateMachineState changes the daemon's report under the records lock.
+func UpdateMachineState(dataDir string, now time.Time, change func(*MachineState)) error {
+	release, err := lockRecords(dataDir)
+	if err != nil {
+		return err
+	}
+	defer release()
+	ms, _, err := LoadMachineState(dataDir)
+	if err != nil {
+		ms = MachineState{}
+	}
+	change(&ms)
+	ms.Version = 1
+	ms.UpdatedAt = now.UTC().Format(time.RFC3339)
+	b, err := json.MarshalIndent(ms, "", "  ")
+	if err != nil {
+		return err
+	}
+	path := MachineStatePath(dataDir)
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {
+		return fmt.Errorf("%s cannot be written (%v)", MachineStateFileName, pathErrCause(err))
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("%s cannot be written (%v)", MachineStateFileName, pathErrCause(err))
+	}
+	return nil
+}
+
+// MarkVerified records that an answer was verified now.
+func MarkVerified(dataDir string, now time.Time) error {
+	return UpdateMachineState(dataDir, now, func(ms *MachineState) { ms.VerifiedAt = now.UTC().Format(time.RFC3339) })
+}
+
+// StateOfMachine is the honest state: base (StateOf in the shipped binary) for the trust file, then, when that is
+// armed, the daemon's report: present-inert while there is none, while it is stale or while the Cockpit dropped the
+// 1.10 fields; live when an answer was verified within LiveWindow.
+func StateOfMachine(dataDir string, t Trust, loadErr error, now time.Time, base StateFunc) (State, string) {
+	st, why := stateFn(base)(t, loadErr)
+	if st != StateArmed && st != StateLive {
+		return st, why
+	}
+	ms, ok, err := LoadMachineState(dataDir)
+	switch {
+	case err != nil:
+		return StatePresentInert, "the daemon's report on phone approval cannot be read"
+	case !ok || ms.PulledAt == "":
+		return StatePresentInert, "the daemon has not reached the Cockpit for phone approval yet"
+	case ms.Inert != "":
+		return StatePresentInert, ms.Inert
+	}
+	pulled, perr := time.Parse(time.RFC3339, ms.PulledAt)
+	stale := 2 * time.Duration(ms.PollSeconds) * time.Second
+	if stale < minStale {
+		stale = minStale
+	}
+	if perr != nil || now.Sub(pulled) > stale {
+		return StatePresentInert, "the daemon has not reached the Cockpit since " + strings.TrimSpace(ms.PulledAt)
+	}
+	if v, verr := time.Parse(time.RFC3339, ms.VerifiedAt); verr == nil && now.Sub(v) < LiveWindow {
+		return StateLive, ""
+	}
+	return StateArmed, ""
+}
+
+// testRuleID is the one rule a test request covers (`opskit approvals test`): it is no rule of the policy floor.
+const testRuleID = "approvals-test"
+
+// NewTestRequest builds the record of a test request: no command runs and no token is minted, but the answer is
+// checked in full (V1 to V10). It is built by this machine, with its own id, and written by the caller through
+// Transition.
+func NewTestRequest(machineID, harness, sessionID, repoRoot string, t Trust, now time.Time) (Request, error) {
+	ttl := t.RequestTTL
+	if ttl <= 0 {
+		ttl = DefaultRequestTTL
+	}
+	sum := CooldownDigest(CommandInput{Tool: "test", Command: "opskit approvals test"})
+	covers := []Covered{{RuleID: testRuleID, ActionKey: "test", ActionDigest: sum}}
+	in := Input{MachineID: machineID, Harness: harness, SessionID: sessionID, Tool: "test", Command: "opskit approvals test", Cwd: repoRoot, RepoRoot: repoRoot, Now: now}
+	r, err := newRequest(in, covers, ttl)
+	if err != nil {
+		return Request{}, err
+	}
+	r.Test = true
+	body, err := BuildUpload(r, t)
+	if err != nil {
+		return Request{}, err
+	}
+	r.Upload = body
+	return r, nil
+}
+
+// Prune ages: a decided record older than this is removed; an inbox file older than the longest request lifetime
+// is removed (it can no longer be taken).
+const (
+	PruneDecidedAfter = time.Hour
+)
+
+// Prune removes decided records older than PruneDecidedAfter (by their decision time), the remote token of every
+// record no longer applied, and inbox files older than MaxRequestTTL (by modification time). It returns how many
+// files it removed.
+func Prune(dataDir, overridesDir string, now time.Time) (int, error) {
+	n := 0
+	recs, err := ListRequests(dataDir)
+	if err != nil {
+		return 0, err
+	}
+	release, err := lockRecords(dataDir)
+	if err != nil {
+		return 0, err
+	}
+	for _, r := range recs {
+		st := r.EffectiveState(now)
+		final := st == StateDenied || st == StateConsumed || st == StateExpired || st == StateRejected
+		if !final {
+			continue
+		}
+		if r.State != StateApplied {
+			RemoveRemoteToken(overridesDir, r.RequestID)
+		}
+		decided, derr := time.Parse(time.RFC3339, r.DecidedAt)
+		if derr != nil {
+			decided = r.Expiry()
+		}
+		if r.State != final2(r.State) || now.Sub(decided) < PruneDecidedAfter || !reportsDone(r.Request) {
+			continue
+		}
+		if os.Remove(filepath.Join(RequestsDir(dataDir), r.RequestID+".json")) == nil {
+			n++
+		}
+	}
+	release()
+	dir := InboxDir(dataDir)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return n, nil
+	}
+	for _, e := range entries {
+		info, ierr := e.Info()
+		if ierr != nil || !info.Mode().IsRegular() || now.Sub(info.ModTime()) < MaxRequestTTL {
+			continue
+		}
+		if os.Remove(filepath.Join(dir, e.Name())) == nil {
+			n++
+		}
+	}
+	return n, nil
+}
+
+// final2 is s when s is a final stored state, else "".
+func final2(s string) string {
+	switch s {
+	case StateDenied, StateConsumed, StateExpired, StateRejected:
+		return s
+	}
+	return ""
+}
+
+// reportsDone says whether every status the Cockpit must hear of r was taken or refused (so its record may go).
+func reportsDone(r Request) bool {
+	if r.NoReport || r.UploadedAt == "" {
+		return true
+	}
+	want := StatusChain(r)
+	return len(r.Reported) >= len(want)
+}
+
+// StatusChain is the statuses the Cockpit hears of r, in order, for its stored state.
+func StatusChain(r Request) []string {
+	if r.NoReport || r.UploadedAt == "" {
+		return nil
+	}
+	applied := r.TokenExpiresAt != ""
+	switch r.State {
+	case StateApplied:
+		return []string{StateApplied}
+	case StateConsumed:
+		return []string{StateApplied, StateConsumed}
+	case StateRejected:
+		return []string{StateRejected}
+	case StateExpired:
+		if applied {
+			return []string{StateApplied, StateExpired}
+		}
+		return []string{StateExpired}
+	case StateDenied:
+		if r.Source == "phone" {
+			return nil // the Cockpit itself recorded the person's refusal
+		}
+		return []string{StateDenied}
+	}
+	return nil
+}

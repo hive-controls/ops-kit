@@ -32,14 +32,20 @@ func runHook(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) >= 2 && !strings.HasPrefix(args[1], "-") {
 		eventName = args[1]
 	}
-	return hookrt.Run(hookrt.Options{
+	return hookrt.Run(shippedHookOptions(harnessName, eventName), stdin, stdout, stderr)
+}
+
+// shippedHookOptions are the options of the shipped `opskit hook` command. They set none of hookrt's test seams
+// (TestShippedCommandsSetNoPhoneApprovalSeam).
+func shippedHookOptions(harnessName, eventName string) hookrt.Options {
+	return hookrt.Options{
 		Harness:       harnessName,
 		Event:         eventName,
 		Version:       version,
 		Commit:        commit,
 		CLISHA256Func: daemon.CurrentBinarySHA256,
 		LookPath:      exec.LookPath,
-	}, stdin, stdout, stderr)
+	}
 }
 
 func runHookTrust(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
