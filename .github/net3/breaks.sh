@@ -53,6 +53,7 @@ brk t2-glob-rule-off $G 's/\(w\.creates \|\| w\.linked \|\| !w\.expanded\) && //
 brk M1-main-budget-spent-and-no-reresolve $G 's/(\tif !s\.extra \{ \/\/ main.s judgement[^\n]*\n)/$1\t\tfor _, w := range s.writes(norm, args, baseDir) {\n\t\t\t_ = s.resolved(baseDir, w.path+"x")\n\t\t}\n/; s/(\tif s\.extra && \(r\.Reason == paths\.ReasonBudget \|\| r\.Reason == paths\.ReasonDeadline\) \{\n\t\ts\.x\.unfinished = true\n\t\})/\tif !s.extra \&\& (r.Reason == paths.ReasonBudget || r.Reason == paths.ReasonDeadline) {\n\t\ts.phase().mainRes[key] = strings.TrimRight(r.Lexical, "\/")\n\t}\n$1/'
 brk M1-main-budget-spent-alone $G 's/(\tif !s\.extra \{ \/\/ main.s judgement[^\n]*\n)/$1\t\tfor _, w := range s.writes(norm, args, baseDir) {\n\t\t\t_ = s.resolved(baseDir, w.path+"x")\n\t\t}\n/'
 brk M3-second-names-in-ops $G 's/opsSecond = append\(opsSecond, sec\.\.\.\)/ops = append(ops, sec...)/'
+brk M3-main-reads-second $G 's/if s\.extra && s\.psSpell && !s\.overBudget && runtime/if s.psSpell \&\& !s.overBudget \&\& runtime/; s/opsSecond = append\(opsSecond, sec\.\.\.\)/ops = append(ops, sec...)/'
 brk X13-cd-mark-forgotten $G 's/s\.cwdInDataDir = s\.cwdInDataDir \|\| r == dd/s.cwdInDataDir = r == dd/'
 brk2 X13-cd-mark-forgotten-both $G 's/s\.cwdInDataDir = s\.cwdInDataDir \|\| r == dd/s.cwdInDataDir = r == dd/' $A 's/st\.cwdInDataDir \|\| x\.inDataDir/st.cwdInDataDir/'
 brk value-glob-off $G 's/first, second := s\.expandNames\(baseDir, t\) \/\/ a glob target names each file it matches/first, second := []expName{{path: t}}, []string(nil)/'
