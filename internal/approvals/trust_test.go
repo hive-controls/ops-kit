@@ -37,7 +37,7 @@ func TestTrustMissingIsAbsent(t *testing.T) {
 // The state is never armed in this version, even with a trust file that is on, lists a rule and names a phone.
 func TestStateNeverArmedInThisVersion(t *testing.T) {
 	dir := t.TempDir()
-	writeTrustFile(t, dir, `{"version":1,"enabled":true,"rules":["git-force-push"],"credentials":[{"id":"x","alg":-7}]}`)
+	writeTrustFile(t, dir, `{"version":1,"enabled":true,"rules":["git-force-push"],"credentials":[{"id":"eA","alg":-7}]}`)
 	tr, err := LoadTrust(dir)
 	if err != nil {
 		t.Fatal(err)

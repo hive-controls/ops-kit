@@ -141,7 +141,7 @@ func writeTrustRaw(dataDir string, raw map[string]json.RawMessage, expectedSHA25
 	if err := ensureDir(dataDir, backups); err != nil {
 		return err
 	}
-	return trustWriteErr(atomicfile.WriteAtomic(TrustPath(dataDir), out, 0o600, atomicfile.WriteOptions{
+	return trustWriteErr(writeFileWith(TrustPath(dataDir), out, atomicfile.WriteOptions{
 		CheckCAS: true, ExpectedSHA256: expectedSHA256, Backup: true, BackupDir: backups, MaxBackups: atomicfile.DefaultMaxBackups,
 	}))
 }
@@ -388,6 +388,10 @@ type ApprovalCheck struct {
 	Trust     Trust
 	Assertion cockpitapi.ApprovalAssertion
 	Now       time.Time
+	// signFloor, when set, replaces the pinned credential's counter for V9: a check again of an answer this
+	// machine already took (after its counter was written back, or at the retry) holds the answer's counter
+	// against the counter the trust file had when the answer was first checked.
+	signFloor *uint32
 }
 
 // Verified is what a passed check saw, for the audit line and the counter update.
@@ -451,6 +455,9 @@ func checkApproval(in ApprovalCheck) (Verified, []*CheckError) {
 	}
 	if matches != 1 || cred.Revoked() || chErr != nil {
 		return Verified{}, fails
+	}
+	if in.signFloor != nil {
+		cred.SignCount = *in.signFloor
 	}
 	w := wantFor(cred, challenge)
 	seen, more := runAssertion(w, in.Assertion)

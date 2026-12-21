@@ -190,7 +190,8 @@ func TestPowerShellBackslashHasBothReadings(t *testing.T) {
 	}
 }
 
-// mklink's first word that is not a switch is the link it makes, judged as ln's destination is (G4): at a guard file,
+// mklink's first word that is not a switch is the link it makes, judged as ln's destination is (G4), and its target
+// is linked, judged as a write too (TestLinkMakingCommandsGuardTheApprovalsFolder): at a guard file,
 // in or at the approvals folder, at an override token's name or at the data directory it is refused, with every
 // switch in any case, either separator, in bash and PowerShell text, through cmd /c (quoted, with /d /s, joined
 // by "&") and as a bare word. The overrides folder itself is not refused: only token names in it are guarded, as for ln.
@@ -237,6 +238,7 @@ func TestMklinkLinkIsAWrite(t *testing.T) {
 		"cmd /c mklink /J " + link + " " + X + " & echo x",
 		"cmd /d /c mklink /J " + link + " " + X,
 		"cmd /c mklink " + X + "/l " + D + "/trusted-hooks.json", // only the target names a guard file: main's read check
+		"cmd /c mklink /J " + X + "/l " + D + "/approvals",       // only the target names the approvals folder: linked
 	} {
 		refused = append(refused, row{bash, c}, row{ps, c})
 	}
@@ -246,7 +248,6 @@ func TestMklinkLinkIsAWrite(t *testing.T) {
 	}
 	for _, c := range []string{
 		`cmd /c mklink /J build\cache D:\cache`, "cmd /c mklink /D src/link ../other", "cmd /c mklink /?", "mklink /?",
-		"cmd /c mklink /J " + X + "/l " + D + "/approvals", // only the target names the approvals folder: not a write there
 	} {
 		allowed = append(allowed, row{bash, c}, row{ps, c})
 	}

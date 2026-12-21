@@ -102,6 +102,12 @@ type written struct {
 	// makes: it only makes a directory where nothing is (mkdir): it cannot replace the data directory or a folder
 	// above it, so only a guard file's own path or the approvals folder counts.
 	makes bool
+	// linked: a name a link-making command links from or to (a hard link's source, a symbolic link's or junction's
+	// target). A write through the new name writes it, so it is judged as a write; guardArgs judges it after the
+	// reads, so a text whose link source main refused as a read keeps main's reason.
+	linked bool
+	// expanded: the name came out of a glob or braces, so the word as written did not name it.
+	expanded bool
 }
 
 // isOverrideTokenPath reports whether p names the override token directory, in any position.
@@ -113,6 +119,28 @@ func isOverrideTokenPath(baseDir, p string) bool {
 	if baseDir != "" {
 		resolved := strings.ToLower(filepath.ToSlash(resolveAbsForCompare(baseDir, p)))
 		return strings.Contains(resolved, "/.opskit/override")
+	}
+	return false
+}
+
+// isOverridesFolder reports whether p is the folder the override tokens are read from itself: the home folder's
+// .opskit, where the hook reads them unless told otherwise, or the call's own overrides folder. A token in that folder
+// is honoured whatever wrote it, so moving, renaming, removing or replacing the folder, or linking to it, is a write
+// to a guard file. Making it where none is (mkdir) is not: only the tokens' names in it are guarded. A relative
+// ".opskit" is a repository's own folder unless its place is known to be the home folder's.
+func (s *scan) isOverridesFolder(baseDir, p string) bool {
+	text := strings.ToLower(strings.TrimRight(path.Clean(strings.ReplaceAll(homeRelative(strings.TrimSpace(p)), `\`, "/")), "/"))
+	if text == "~/.opskit" {
+		return true
+	}
+	if !s.placeKnown(p) {
+		return false
+	}
+	r := foldPath(s.resolved(baseDir, p))
+	for _, d := range []string{"~/.opskit", s.overrides} {
+		if d != "" && r == foldPath(s.resolved(baseDir, d)) {
+			return true
+		}
 	}
 	return false
 }
@@ -368,6 +396,10 @@ func (s *scan) judgeWriteAs(baseDir string, w written) (string, bool) {
 	if isOverrideTokenPath(baseDir, p) {
 		return "override token path", true
 	}
+	// A removal or a move away counts when the word names the folder itself; a name made or linked there always does.
+	if !w.makes && (w.creates || w.linked || !w.expanded) && s.isOverridesFolder(baseDir, p) {
+		return "override token folder", true
+	}
 	dataDir := s.dataDirCanon(baseDir)
 	if !s.placeKnown(p) || dataDir == "" {
 		if s.namesDataDir(p) && !w.makes {
@@ -557,6 +589,7 @@ func (s *scan) writes(norm string, args []string, baseDir string) []written {
 		}
 	}
 	var ops []string
+	expanded := map[string]bool{} // names a glob or braces gave, not written as such
 	targetDir := ""
 	flagsDone := false
 	for i := 0; i < len(args); i++ {
@@ -565,7 +598,10 @@ func (s *scan) writes(norm string, args []string, baseDir string) []written {
 		case norm == "robocopy": // it matches its own wildcards in the source directory
 			ops = append(ops, a)
 		case flagsDone || !strings.HasPrefix(a, "-") || a == "-":
-			ops = append(ops, s.expand(baseDir, a)...)
+			for _, p := range s.expand(baseDir, a) {
+				ops = append(ops, p)
+				expanded[p] = expanded[p] || p != a
+			}
 		case a == "--":
 			flagsDone = true
 		case (a == "-t" || a == "--target-directory" || strings.EqualFold(a, "-destination")) && i+1 < len(args):
@@ -616,15 +652,24 @@ func (s *scan) writes(norm string, args []string, baseDir string) []written {
 		}
 		if move {
 			for _, src := range srcs {
-				out = append(out, written{path: src})
+				out = append(out, written{path: src, expanded: expanded[src]})
 			}
 		}
 		if dest != "" {
 			out = append(out, s.placed(norm, baseDir, dest, srcs, targetDir != "")...)
 		}
+		if norm == "ln" || norm == "link" || norm == "cp" && cpLinks(args) {
+			linkedFrom, at := srcs, dest
+			if len(srcs) == 0 && targetDir == "" && len(ops) == 1 { // ln <target>: the link is ./<its name>
+				linkedFrom, at = ops, ""
+			}
+			for _, src := range linkedFrom {
+				out = append(out, linkedNames(src, at)...)
+			}
+		}
 	case "rm", "del", "erase", "rmdir", "rd", "unlink", "shred", "remove-item", "ri":
 		for _, op := range ops {
-			out = append(out, written{path: op})
+			out = append(out, written{path: op, expanded: expanded[op]})
 		}
 	case "tee", "touch", "truncate", "set-content", "sc", "add-content", "ac", "out-file", "new-item", "ni",
 		"mkfifo", "mknod": // a FIFO or a device node at a guard file's path is a write to it
@@ -635,11 +680,25 @@ func (s *scan) writes(norm string, args []string, baseDir string) []written {
 		for _, op := range ops {
 			out = append(out, written{path: op, creates: true, makes: true})
 		}
-	case "mklink": // cmd's mklink [/D | /H | /J] <link> <target>: the link is the name it makes
+	case "mklink": // cmd's mklink [/D | /H | /J] <link> <target>: the link is the name it makes, the target is linked
+		link := ""
 		for _, a := range args { // the words as written: "/?" is a switch, not a glob
-			if !mklinkSwitch(a) {
+			switch {
+			case mklinkSwitch(a):
+			case link == "":
+				link = a
 				add(a, true)
-				break
+			default:
+				for _, p := range s.expand(baseDir, a) {
+					out = append(out, linkedNames(p, link)...)
+				}
+			}
+		}
+	case "fsutil": // fsutil hardlink create <new name> <existing file>
+		if len(args) >= 4 && strings.EqualFold(args[0], "hardlink") && strings.EqualFold(args[1], "create") {
+			add(args[2], true)
+			for _, p := range s.expand(baseDir, args[3]) {
+				out = append(out, written{path: p, linked: true})
 			}
 		}
 	case "sed", "perl":
@@ -680,6 +739,46 @@ func (s *scan) writes(norm string, args []string, baseDir string) []written {
 		valueAfter(short, long)
 		for i := before; i < len(out); i++ {
 			out[i].into = true
+		}
+	}
+	return out
+}
+
+// cpLinks reports a cp that makes links instead of copies: -l / --link (hard links) or -s / --symbolic-link, also
+// inside a group of short options (-al, -rs). A word counts as a group only when every letter is one of cp's short
+// options, so a PowerShell parameter such as -LiteralPath is not one.
+func cpLinks(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			return false
+		}
+		if a == "--link" || a == "--symbolic-link" {
+			return true
+		}
+		if len(a) < 2 || a[0] != '-' || a[1] == '-' {
+			continue
+		}
+		group := a[1:]
+		if strings.Trim(group, "abdfHiLlnPpRrsuvx") == "" && strings.ContainsAny(group, "ls") {
+			return true
+		}
+	}
+	return false
+}
+
+// linkedNames are the names a link from link to target lets later writes reach: target as written (from the working
+// directory, where a hard link's source and a junction's target are read) and, for a relative target, read from the
+// link's own folder and from link as a folder (where a symbolic link's target is read).
+func linkedNames(target, link string) []written {
+	out := []written{{path: target, linked: true}}
+	if link == "" || isAbsAnyOS(strings.TrimSpace(target)) || strings.ContainsAny(target, "$%") {
+		return out
+	}
+	l := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(link), `\`, "/"), "/")
+	t := strings.ReplaceAll(strings.TrimSpace(target), `\`, "/")
+	for _, dir := range []string{path.Dir(l), l} {
+		if dir != "." && dir != "" {
+			out = append(out, written{path: path.Join(dir, t), linked: true})
 		}
 	}
 	return out
@@ -782,8 +881,9 @@ func (s *scan) guardArgs(norm string, args []string, baseDir string) {
 			Guidance:  guardGuidance,
 		})
 	}
-	for _, w := range s.writes(norm, args, baseDir) {
-		if what, ok := s.judgeWrite(baseDir, w); ok {
+	ws := s.writes(norm, args, baseDir)
+	for _, w := range ws {
+		if what, ok := s.judgeWrite(baseDir, w); !w.linked && ok {
 			finding("writes", what, w.path)
 			return
 		}
@@ -791,6 +891,12 @@ func (s *scan) guardArgs(norm string, args []string, baseDir string) {
 	for _, a := range args {
 		if what, ok := s.judgeRead(baseDir, a); ok {
 			finding("reads", what, a)
+			return
+		}
+	}
+	for _, w := range ws {
+		if what, ok := s.judgeWrite(baseDir, w); w.linked && ok {
+			finding("links", what, w.path)
 			return
 		}
 	}

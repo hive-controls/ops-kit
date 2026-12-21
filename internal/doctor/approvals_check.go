@@ -3,11 +3,14 @@ package doctor
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/hive-controls/ops-kit/internal/approvals"
 	"github.com/hive-controls/ops-kit/internal/harness"
+	"github.com/hive-controls/ops-kit/internal/hookrt"
 )
 
 // NewApprovalsCheck builds the one "approvals" check: the honest state of phone approval on this machine (absent,
@@ -23,7 +26,12 @@ func NewApprovalsCheck(adapters []harness.HarnessAdapter, target harness.Target,
 func runApprovalsCheck(ctx context.Context, adapters []harness.HarnessAdapter, target harness.Target, dataDir string) CheckResult {
 	res := CheckResult{ID: "approvals", Name: "Phone Approval"}
 	t, err := approvals.LoadTrust(dataDir)
-	state, why := approvals.StateOf(t, err)
+	state, why := approvals.StateOfMachine(dataDir, t, err, time.Now(), nil)
+	goos := target.Paths.GOOS
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	shells := hookrt.PhoneApprovalShellLine(goos)
 	var noHook, notInstalled []string
 	perHarness := map[string]string{}
 	for _, a := range adapters {
@@ -49,9 +57,20 @@ func runApprovalsCheck(ctx context.Context, adapters []harness.HarnessAdapter, t
 		"state":      string(state),
 		"trust_file": approvals.TrustPath(dataDir),
 		"harnesses":  perHarness,
+		"shells":     shells,
 	}
 	if why != "" {
 		res.Details["reason"] = why
+	}
+	ms, msOK, msErr := approvals.LoadMachineState(dataDir)
+	if msOK && msErr == nil {
+		res.Details["daemon_pulled_at"] = ms.PulledAt
+		if ms.VerifiedAt != "" {
+			res.Details["verified_at"] = ms.VerifiedAt
+		}
+		if d := ms.LastDisagreement; d != nil {
+			res.Details["last_disagreement"] = map[string]any{"at": d.At, "request_id": d.RequestID, "state": d.State, "check": d.Check, "status": d.Status}
+		}
 	}
 	phones, phoneSummary := credentialDetails(t)
 	if t.Present && err == nil {
@@ -66,11 +85,19 @@ func runApprovalsCheck(ctx context.Context, adapters []harness.HarnessAdapter, t
 	if phoneSummary != "" {
 		msg += "; " + phoneSummary
 	}
+	msg += "; " + shells
 	if len(notInstalled) > 0 {
 		msg += fmt.Sprintf("; absent for %s (opskit's PreToolUse hook is not installed)", strings.Join(notInstalled, ", "))
 	}
 	if len(noHook) > 0 {
 		msg += fmt.Sprintf("; absent for %s (no policy hook)", strings.Join(noHook, ", "))
+	}
+	if msOK && msErr == nil && ms.LastDisagreement != nil {
+		d := ms.LastDisagreement
+		msg += fmt.Sprintf("; the Cockpit refused status %s of request %s at %s (the machine's record stands)", d.State, d.RequestID, d.At)
+		if res.Status == StatusPass {
+			res.Status = StatusWarn
+		}
 	}
 	res.Message = msg
 	if err != nil {

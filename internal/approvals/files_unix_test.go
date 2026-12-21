@@ -52,5 +52,5 @@ func TestApprovalsFilesRefuseAFIFO(t *testing.T) {
 	if err := syscall.Mkfifo(AuditPath(dir), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	within("audit log", func() error { _, err := readAuditTail(dir); return err })
+	within("audit log", func() error { return appendAudit(dir, AuditEvent{At: "2026-01-01T00:00:00Z", Event: "dropped"}) })
 }

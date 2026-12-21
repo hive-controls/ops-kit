@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hive-controls/ops-kit/cockpitapi"
 	"github.com/hive-controls/ops-kit/internal/policy"
 )
 
@@ -36,13 +37,19 @@ func StateOf(t Trust, loadErr error) (State, string) {
 		return StatePresentInert, "phone approval is off on this machine"
 	case len(t.Rules) == 0:
 		return StatePresentInert, "no rule is listed for phone approval"
-	case t.ActiveCredentials() == 0:
+	case len(t.UsableCredentials()) == 0:
+		// Only a readable, unrevoked passkey whose id is in the file once counts (ruling 11).
 		return StatePresentInert, "no phone is enrolled on this machine"
 	case !verifierBuilt:
 		return StatePresentInert, "this opskit cannot check a phone's answer yet"
 	}
 	return StateArmed, ""
 }
+
+// DaemonSessionEnv marks a harness session the opskit daemon launched (a session start or a relay turn): the
+// daemon sets it in its own environment, which every process it starts inherits, and the hook never offers phone
+// approval in a session that carries it (owner decision O4). SECURITY.md says what it does not cover.
+const DaemonSessionEnv = "OPSKIT_DAEMON_SESSION"
 
 // Input is what the hook knows about one refused call.
 type Input struct {
@@ -66,9 +73,9 @@ type Input struct {
 	Harness      string
 	SessionID    string
 	MachineID    string
-	// DaemonSessions names why the daemon may hand turns to agent sessions on this machine (relay turns or session
-	// starts), "" when it does not. Owner decision O4 asks that a session the daemon launched is never offered; the
-	// daemon does not mark the sessions it launches yet, so while it may launch any, nothing is offered.
+	// DaemonSessions says, when it is not "", that this session was started by the opskit daemon (a session start
+	// or a relay turn): the daemon marks every harness session it launches in the session's environment, and owner
+	// decision O4 asks that such a session is never offered.
 	DaemonSessions string
 	Now            time.Time
 }
@@ -77,11 +84,12 @@ func (in Input) commandInput() CommandInput {
 	return CommandInput{Tool: in.Tool, Command: in.Command, Paths: in.Paths, Cwd: in.Cwd, RepoRoot: in.RepoRoot, Harness: in.Harness, SessionID: in.SessionID}
 }
 
-// Local is what the machine's own records say, for the checks that need them.
+// Local is what the machine's own records and limits file say, for the checks that need them.
 type Local struct {
-	Pending           *Record   // a request still waiting, if any (at most one per machine)
+	Pending           *Record   // a request still in flight (pending, approved or applied), if any (at most one per machine)
 	RequestedLastHour int       // requests created in the last hour
 	CooledUntil       time.Time // the end of a refusal cooldown on this exact command
+	FullUntil         time.Time // while the cooldown list is full, the end of the last refusal it could not hold
 }
 
 // Outcome is the eligibility answer: either a reason nothing is offered, or the request offered.
@@ -102,8 +110,18 @@ func identityField(s string) bool {
 }
 
 // Check runs every eligibility check (amendment, step 2) on in and local, in a fixed order, and says why the call is
-// not offered, or that it is. It writes nothing and reads nothing.
+// not offered, or that it is: first those of the call (checkCall), then those of the machine's records and limits
+// (checkLocal). It writes nothing and reads nothing.
 func Check(in Input, local Local) (reason string, ok bool) {
+	if reason, ok := checkCall(in); !ok {
+		return reason, false
+	}
+	return checkLocal(in, local)
+}
+
+// checkCall is the part of Check that needs only the call: the state, the findings and their rules, the shell, the
+// text and the identities.
+func checkCall(in Input) (reason string, ok bool) {
 	if in.State != StateArmed && in.State != StateLive {
 		if in.StateReason != "" {
 			return in.StateReason, false
@@ -150,9 +168,19 @@ func Check(in Input, local Local) (reason string, ok bool) {
 			return fmt.Sprintf("the %s is not plain text of at most %d characters", f.name, maxIdentityBytes), false
 		}
 	}
-	if in.DaemonSessions != "" {
-		return in.DaemonSessions + "; a session the daemon started must not be offered, and those sessions are not marked yet", false
+	if len(in.SessionID) < cockpitapi.ApprovalSessionHintBytes {
+		return fmt.Sprintf("the session id is shorter than the %d characters the phone shows of it", cockpitapi.ApprovalSessionHintBytes), false
 	}
+	if in.DaemonSessions != "" {
+		return in.DaemonSessions + "; a session the daemon started is never offered", false
+	}
+	return "", true
+}
+
+// checkLocal is the part of Check that reads the machine's records and limits: one request at a time (the same
+// command is offered its pending request again), the hourly limit, the refusal cooldown and a full cooldown list.
+// admit runs it under the records lock for every new request, the hook's and a test's alike.
+func checkLocal(in Input, local Local) (reason string, ok bool) {
 	if p := local.Pending; p != nil {
 		if d, err := CommandDigest(in.commandInput()); err == nil && p.CommandDigest == d {
 			return "", true
@@ -169,44 +197,39 @@ func Check(in Input, local Local) (reason string, ok bool) {
 	if in.Now.Before(local.CooledUntil) {
 		return fmt.Sprintf("this command was refused at %s; ask a person", local.CooledUntil.Add(-RefusalCooldown).UTC().Format("15:04 UTC")), false
 	}
+	if in.Now.Before(local.FullUntil) {
+		return fmt.Sprintf("%d commands were refused within %s; nothing is offered before %s", MaxCooldownKeys, RefusalCooldown, local.FullUntil.UTC().Format("15:04 UTC")), false
+	}
 	return "", true
 }
 
 // readLocal reads the machine's records for Check.
 func readLocal(dataDir string, cooldownKey string, now time.Time) (Local, error) {
+	return readLocalExcept(dataDir, cooldownKey, now, "")
+}
+
+// readLocalExcept is readLocal without request except: its own record or inbox file and its own "requested" event,
+// so the daemon's second run of Check on an inbox file counts what came before it, as the hook's run did.
+func readLocalExcept(dataDir string, cooldownKey string, now time.Time, except string) (Local, error) {
 	var l Local
-	recs, err := ListRecords(dataDir)
+	recs, err := listRecordsBounded(dataDir)
 	if err != nil {
 		return l, err
 	}
 	for i := range recs {
-		if recs[i].EffectiveState(now) == StatePending {
+		// A request still in flight (waiting, approved, or approved with its token unused) is the one request of
+		// the machine: the same command is offered it again, any other waits.
+		st := recs[i].EffectiveState(now)
+		if (except == "" || recs[i].RequestID != except) && (st == StatePending || st == StateApproved || st == StateApplied) {
 			l.Pending = &recs[i]
 			break
 		}
 	}
-	events, err := readAuditTail(dataDir)
+	lim, _, err := loadLimits(dataDir)
 	if err != nil {
 		return l, err
 	}
-	for _, ev := range events {
-		at, perr := time.Parse(time.RFC3339, ev.At)
-		if perr != nil {
-			continue
-		}
-		switch ev.Event {
-		case "requested":
-			if now.Sub(at) < time.Hour {
-				l.RequestedLastHour++
-			}
-		case "denied":
-			if ev.CooldownKey != "" && ev.CooldownKey == cooldownKey {
-				if until := at.Add(RefusalCooldown); until.After(l.CooledUntil) {
-					l.CooledUntil = until
-				}
-			}
-		}
-	}
+	lim.local(&l, now, cooldownKey, except)
 	return l, nil
 }
 
@@ -221,19 +244,9 @@ func Offer(dataDir string, in Input) Outcome {
 		reason, _ := Check(in, Local{})
 		return Outcome{Reason: reason}
 	}
-	cmd := in.commandInput()
-	local, err := readLocal(dataDir, CooldownDigest(cmd), in.Now)
-	if err != nil {
-		return Outcome{Reason: "the approval records cannot be read: " + oneLine(err.Error())}
-	}
-	reason, ok := Check(in, local)
-	if !ok {
+	if reason, ok := checkCall(in); !ok {
 		_ = appendAudit(dataDir, AuditEvent{At: in.Now.UTC().Format(time.RFC3339), Event: "dropped", Reason: reason})
 		return Outcome{Reason: reason}
-	}
-	if local.Pending != nil {
-		r := local.Pending.Request
-		return Outcome{Offered: true, Request: &r, Reused: true}
 	}
 	covers := make([]Covered, 0, len(in.Findings))
 	for _, f := range in.Findings {
@@ -243,17 +256,91 @@ func Offer(dataDir string, in Input) Outcome {
 	if ttl <= 0 {
 		ttl = DefaultRequestTTL
 	}
-	req, err := newRequest(in, covers, ttl)
-	if err != nil {
-		return Outcome{Reason: "a request could not be made: " + oneLine(err.Error())}
+	return admit(dataDir, HookLockWait, in,
+		func() (Request, error) { return newRequest(in, covers, ttl) },
+		func(req Request) error { return writeInbox(dataDir, req) })
+}
+
+// OfferTest makes the request of `opskit approvals test` (NewTestRequest) and records it pending, through admit: the
+// one request at a time, the hourly limit and the cooldown hold for it exactly as for the hook's requests, so a
+// test is never a second request beside a real one and never a way past the limits. The caller has checked that
+// the state is armed or live.
+func OfferTest(dataDir, machineID string, t Trust, now time.Time) Outcome {
+	in := testInput(machineID, t, now)
+	in.State = StateArmed
+	return admit(dataDir, recordsLockWait, in,
+		func() (Request, error) {
+			return NewTestRequest(machineID, in.Harness, in.SessionID, in.RepoRoot, t, now)
+		},
+		func(req Request) error {
+			_, err := transitionLocked(dataDir, req.RequestID, "", StatePending, now, func(r *Request) error { *r = req; return nil })
+			return err
+		})
+}
+
+// admit is the one way a new request comes into being (review M5): under the records lock, waiting at most wait,
+// it reads the records and the limits, runs checkLocal, and only then makes the request (build), counts it in the
+// limits file and writes it (write), before the lock is let go. A request already pending for the same command is
+// returned instead (Reused). A limits file that is missing or cannot be read offers nothing.
+func admit(dataDir string, wait time.Duration, in Input, build func() (Request, error), write func(Request) error) Outcome {
+	stamp := in.Now.UTC().Format(time.RFC3339)
+	var out Outcome
+	lockErr := withRecords(dataDir, wait, func() error {
+		key := CooldownDigest(in.commandInput())
+		local, err := readLocal(dataDir, key, in.Now)
+		if err != nil {
+			out = Outcome{Reason: "the approval records cannot be read: " + oneLine(err.Error())}
+			return nil
+		}
+		if reason, ok := checkLocal(in, local); !ok {
+			out = Outcome{Reason: reason}
+			return nil
+		}
+		if local.Pending != nil {
+			r := local.Pending.Request
+			out = Outcome{Offered: true, Request: &r, Reused: true}
+			return nil
+		}
+		req, err := build()
+		if err != nil {
+			out = Outcome{Reason: "a request could not be made: " + oneLine(err.Error())}
+			return nil
+		}
+		lim, sha, err := loadLimits(dataDir)
+		if err != nil {
+			out = Outcome{Reason: "the approval records cannot be read: " + oneLine(err.Error())}
+			return nil
+		}
+		// Counted first: a request whose write then fails still counts, which only lowers what can happen.
+		lim.Requested = append(lim.Requested, RequestedAt{RequestID: req.RequestID, At: req.CreatedAt})
+		if err := writeLimitsLocked(dataDir, lim, sha, in.Now); err != nil {
+			out = Outcome{Reason: "the limits cannot be written: " + oneLine(err.Error())}
+			return nil
+		}
+		if err := write(req); err != nil {
+			out = Outcome{Reason: "the request could not be written: " + oneLine(err.Error())}
+			return nil
+		}
+		out = Outcome{Offered: true, Request: &req}
+		return nil
+	})
+	if lockErr != nil {
+		out = Outcome{Reason: "the approval records cannot be read: " + oneLine(lockErr.Error())}
 	}
-	if err := writeInbox(dataDir, req); err != nil {
-		return Outcome{Reason: "the request could not be written: " + oneLine(err.Error())}
+	switch {
+	case out.Offered && !out.Reused:
+		ev := AuditEvent{At: out.Request.CreatedAt, Event: "requested", RequestID: out.Request.RequestID, CooldownKey: out.Request.CooldownKey}
+		if out.Request.Test {
+			ev.Source, ev.Reason = "cli", "a test of phone approval"
+		}
+		if err := appendAudit(dataDir, ev); err != nil {
+			// As before: a request that cannot be logged is not offered (it is written, and expires unanswered).
+			return Outcome{Reason: "the request could not be logged: " + oneLine(err.Error())}
+		}
+	case !out.Offered:
+		_ = appendAudit(dataDir, AuditEvent{At: stamp, Event: "dropped", Reason: out.Reason})
 	}
-	if err := appendAudit(dataDir, AuditEvent{At: req.CreatedAt, Event: "requested", RequestID: req.RequestID, CooldownKey: req.CooldownKey}); err != nil {
-		return Outcome{Reason: "the request could not be logged: " + oneLine(err.Error())}
-	}
-	return Outcome{Offered: true, Request: &req}
+	return out
 }
 
 // maxLineBytes bounds the one line a refusal gains.
