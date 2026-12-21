@@ -47,8 +47,9 @@ func StateOf(t Trust, loadErr error) (State, string) {
 }
 
 // DaemonSessionEnv marks a harness session the opskit daemon launched (a session start or a relay turn): the
-// daemon sets it in its own environment, which every process it starts inherits, and the hook never offers phone
-// approval in a session that carries it (owner decision O4). SECURITY.md says what it does not cover.
+// daemon sets it in its own environment, which every process it starts inherits. It is a fact about the session,
+// never a reason to refuse: such a session is offered like any other (owner decision O4), and the request and its
+// audit line record that the session carried the mark. SECURITY.md says what the mark does not cover.
 const DaemonSessionEnv = "OPSKIT_DAEMON_SESSION"
 
 // Input is what the hook knows about one refused call.
@@ -73,11 +74,10 @@ type Input struct {
 	Harness      string
 	SessionID    string
 	MachineID    string
-	// DaemonSessions says, when it is not "", that this session was started by the opskit daemon (a session start
-	// or a relay turn): the daemon marks every harness session it launches in the session's environment, and owner
-	// decision O4 asks that such a session is never offered.
-	DaemonSessions string
-	Now            time.Time
+	// DaemonSession says that this session carries DaemonSessionEnv: the opskit daemon started it (a session start
+	// or a relay turn). It is recorded in the request, and never decides whether the call is offered (O4).
+	DaemonSession bool
+	Now           time.Time
 }
 
 func (in Input) commandInput() CommandInput {
@@ -170,9 +170,6 @@ func checkCall(in Input) (reason string, ok bool) {
 	}
 	if len(in.SessionID) < cockpitapi.ApprovalSessionHintBytes {
 		return fmt.Sprintf("the session id is shorter than the %d characters the phone shows of it", cockpitapi.ApprovalSessionHintBytes), false
-	}
-	if in.DaemonSessions != "" {
-		return in.DaemonSessions + "; a session the daemon started is never offered", false
 	}
 	return "", true
 }
@@ -329,7 +326,8 @@ func admit(dataDir string, wait time.Duration, in Input, build func() (Request, 
 	}
 	switch {
 	case out.Offered && !out.Reused:
-		ev := AuditEvent{At: out.Request.CreatedAt, Event: "requested", RequestID: out.Request.RequestID, CooldownKey: out.Request.CooldownKey}
+		ev := AuditEvent{At: out.Request.CreatedAt, Event: "requested", RequestID: out.Request.RequestID, CooldownKey: out.Request.CooldownKey,
+			DaemonSession: out.Request.DaemonSession}
 		if out.Request.Test {
 			ev.Source, ev.Reason = "cli", "a test of phone approval"
 		}

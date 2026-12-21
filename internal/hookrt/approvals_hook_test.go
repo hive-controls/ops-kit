@@ -86,7 +86,7 @@ func folderNames(t *testing.T, dir string) []string {
 // forceArmed makes the checks see an armed machine with a machine id and no daemon sessions, which no shipped code
 // path reaches in this version.
 func forceArmed(in *approvals.Input) {
-	in.State, in.StateReason, in.MachineID, in.DaemonSessions = approvals.StateArmed, "", "machine-test", ""
+	in.State, in.StateReason, in.MachineID, in.DaemonSession = approvals.StateArmed, "", "machine-test", false
 }
 
 // forceArmedAnyShell is forceArmed that also pretends the shell is measured, to test the checks after that one on
@@ -118,12 +118,12 @@ var approvalsModes = []approvalsMode{
 	{name: "forced armed", offerable: true, setup: func(t *testing.T, e denyEnv) {
 		writeTrustFile(t, e.data, approvals.PhoneRules()...)
 	}, seam: func(in *approvals.Input) {
-		in.State, in.StateReason, in.MachineID, in.DaemonSessions = approvals.StateArmed, "", "machine-test", ""
+		in.State, in.StateReason, in.MachineID, in.DaemonSession = approvals.StateArmed, "", "machine-test", false
 	}},
 	{name: "forced live", offerable: true, setup: func(t *testing.T, e denyEnv) {
 		writeTrustFile(t, e.data, approvals.PhoneRules()...)
 	}, seam: func(in *approvals.Input) {
-		in.State, in.StateReason, in.MachineID, in.DaemonSessions = approvals.StateLive, "", "machine-test", ""
+		in.State, in.StateReason, in.MachineID, in.DaemonSession = approvals.StateLive, "", "machine-test", false
 	}},
 }
 
@@ -281,10 +281,10 @@ func TestPhoneApprovalSessionBinding(t *testing.T) {
 	}
 }
 
-// A session the daemon launched (a session start or a relay turn) carries approvals.DaemonSessionEnv, and is never
-// offered (owner decision O4). A machine whose daemon starts sessions, or that takes relay turns, still offers in
-// a session a person started: the mark, not the profile, decides.
-func TestPhoneApprovalRefusedInASessionTheDaemonLaunched(t *testing.T) {
+// A session the daemon launched (a session start or a relay turn) carries approvals.DaemonSessionEnv. It is offered
+// like any other (owner decision O4), and the request the hook writes and its audit line say that the session
+// carried the mark; a session a person started says nothing of it.
+func TestPhoneApprovalOfferedInASessionTheDaemonLaunched(t *testing.T) {
 	c := denyCases[0]
 	// Force only the state, and the shell as measured (this test is about the daemon; the shell has its own test):
 	// the machine facts come from the profile and the environment.
@@ -294,8 +294,8 @@ func TestPhoneApprovalRefusedInASessionTheDaemonLaunched(t *testing.T) {
 		marked        bool
 		offered       bool
 	}{
-		{"marked session", "version: 1\ncockpit:\n  machine_id: m-1\n", true, false},
-		{"marked session, daemon starts sessions", "version: 1\ndaemon:\n  start_sessions: true\ncockpit:\n  machine_id: m-1\n", true, false},
+		{"marked session", "version: 1\ncockpit:\n  machine_id: m-1\n", true, true},
+		{"marked session, daemon starts sessions", "version: 1\ndaemon:\n  start_sessions: true\ncockpit:\n  machine_id: m-1\n", true, true},
 		{"unmarked session, daemon starts sessions", "version: 1\ndaemon:\n  start_sessions: true\ncockpit:\n  machine_id: m-1\n", false, true},
 		{"unmarked session, relay turns", "version: 1\ncockpit:\n  machine_id: m-1\n  api_url: https://cockpit.example.invalid\n", false, true},
 		{"no machine id", "version: 1\n", false, false},
@@ -321,11 +321,46 @@ func TestPhoneApprovalRefusedInASessionTheDaemonLaunched(t *testing.T) {
 			if got := strings.Contains(reason, "phone approval: request "); got != tc.offered {
 				t.Fatalf("offered = %v, want %v: %q", got, tc.offered, reason)
 			}
-			if tc.marked && !strings.Contains(reason, "this session was started by the opskit daemon; a session the daemon started is never offered") {
-				t.Fatalf("the marked session's line: %q", reason)
-			}
 			if _, err := os.Stat(approvals.InboxDir(e.data)); !tc.offered && !os.IsNotExist(err) {
 				t.Fatal("an inbox was made")
+			}
+			if !tc.offered {
+				return
+			}
+			entries, err := os.ReadDir(approvals.InboxDir(e.data))
+			if err != nil || len(entries) != 1 {
+				t.Fatalf("the inbox: %v %v", entries, err)
+			}
+			b, err := os.ReadFile(filepath.Join(approvals.InboxDir(e.data), entries[0].Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var req approvals.Request
+			if err := json.Unmarshal(b, &req); err != nil {
+				t.Fatal(err)
+			}
+			if req.DaemonSession != tc.marked {
+				t.Fatalf("the request says daemon_session=%v, the session carried the mark: %v", req.DaemonSession, tc.marked)
+			}
+			logged := false
+			ab, err := os.ReadFile(approvals.AuditPath(e.data))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, line := range bytes.Split(bytes.TrimSpace(ab), []byte("\n")) {
+				var ev approvals.AuditEvent
+				if err := json.Unmarshal(line, &ev); err != nil {
+					t.Fatal(err)
+				}
+				if ev.Event == "requested" && ev.RequestID == req.RequestID {
+					logged = true
+					if ev.DaemonSession != tc.marked {
+						t.Fatalf("the audit line says daemon_session=%v, the session carried the mark: %v", ev.DaemonSession, tc.marked)
+					}
+				}
+			}
+			if !logged {
+				t.Fatal("no requested line in the audit log")
 			}
 		})
 	}
