@@ -1,0 +1,115 @@
+name: Record floor net (do not merge)
+
+# Throwaway: records main's floor net at f1cf13a on Linux and macOS, and breaks two fixes of
+# fix/floor-refusals there to see which test catches each. Not for merging.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+
+permissions:
+  contents: read
+
+env:
+  NET_COMMIT: f1cf13a12d093e8229f72252da2ba992ac2586c2
+  BREAK_COMMIT: 0aa76074cee1d6df2cdd4b52915b3195b54e7f44
+
+jobs:
+  record:
+    name: Record net (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Check out the net's commit and copy the generator in
+        shell: bash
+        run: |
+          set -euo pipefail
+          gen="$RUNNER_TEMP/gen"
+          mkdir -p "$gen"
+          cp internal/policy/net_gen_test.go internal/policy/testdata/net/sources.jsonl "$gen/"
+          git checkout -q --detach "$NET_COMMIT"
+          mkdir -p internal/policy/testdata/net
+          cp "$gen/net_gen_test.go" internal/policy/
+          cp "$gen/sources.jsonl" internal/policy/testdata/net/
+          echo "HEAD: $(git rev-parse HEAD)"
+          test "$(git rev-parse HEAD)" = "$NET_COMMIT"
+          echo "git status (only the generator files may be untracked):"
+          git status --porcelain
+          test -z "$(git status --porcelain | grep -v '^?? ' || true)"
+          echo "policy code against $NET_COMMIT (must be empty):"
+          d=$(git diff --stat "$NET_COMMIT" -- internal/policy internal/paths internal/hookrt ':(exclude)*_test.go' ':(exclude)**/testdata/**')
+          echo "$d"
+          test -z "$d"
+      - name: Generate the net twice and compare
+        shell: bash
+        env:
+          OPSKIT_CONFIG_DIR: ${{ runner.temp }}/oc
+          OPSKIT_DATA_DIR: ${{ runner.temp }}/od
+        run: |
+          set -euo pipefail
+          for n in 1 2; do
+            OPSKIT_NET_GENERATE="$RUNNER_TEMP/net$n" go test -count=1 -run TestGenerateRecordedNet -v -timeout 30m ./internal/policy/ | tail -3
+          done
+          f="net_$(go env GOOS).jsonl.gz"
+          cmp "$RUNNER_TEMP/net1/$f" "$RUNNER_TEMP/net2/$f"
+          shasum -a 256 "$RUNNER_TEMP/net1/$f" "$RUNNER_TEMP/net2/$f"
+          ls -l "$RUNNER_TEMP/net1/$f"
+      - name: Upload the net
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: net-${{ matrix.os }}
+          path: ${{ runner.temp }}/net1/
+          if-no-files-found: error
+
+  breaks:
+    name: Breaks (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Break each fix once and name the tests that fail
+        shell: bash
+        env:
+          OPSKIT_CONFIG_DIR: ${{ runner.temp }}/oc
+          OPSKIT_DATA_DIR: ${{ runner.temp }}/od
+        run: |
+          set -uo pipefail
+          git checkout -q --detach "$BREAK_COMMIT"
+          echo "HEAD: $(git rev-parse HEAD)"
+          go test -count=1 ./internal/policy/ ./internal/paths/ || { echo "BASELINE FAILED"; exit 1; }
+          survived=0
+          brk() {
+            name=$1 file=$2 expr=$3
+            cp "$file" "$RUNNER_TEMP/orig"
+            perl -0pi -e "$expr" "$file"
+            if cmp -s "$file" "$RUNNER_TEMP/orig"; then echo "BREAK $name: NOT APPLIED"; survived=1; return; fi
+            out=$(go test -count=1 ./internal/policy/ ./internal/paths/ 2>&1)
+            cp "$RUNNER_TEMP/orig" "$file"
+            fails=$(echo "$out" | grep -E '^\s*--- FAIL' | sed 's/ (.*//' | sort -u | tr '\n' ' ')
+            if [ -z "$fails" ]; then echo "BREAK $name: SURVIVED"; survived=1; else echo "BREAK $name: CAUGHT by $fails"; fi
+          }
+          brk expand-backslash-off internal/paths/resolve.go 's/if c\.backslash && !c\.win \{/if false \&\& c.backslash \&\& !c.win {/'
+          brk psspell-never-set internal/policy/powershell_judge.go 's/s\.psSpell = true/s.psSpell = false/'
+          git diff --exit-code
+          exit $survived
