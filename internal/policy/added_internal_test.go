@@ -160,3 +160,82 @@ func TestSecondReadingIsChargedFirst(t *testing.T) {
 		t.Fatalf("pathReadings once the budget is spent: got %q, want the first reading only", got)
 	}
 }
+
+// linkedGuardEnv makes a repository whose folder lnk is a link to the data directory, which holds the trust ledger
+// and the daemon token.
+func linkedGuardEnv(t *testing.T) (repo, data string) {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo, data = filepath.Join(root, "repo"), filepath.Join(root, "data")
+	for _, d := range []string{repo, filepath.Join(data, ApprovalsDirName)} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{"trusted-hooks.json", "daemon.token"} {
+		if err := os.WriteFile(filepath.Join(data, f), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lnk := filepath.Join(repo, "lnk")
+	if runtime.GOOS == "windows" {
+		if out, err := exec.Command("cmd", "/c", "mklink", "/J", lnk, data).CombinedOutput(); err != nil {
+			t.Fatalf("mklink /J: %v: %s", err, out)
+		}
+	} else if err := os.Symlink(data, lnk); err != nil {
+		t.Fatal(err)
+	}
+	return repo, data
+}
+
+// names are n words that spend main's resolver budget before the guarded path: main cannot follow the link.
+func names(n int, format string) string {
+	out := make([]string, n)
+	for i := range out {
+		out[i] = fmt.Sprintf(format, i)
+	}
+	return strings.Join(out, " ")
+}
+
+func reasonOf(s *scan, rule string) string {
+	for _, f := range s.findings {
+		if f.RuleID == rule {
+			return f.Reason
+		}
+	}
+	return ""
+}
+
+// A path main could not finish, which the added resolver cannot finish either (its lookup cap lowered here), refuses
+// the call: a write through a link to the trust ledger after many names (B3), and a guard-named read of the daemon
+// token through the same link after many guard-named reads (B15). The reason is the count refusal's.
+func TestUnfinishedReResolutionRefusesTheCall(t *testing.T) {
+	repo, data := linkedGuardEnv(t)
+	wasT, wasL := addedTimeout, addedMaxLookups
+	addedTimeout, addedMaxLookups = time.Hour, 1
+	t.Cleanup(func() { addedTimeout, addedMaxLookups = wasT, wasL })
+	for _, c := range []struct{ name, cmd string }{
+		{"write", "touch " + names(200, "t%d") + " && echo x > lnk/trusted-hooks.json"},
+		{"guard-named read", "cat " + names(200, "a%d/daemon.token") + " lnk/daemon.token"},
+	} {
+		s := addedScan(DialectBash, c.cmd, repo, data)
+		if got := reasonOf(s, ruleAnalysisBudget); got != analysisBudgetReason {
+			t.Errorf("%s: want the analysis-budget refusal with the count reason, got %q (findings %v)", c.name, got, s.findings)
+		}
+	}
+}
+
+// A refusal the added phase's deadline causes has its own reason: the call took too long to read in full.
+func TestDeadlineRefusalHasItsOwnReason(t *testing.T) {
+	repo, data := linkedGuardEnv(t)
+	was := addedTimeout
+	addedTimeout = -time.Second // spent before the phase starts
+	t.Cleanup(func() { addedTimeout = was })
+	s := addedScan(DialectBash, "touch "+names(200, "t%d")+" && echo x > lnk/trusted-hooks.json", repo, data)
+	if got := reasonOf(s, ruleAnalysisBudget); got != analysisTimeReason {
+		t.Errorf("want the analysis-budget refusal with the time reason, got %q (findings %v)", got, s.findings)
+	}
+}

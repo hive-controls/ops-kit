@@ -172,7 +172,7 @@ Each command it reads meets the same rules as a bash command. A download kept in
   - by `--config-env=remote.<name>.push=...`, or `-c remote.<name>.mirror` with no `=`;
   - by `git remote add --mirror=push`, or by an alias that pushes (`git config alias.p 'push --force'`, then `git p`).
 - `git send-pack --force`.
-- A global option that takes a value the floor does not know about: `git --attr-source HEAD push --force` is read as the subcommand `HEAD`.
+- A global option with a value the floor does not know: it shifts which word is read as the subcommand.
 - A program git runs from an option or setting: `--upload-pack`, `clone -u`, `--receive-pack`, `push --exec`, `remote.<name>.uploadpack`, `core.gitProxy`, `GIT_SSH`, `core.fsmonitor`, `diff.<driver>.textconv`, `filter.<driver>.clean` and `smudge`, and `gpg.program`.
 - An `ext::` URL or `insteadOf` rewrite that comes from config or the environment, or from a subcommand's own `-c` or `--config` (`git clone -c 'url.ext::….insteadOf=…'`).
 - Working-tree commands that can discard changes: `git checkout <path>` without `--`, `git checkout-index -f`, and `git read-tree --reset` with `-u` grouped with other letters (`-vu`). `git rm -f` is allowed: it deletes no more than `rm -rf` of the same files, which is allowed too. `git branch -f` and `-M` on a protected branch are allowed: the remote keeps its history.
@@ -219,7 +219,7 @@ Before this version, `mklink` was not read as a writer. A link was refused only 
 
 Globs and braces are expanded against the working directory as the shell would. So `cp build/* dist/` is judged by what `build/` holds. A glob under a network path (a UNC path, a network drive or mount) is never listed: it is judged as written. For the overrides folder itself, a word names it when it is written as its name or with braces (`~/.opskit{,.old}`); a glob that lists it does not count (see "Not covered").
 
-**A call that names very many paths.** A path is followed through links only as far as the path resolver's limits allow in one call. The checks this version adds read every path the call writes or links, and every guard file name it reads, again after the first reading, with limits of their own: at most 8,192 paths in one call, and 0.4 seconds. When a path cannot be followed in full within them, or the call names more paths than that, the call is refused as too large to read (`analysis-budget`, permanent: "split it into smaller commands"). It is not allowed, and when the count alone passes the limit it is refused before the work. An ordinary call that removes, copies or writes a few thousand names, or one glob's listing, stays within these limits; a link-making command counts two paths for each name, the link and what it links to.
+**A call that names very many paths.** A path is followed through links only as far as the path resolver's limits allow in one call. The checks this version adds read every path the call writes or links, and every guard file name it reads, again after the first reading, with limits of their own: at most 8,192 paths in one call, and a time limit of 1 second. When a path cannot be followed in full within them, or the call names more paths than that, the call is refused (`analysis-budget`, permanent): as too large to read ("split it into smaller commands"), or, past the time limit, as taking too long to read in full ("split it into smaller commands, or run it yourself"). It is not allowed, and when the count alone passes the limit it is refused before the work. A link-making command counts two paths for each name, the link and what it links to. On a slow disk or a busy machine a call that names a few thousand paths can pass the time limit and be refused; split it.
 
 A write is denied when the place is known and:
 
@@ -249,8 +249,8 @@ Reading is denied only for these files in the data directory, also through a glo
 - A link made by a script, an interpreter or another program running as the same user, rather than by a command the floor reads: it can still give a guard file or folder a second name, or replace the overrides folder (limit 1). The floor reads commands, not programs.
 - Other link-making programs (`junction`, `linkd`, `busybox ln`) and .NET calls from PowerShell (`[IO.File]::CreateSymbolicLink`).
 - The overrides folder moved or removed through a glob that lists it (`mv ~/.opsk* x`), or by a relative name after `cd ~`: only a name made in its place is judged then, and that is refused. A parent of the overrides folder or of the data directory moved away and made again (the home folder, the folder that holds the data directory): what is written into the new one by a guard file's name is refused, but the move itself is not.
-- `mklink` in `cmd` spellings the floor does not read: `cmd /cmklink …`, `cmd /c"mklink …"`, `cmd /q/c mklink …`, `mklink/J …`, and text quoted or escaped with `^` (`cmd /c ^"mklink …^"`, `m^klink`).
-- `find` forms not read as a delete: `find -- <dir> -delete`; `-exec` running `rm` through another program (`-exec env rm`, `-exec command rm`, `-exec busybox rm`) or a shell (`-exec sh -c 'rm …'`); and names piped on to a delete (`find … | xargs rm`).
+- `mklink` in `cmd` spellings the floor does not parse: switches, quoting or escapes written in ways it does not read.
+- `find` with options or programs before the delete that the floor does not read, and names piped on to a delete.
 - A hard-link copy of a folder above the data directory: its files get second names outside it.
 - `rsync --link-dest`, which can hard-link files instead of copying them.
 - Archive extraction into the home folder (`tar -C`, `unzip -d`, `Expand-Archive`): only the data directory's own folder is judged for these, not the overrides folder.

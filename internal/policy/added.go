@@ -21,21 +21,25 @@ import (
 // write, link operand and guard-named operand of the call, and when it cannot finish one either, or reaches its own
 // cap on paths, the call is refused as too large to read (analysis-budget), never allowed.
 
-const (
-	// addedMaxPaths caps the paths the added phase judges in one call, each once (judged); a path judged again
-	// costs nothing. Past it a write or link operand left unjudged refuses the call. It is twice the 4,096 names
-	// one glob lists at most (globOne), so a call that writes one full listing and names as many again is judged.
-	addedMaxPaths = 8192
-	// addedMaxLookups caps the file-system lookups of one added Canonicalizer: two for each path the phase may
-	// judge, so a call within addedMaxPaths is not stopped by it. A lookup costs about 45 µs on Windows
-	// (measured: 4,096 existing names in 0.17–0.19 s) and less elsewhere; there the cap bounds the work.
-	addedMaxLookups = 2 * addedMaxPaths
-)
+// addedMaxPaths caps the paths the added phase judges in one call, each once (judged); a path judged again
+// costs nothing. Past it a write or link operand left unjudged refuses the call. It is twice the 4,096 names
+// one glob lists at most (globOne), so a call that writes one full listing and names as many again is judged.
+const addedMaxPaths = 8192
 
-// addedTimeout is the added phase's deadline: past it, the same rule as past the caps. On Windows it is what stops
-// the phase first (about 9,000 lookups); it keeps the phase within half a second of main's own reading. A variable
+// addedMaxLookups caps the file-system lookups of one added Canonicalizer: two for each path the phase may judge, so
+// a call within addedMaxPaths is not stopped by it. A lookup costs about 45 µs on Windows (measured: 4,096 existing
+// names in 0.17–0.19 s) and less elsewhere. A variable only so that a test can make a resolution stop part way.
+var addedMaxLookups = 2 * addedMaxPaths
+
+// addedTimeout is the added phase's deadline: past it, the same rule as past the caps, with its own reason
+// (analysisTimeReason). It is the deadline main's own resolver has (paths.DefaultTimeout): the full cap of paths
+// takes about 0.4 s on an idle Windows machine, so the margin covers a disk or machine a few times slower. A variable
 // only so that a test can count judged paths without the clock deciding.
-var addedTimeout = 400 * time.Millisecond
+var addedTimeout = paths.DefaultTimeout
+
+// analysisTimeReason is the reason of an analysis-budget refusal the added phase's deadline caused: the command may
+// be small, so the count refusals' text would mislead.
+const analysisTimeReason = "the command took too long for opskit to read in full (its limit is 1 second); split it into smaller commands, or run it yourself"
 
 // addedPhase is the state of the added phase for one decision.
 type addedPhase struct {
@@ -57,6 +61,7 @@ type addedPhase struct {
 	paths      int                        // paths judged
 	unfinished bool                       // a resolution of the judgement under way stopped at the cap or the deadline
 	refuse     bool                       // a write, link or guard-named operand could not be judged: the call is refused
+	late       bool                       // the deadline stopped a judgement or a resolution (analysisTimeReason)
 
 	// What the queued jobs changed of the walk's state, kept for the jobs after them.
 	moved, inDataDir, inApprovals bool
@@ -123,7 +128,11 @@ func (s *scan) runAdded() {
 	s.extra = false
 	if x.refuse && !s.overBudget {
 		s.overBudget = true
-		s.add(&ruleFinding{RuleID: ruleAnalysisBudget, Reason: analysisBudgetReason})
+		reason := analysisBudgetReason
+		if x.late {
+			reason = analysisTimeReason
+		}
+		s.add(&ruleFinding{RuleID: ruleAnalysisBudget, Reason: reason})
 	}
 }
 
@@ -180,6 +189,7 @@ func (s *scan) judged(k judgedKey, must bool, judge func() (string, bool)) (stri
 	}
 	if x.paths >= addedMaxPaths || !time.Now().Before(x.deadline) {
 		x.refuse = x.refuse || must
+		x.late = x.late || must && x.paths < addedMaxPaths
 		return "", false
 	}
 	x.paths++

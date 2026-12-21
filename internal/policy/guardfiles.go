@@ -357,6 +357,7 @@ func (s *scan) resolved(baseDir, p string) string {
 	}
 	if s.extra && (r.Reason == paths.ReasonBudget || r.Reason == paths.ReasonDeadline) {
 		s.x.unfinished = true
+		s.x.late = s.x.late || r.Reason == paths.ReasonDeadline
 	}
 	return strings.TrimRight(r.Lexical, "/")
 }
