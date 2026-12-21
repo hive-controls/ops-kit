@@ -36,8 +36,8 @@ func TestZZTimeBackslashTexts(t *testing.T) {
 		}
 	}
 	texts := map[string]string{
-		"15 cds, /bin/rm -rf of 40,000 names with \\": strings.Join(cds, "") + "/bin/rm -rf " + strings.Join(names, " "),
-		"Remove-Item of 40,000 names with \\":         "Remove-Item -Recurse -Force " + strings.Join(names, ", "),
+		"15 cds, /bin/rm -rf of 40,000 names with \\":    strings.Join(cds, "") + "/bin/rm -rf " + strings.Join(names, " "),
+		"Remove-Item of 40,000 names with \\":            "Remove-Item -Recurse -Force " + strings.Join(names, ", "),
 		"/bin/rm -rf of 10,000 absolute x\\y/..\\ names": "/bin/rm -rf " + strings.Join(deep, " "),
 	}
 	for name, text := range texts {
