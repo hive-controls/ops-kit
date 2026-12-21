@@ -8,12 +8,14 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/hive-controls/ops-kit/internal/approvals"
 	"github.com/hive-controls/ops-kit/internal/atomicfile"
+	"github.com/hive-controls/ops-kit/internal/hookrt"
 	"github.com/hive-controls/ops-kit/internal/paths"
 	"github.com/hive-controls/ops-kit/internal/redact"
 )
@@ -32,7 +34,8 @@ state is never armed.
   test [--timeout 120]       send a request that runs nothing to the phone; the answer is checked in full
                              (V1 to V10) and mints no token; a verified answer makes the state live
   trust [--rule <id>]...     a person at the terminal switches phone approval on and lists the rules a phone
-                             may approve (none by default; allowed: %s)
+                             may approve (none by default; allowed: %s); a missing or unusable limits
+                             file (approvals/limits.json) is written fresh, which is how it is cleared
   trust --off                a person at the terminal switches phone approval off (the rules stay listed); this
                              is the "disable" of ADR-0008
   enroll [--label <name>]    a person at the terminal registers a passkey on the Cockpit's page and pins it here,
@@ -112,6 +115,7 @@ func runApprovalsStatus(args []string, dataDir string, now func() time.Time, std
 	}
 	// One write per line: the terminal-safe writer trims each write.
 	fmt.Fprintln(stdout, line)
+	fmt.Fprintf(stdout, "Shells: %s\n", hookrt.PhoneApprovalShellLine(runtime.GOOS))
 	fmt.Fprintf(stdout, "Trust file: %s\n", approvals.TrustPath(dataDir))
 	if t.Present && terr == nil {
 		rules := "none"
@@ -382,6 +386,7 @@ func runApprovalsTrust(args []string, dataDir string, gate humanGate, now func()
 	if !gate.confirm("approvals trust", grant, stderr) {
 		return 1
 	}
+	limitsWas := approvals.LimitsProblem(dataDir)
 	t, err := approvals.WriteTrust(dataDir, approvals.TrustEdit{Enabled: true, Rules: picked}, cur.SHA256, now())
 	if err != nil {
 		if errors.Is(err, atomicfile.ErrConcurrentModification) {
@@ -393,6 +398,10 @@ func runApprovalsTrust(args []string, dataDir string, gate humanGate, now func()
 	}
 	state, why := approvals.StateOf(t, nil)
 	fmt.Fprintf(stdout, "phone approval is on; rules: %s; state: %s (%s)\n", listed, state, why)
+	if limitsWas != "" && approvals.LimitsProblem(dataDir) == "" {
+		// The person is told when the limits start again (the hourly count and every cooldown), never silently.
+		fmt.Fprintf(stdout, "limits: a fresh limits file was written (%s); the hourly count and every cooldown start again\n", limitsWas)
+	}
 	return 0
 }
 

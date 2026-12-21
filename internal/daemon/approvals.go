@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"reflect"
@@ -46,9 +47,17 @@ type approvalsLoop struct {
 	pullBackoff time.Duration
 	retryAt     map[string]time.Time
 	backoff     map[string]time.Duration
-	ignored     map[string]bool
 	lastPrune   time.Time
+
+	// stopped is set when a pass was stopped by a recovered panic: no pass runs until a handshake later than
+	// stoppedHandshake is cached (the machine is present-inert with the reason meanwhile).
+	stopped          bool
+	stoppedHandshake time.Time
 }
+
+// approvalsPullLook bounds how many entries of one pull of decided requests are acted on (review M4): this machine's
+// own requests still waiting for an answer, at most as many as one intake pass takes in.
+const approvalsPullLook = approvals.MaxInboxPerPass
 
 func newApprovalsLoop(opts Options, homeDir string) *approvalsLoop {
 	over := strings.TrimSpace(opts.OverridesDir)
@@ -62,7 +71,7 @@ func newApprovalsLoop(opts Options, homeDir string) *approvalsLoop {
 	return &approvalsLoop{
 		derive: opts.ApprovalsDerive, state: opts.ApprovalsState, beforeCounter: opts.ApprovalsBeforeCounter,
 		overridesDir: over, tick: tick, wake: make(chan struct{}, 1),
-		retryAt: map[string]time.Time{}, backoff: map[string]time.Duration{}, ignored: map[string]bool{},
+		retryAt: map[string]time.Time{}, backoff: map[string]time.Duration{},
 	}
 }
 
@@ -105,7 +114,9 @@ func (a *approvalsLoop) stateOf(t approvals.Trust, err error) (approvals.State, 
 
 // RunApprovalsPass runs one pass: the intake of the inbox, the expiry sweep, the uploads due, the status reports
 // due, the pull when due, and the prune. It does nothing at all without a trust file, and nothing but read the
-// trust file while phone approval is not armed.
+// trust file while phone approval is not armed. Before it touches anything it checks its folders once
+// (approvals.FolderProblem): one that is a link, a junction or not a folder makes the machine present-inert and the
+// pass do nothing. A panic in the pass is recovered here, at its top, and nothing else (passStopped).
 func (d *Daemon) RunApprovalsPass(ctx context.Context) {
 	a := d.approvals
 	if a == nil || a.derive == nil {
@@ -113,6 +124,12 @@ func (d *Daemon) RunApprovalsPass(ctx context.Context) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	step := "the trust file"
+	defer func() {
+		if r := recover(); r != nil {
+			d.passStopped(step)
+		}
+	}()
 	if _, err := os.Lstat(approvals.TrustPath(d.dataDir)); errors.Is(err, os.ErrNotExist) {
 		return
 	}
@@ -125,7 +142,23 @@ func (d *Daemon) RunApprovalsPass(ctx context.Context) {
 		return
 	}
 	now := d.now()
+	step = "the handshake"
+	if a.stopped {
+		if hs := cockpit.ReadMetaCache(d.dataDir, d.cockpit.Config().APIURL); !hs.FetchedAt.After(a.stoppedHandshake) {
+			return
+		}
+		a.stopped = false
+	}
 	d.clearInertOnNewHandshake(now)
+	step = "the folder check"
+	if why := approvals.FolderProblem(d.dataDir, a.overridesDir); why != "" {
+		d.logf("approvals: %s; the pass does nothing", why)
+		if approvals.FolderProblem(d.dataDir, "") == "" {
+			d.setInert(now, why)
+		}
+		return
+	}
+	step = "the intake"
 	if res, err := approvals.Intake(approvals.IntakeOptions{DataDir: d.dataDir, MachineID: d.machineID, Trust: t, State: st, Derive: a.derive, Now: now}); err != nil {
 		d.logf("approvals: the inbox cannot be read: %v", err)
 	} else {
@@ -136,6 +169,7 @@ func (d *Daemon) RunApprovalsPass(ctx context.Context) {
 			d.logf("approvals: inbox file %s dropped", id)
 		}
 	}
+	step = "the records"
 	recs, err := approvals.ListRequests(d.dataDir)
 	if err != nil {
 		d.logf("approvals: the records cannot be read: %v", err)
@@ -145,14 +179,18 @@ func (d *Daemon) RunApprovalsPass(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		step = "the expiry sweep"
 		rec = d.sweepExpired(rec, now)
+		step = "the token repair"
 		if wrote, err := approvals.EnsureRemoteToken(a.overridesDir, rec, now); err != nil {
 			d.logf("approvals: the token of request %s cannot be written: %v", rec.RequestID, err)
 		} else if wrote {
 			d.audit(approvals.AuditEvent{Event: "token-written", RequestID: rec.RequestID, Reason: "repaired from the applied record"})
 		}
+		step = "the upload"
 		d.uploadIfDue(ctx, rec, now)
 	}
+	step = "the status reports"
 	if recs, err = approvals.ListRequests(d.dataDir); err == nil {
 		for _, rec := range recs {
 			if ctx.Err() != nil {
@@ -161,9 +199,11 @@ func (d *Daemon) RunApprovalsPass(ctx context.Context) {
 			d.reportIfDue(ctx, rec, d.now())
 		}
 	}
+	step = "the pull"
 	if a.pullWoken.Swap(false) || !now.Before(a.nextPull) {
 		d.pullApprovals(ctx, t)
 	}
+	step = "the prune"
 	if now.Sub(a.lastPrune) >= approvalsPruneEvery {
 		a.lastPrune = now
 		if n, perr := approvals.Prune(d.dataDir, a.overridesDir, now); perr != nil {
@@ -171,6 +211,23 @@ func (d *Daemon) RunApprovalsPass(ctx context.Context) {
 		} else if n > 0 {
 			d.logf("approvals: pruned %d file(s)", n)
 		}
+	}
+}
+
+// passStopped ends a pass a panic stopped (review S5): the daemon goes on; the log names the step, never what it
+// held; the machine is present-inert with that reason, and no pass runs until a later handshake is cached. Nothing
+// was recovered inside a check, so no failed check can have passed, and the stopped pass writes nothing more than
+// the daemon's report of the reason.
+func (d *Daemon) passStopped(step string) {
+	a := d.approvals
+	reason := "the daemon's phone-approval pass stopped in " + step + " (a fault in this opskit); nothing is offered until the next handshake"
+	d.logf("approvals: %s", reason)
+	a.stopped = true
+	a.stoppedHandshake = time.Time{}
+	defer func() { _ = recover() }()
+	if d.cockpit != nil {
+		a.stoppedHandshake = cockpit.ReadMetaCache(d.dataDir, d.cockpit.Config().APIURL).FetchedAt
+		d.setInert(d.now(), reason)
 	}
 }
 
@@ -433,60 +490,62 @@ func (d *Daemon) pullApprovals(ctx context.Context, t approvals.Trust) {
 		ms.PulledAt = now.UTC().Format(time.RFC3339)
 		ms.PollSeconds = int(poll / time.Second)
 	})
-	for _, ap := range list.Approvals {
-		if ctx.Err() != nil {
-			return
+	// Bounded before it is handled (review M4): the reply is looked up against this machine's own records, never
+	// read entry by entry into the log. Only an entry for one of its own requests still waiting for an answer is
+	// acted on, at most approvalsPullLook of them; an entry for one it has already decided needs nothing; every
+	// other entry is only counted, and the count is one audit line for the pull.
+	waiting := map[string]bool{}
+	known := map[string]bool{}
+	if recs, err := approvals.ListRequests(d.dataDir); err == nil {
+		for _, r := range recs {
+			known[r.RequestID] = true
+			if r.State == "" || r.State == approvals.StatePending || r.State == approvals.StateApproved {
+				waiting[r.RequestID] = true
+			}
 		}
-		d.actOn(ap, d.now())
+	}
+	looked, ignored := 0, 0
+	for i := range list.Approvals {
+		if ctx.Err() != nil {
+			break
+		}
+		id := list.Approvals[i].RequestID
+		switch {
+		case waiting[id] && looked < approvalsPullLook:
+			looked++
+			if !d.actOn(list.Approvals[i], d.now()) {
+				ignored++
+			}
+		case known[id] && !waiting[id]:
+		default:
+			ignored++
+		}
+	}
+	if ignored > 0 {
+		d.audit(approvals.AuditEvent{Event: "ignored", Reason: fmt.Sprintf("%d decided request(s) from the Cockpit this machine does not act on", ignored)})
 	}
 }
 
-func (d *Daemon) ignore(id, reason string) {
-	a := d.approvals
-	key := id + "\x00" + reason
-	if a.ignored[key] {
-		return
-	}
-	a.ignored[key] = true
-	if !approvals.ValidRequestID(id) {
-		id = ""
-	}
-	d.audit(approvals.AuditEvent{Event: "ignored", RequestID: id, Reason: reason})
-}
-
-// actOn is one decided request from the Cockpit. Only the request id and, for approved, the assertion are used;
-// every check is against this machine's own record and trust file.
-func (d *Daemon) actOn(ap cockpitapi.Approval, now time.Time) {
+// actOn is one decided request from the Cockpit, for one of this machine's own requests still waiting. Only the
+// request id and, for approved, the assertion are used; every check is against this machine's own record and
+// trust file. It reports false when the entry is ignored (not this machine's as the record says, or an approval
+// with no assertion).
+func (d *Daemon) actOn(ap cockpitapi.Approval, now time.Time) bool {
 	id := ap.RequestID
-	if !approvals.ValidRequestID(id) {
-		d.ignore(id, "the Cockpit sent a request id of another shape")
-		return
-	}
-	if ap.Uploader != cockpitapi.ApprovalUploaderMachine {
-		d.ignore(id, "an admin upload; no machine acts on it")
-		return
-	}
-	if ap.MachineID != d.machineID {
-		d.ignore(id, "another machine's request")
-		return
+	if !approvals.ValidRequestID(id) || ap.Uploader != cockpitapi.ApprovalUploaderMachine || ap.MachineID != d.machineID {
+		return false
 	}
 	rec, err := approvals.LoadRequest(d.dataDir, id)
-	if err != nil {
-		d.ignore(id, "no request of that id on this machine")
-		return
-	}
-	if rec.MachineID != d.machineID {
-		d.ignore(id, "the record is not this machine's")
-		return
+	if err != nil || rec.MachineID != d.machineID {
+		return false
 	}
 	switch ap.State {
 	case cockpitapi.ApprovalStateApproved:
 		if rec.State != approvals.StatePending && rec.State != approvals.StateApproved {
-			return
+			return true
 		}
 		if ap.Assertion == nil {
-			d.ignore(id, "an approval without an assertion")
-			return
+			return false
 		}
 		res, err := approvals.ApplyApproval(approvals.ApplyOptions{
 			DataDir: d.dataDir, MachineID: d.machineID, OverridesDir: d.approvals.overridesDir, Assertion: *ap.Assertion,
@@ -503,19 +562,22 @@ func (d *Daemon) actOn(ap cockpitapi.Approval, now time.Time) {
 		}
 	case cockpitapi.ApprovalStateDenied:
 		if rec.State != approvals.StatePending {
-			return
+			return true
 		}
-		out, err := approvals.Transition(d.dataDir, id, approvals.StatePending, approvals.StateDenied, now, func(r *approvals.Request) error {
+		out, err := approvals.Deny(d.dataDir, id, approvals.StatePending, now, func(r *approvals.Request) error {
 			r.Source = "phone"
 			return nil
 		})
-		if err == nil {
+		if err != nil && out.State == approvals.StateDenied {
+			d.logf("approvals: request %s denied on the phone: %v", id, err)
+		}
+		if out.State == approvals.StateDenied {
 			d.audit(approvals.AuditEvent{Event: "denied", RequestID: id, CooldownKey: out.CooldownKey, Reason: "refused on the phone"})
 			d.logf("approvals: request %s denied on the phone", id)
 		}
 	case cockpitapi.ApprovalStateExpired:
 		if rec.State != approvals.StatePending {
-			return
+			return true
 		}
 		if _, err := approvals.Transition(d.dataDir, id, approvals.StatePending, approvals.StateExpired, now, func(r *approvals.Request) error {
 			r.Source = "machine"
@@ -524,4 +586,5 @@ func (d *Daemon) actOn(ap cockpitapi.Approval, now time.Time) {
 			d.audit(approvals.AuditEvent{Event: "expired", RequestID: id, State: approvals.StatePending})
 		}
 	}
+	return true
 }

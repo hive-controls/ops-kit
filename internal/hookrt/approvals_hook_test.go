@@ -66,6 +66,23 @@ type approvalsMode struct {
 	offerable bool
 }
 
+// folderNames lists the names under dir, nil when it does not exist.
+func folderNames(t *testing.T, dir string) []string {
+	t.Helper()
+	var names []string
+	err := filepath.WalkDir(dir, func(p string, _ os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		names = append(names, p)
+		return nil
+	})
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return names
+}
+
 // forceArmed makes the checks see an armed machine with a machine id and no daemon sessions, which no shipped code
 // path reaches in this version.
 func forceArmed(in *approvals.Input) {
@@ -130,6 +147,7 @@ func TestPhoneApprovalNeverChangesARefusal(t *testing.T) {
 			t.Run(mode.name+"/"+c.name, func(t *testing.T) {
 				e := newDenyEnv(t)
 				mode.setup(t, e)
+				before := folderNames(t, approvals.Dir(e.data))
 				code, stdout := runDenyCase(t, e, c, mode.seam, e.payload(t, c))
 				want := goldens[c.name]
 				if code != want.Exit {
@@ -162,8 +180,9 @@ func TestPhoneApprovalNeverChangesARefusal(t *testing.T) {
 					t.Fatalf("line %q", line)
 				}
 				if !mode.offerable {
-					if _, err := os.Stat(approvals.Dir(e.data)); !os.IsNotExist(err) {
-						t.Fatalf("the approvals folder was made in mode %q", mode.name)
+					// Switching phone approval on writes the limits file (approvals/limits.json); the hook adds nothing.
+					if after := folderNames(t, approvals.Dir(e.data)); !reflect.DeepEqual(before, after) {
+						t.Fatalf("the hook wrote to the approvals folder in mode %q: %v, then %v", mode.name, before, after)
 					}
 				}
 			})

@@ -1,8 +1,6 @@
 package approvals
 
 import (
-	"bufio"
-	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -13,11 +11,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/hive-controls/ops-kit/cockpitapi"
-	"github.com/hive-controls/ops-kit/internal/atomicfile"
 	"github.com/hive-controls/ops-kit/internal/paths"
 	"github.com/hive-controls/ops-kit/internal/policy"
 )
@@ -181,22 +177,19 @@ func dialectName(d policy.Dialect) string {
 	return string(d)
 }
 
-// ensureDir makes dir (0700) under the data directory and refuses a symbolic link anywhere on the way.
+// ensureDir makes dir (0700) under the data directory, checked by checkFolder before and after.
 func ensureDir(dataDir, dir string) error {
 	name := filepath.Base(dir)
 	if rel, err := filepath.Rel(dataDir, dir); err == nil {
 		name = filepath.ToSlash(rel)
 	}
-	if err := paths.RejectSymlinks(dataDir, dir); err != nil {
-		return errLinkOnTheWay(name)
+	if err := checkFolder(dataDir, dir, name); err != nil {
+		return err
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("%s: cannot be made (%v)", name, pathErrCause(err))
+		return fmt.Errorf("%s: cannot be made (%v)", name, osCause(err))
 	}
-	if err := paths.RejectSymlinks(dataDir, dir); err != nil {
-		return errLinkOnTheWay(name)
-	}
-	return nil
+	return checkFolder(dataDir, dir, name)
 }
 
 // writeInbox writes r to the inbox: atomically, 0600, never over an existing file.
@@ -213,7 +206,7 @@ func writeJSONFile(dir, id string, v any, expectedSHA string) error {
 	if err != nil {
 		return err
 	}
-	return atomicfile.WriteAtomic(filepath.Join(dir, id+".json"), append(b, '\n'), 0o600, atomicfile.WriteOptions{CheckCAS: true, ExpectedSHA256: expectedSHA})
+	return writeFile(filepath.Join(dir, id+".json"), append(b, '\n'), true, expectedSHA)
 }
 
 // Record is a request as the machine knows it now.
@@ -275,22 +268,16 @@ func readRequestFile(dataDir, path string, inbox bool) (Request, string, error) 
 func ListRecords(dataDir string) ([]Record, error) {
 	byID := map[string]*Record{}
 	for _, d := range []struct {
-		dir   string
-		inbox bool
-	}{{RequestsDir(dataDir), false}, {InboxDir(dataDir), true}} {
-		if _, err := os.Lstat(d.dir); errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err := paths.RejectSymlinks(dataDir, d.dir); err != nil {
-			return nil, err
-		}
-		entries, err := os.ReadDir(d.dir)
+		dir, name string
+		inbox     bool
+	}{{RequestsDir(dataDir), requestsFolderName, false}, {InboxDir(dataDir), inboxFolderName, true}} {
+		entries, err := readFolder(dataDir, d.dir, d.name)
 		if err != nil {
 			return nil, err
 		}
 		for _, e := range entries {
 			name := e.Name()
-			if e.IsDir() || !strings.HasSuffix(name, ".json") || !ValidRequestID(strings.TrimSuffix(name, ".json")) {
+			if e.IsDir() || !requestFileName(name) {
 				continue
 			}
 			r, sha, err := readRequestFile(dataDir, filepath.Join(d.dir, name), d.inbox)
@@ -325,19 +312,19 @@ const MaxRecordFiles = 64
 // ErrTooManyRecords is returned when the records are over MaxRecordFiles.
 var ErrTooManyRecords = fmt.Errorf("more than %d approval files are waiting; nothing is offered until the daemon prunes them", MaxRecordFiles)
 
-// countEntries counts the entries of dir, reading at most limit+1 of them.
-func countEntries(dir string, limit int) (int, error) {
+// countEntries counts the entries of dir (a folder checkFolder passed), reading at most limit+1 of them.
+func countEntries(dir, name string, limit int) (int, error) {
 	f, err := os.Open(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, nil
 	}
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("%s cannot be read (%v)", name, osCause(err))
 	}
 	defer func() { _ = f.Close() }()
 	names, err := f.Readdirnames(limit + 1)
 	if err != nil && !errors.Is(err, io.EOF) {
-		return 0, err
+		return 0, fmt.Errorf("%s cannot be read (%v)", name, osCause(err))
 	}
 	return len(names), nil
 }
@@ -346,14 +333,11 @@ func countEntries(dir string, limit int) (int, error) {
 // inbox that together hold more than MaxRecordFiles entries.
 func listRecordsBounded(dataDir string) ([]Record, error) {
 	total := 0
-	for _, dir := range []string{RequestsDir(dataDir), InboxDir(dataDir)} {
-		if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err := paths.RejectSymlinks(dataDir, dir); err != nil {
+	for _, d := range []struct{ dir, name string }{{RequestsDir(dataDir), requestsFolderName}, {InboxDir(dataDir), inboxFolderName}} {
+		if err := checkFolder(dataDir, d.dir, d.name); err != nil {
 			return nil, err
 		}
-		n, err := countEntries(dir, MaxRecordFiles-total)
+		n, err := countEntries(d.dir, d.name, MaxRecordFiles-total)
 		if err != nil {
 			return nil, err
 		}
@@ -369,20 +353,14 @@ func listRecordsBounded(dataDir string) ([]Record, error) {
 // read, so a flooded inbox costs them nothing.
 func ListRequests(dataDir string) ([]Record, error) {
 	dir := RequestsDir(dataDir)
-	if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err := paths.RejectSymlinks(dataDir, dir); err != nil {
-		return nil, errLinkOnTheWay("approvals/" + RequestsDirName)
-	}
-	entries, err := os.ReadDir(dir)
+	entries, err := readFolder(dataDir, dir, requestsFolderName)
 	if err != nil {
 		return nil, err
 	}
 	var out []Record
 	for _, e := range entries {
 		name := e.Name()
-		if e.IsDir() || !strings.HasSuffix(name, ".json") || !ValidRequestID(strings.TrimSuffix(name, ".json")) {
+		if e.IsDir() || !requestFileName(name) {
 			continue
 		}
 		r, sha, err := readRequestFile(dataDir, filepath.Join(dir, name), false)
@@ -457,7 +435,7 @@ func DenyLocal(dataDir, id string, now time.Time) (Record, bool, error) {
 	}
 	stamp := now.UTC().Format(time.RFC3339)
 	inbox := rec.Request
-	out, err := Transition(dataDir, id, from, StateDenied, now, func(r *Request) error {
+	out, err := Deny(dataDir, id, from, now, func(r *Request) error {
 		if from == "" {
 			*r = inbox
 		}
@@ -471,19 +449,20 @@ func DenyLocal(dataDir, id string, now time.Time) (Record, bool, error) {
 		}
 		return again, false, nil
 	}
-	if err != nil {
+	if err != nil && out.State != StateDenied {
 		return Record{}, false, err
 	}
+	denyErr := err // the request is refused; only its cooldown could not be kept
 	if rec.InInbox {
-		if err := os.Remove(filepath.Join(InboxDir(dataDir), id+".json")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := removeInbox(dataDir, id); err != nil {
 			return Record{}, false, err
 		}
 	}
 	out.InInbox = false
-	if err := appendAudit(dataDir, AuditEvent{At: stamp, Event: "denied", RequestID: id, CooldownKey: out.CooldownKey, Source: "cli"}); err != nil {
-		return out, true, err
+	if err := appendAudit(dataDir, AuditEvent{At: stamp, Event: "denied", RequestID: id, CooldownKey: out.CooldownKey, Source: "cli"}); err != nil && denyErr == nil {
+		denyErr = err
 	}
-	return out, true, nil
+	return out, true, denyErr
 }
 
 // AuditEvent is one line of audit.jsonl. Its events are those of ADR-0008 "The flow that will be built", step 10:
@@ -507,6 +486,10 @@ type AuditEvent struct {
 // Audit appends one event to audit.jsonl (0600, append only).
 func Audit(dataDir string, ev AuditEvent) error { return appendAudit(dataDir, ev) }
 
+// appendAudit appends ev to the audit log. The log is only a record of what happened: nothing reads it to decide
+// (the limits are their own file, limits.json). It is the one file appended to rather than replaced, so it is
+// opened without following a link where the system can, and written only when it is then a regular file with one
+// name, the very file at its name: a hard link or a link swapped in never carries a line to another file.
 func appendAudit(dataDir string, ev AuditEvent) error {
 	dir := Dir(dataDir)
 	if err := ensureDir(dataDir, dir); err != nil {
@@ -514,74 +497,32 @@ func appendAudit(dataDir string, ev AuditEvent) error {
 	}
 	path := AuditPath(dataDir)
 	if err := paths.RejectSymlinks(dataDir, path); err != nil {
-		return err
+		return errLinkOnTheWay(AuditFileName)
 	}
 	b, err := json.Marshal(ev)
 	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file; nothing was appended", AuditFileName)
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY|openNoFollow|openNonBlock, 0o600)
 	if err != nil {
-		return err
-	}
-	_, werr := f.Write(append(b, '\n'))
-	cerr := f.Close()
-	if werr != nil {
-		return werr
-	}
-	return cerr
-}
-
-// readAuditTail returns the events of the last auditTailBytes of the log (a line cut by that limit is skipped). A
-// missing log is empty; a line that does not parse is an error, so a broken log offers nothing.
-func readAuditTail(dataDir string) ([]AuditEvent, error) {
-	path := AuditPath(dataDir)
-	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err := paths.RejectSymlinks(dataDir, path); err != nil {
-		return nil, errLinkOnTheWay(AuditFileName)
-	}
-	f, exists, err := openRegular(path, -1)
-	if err != nil {
-		return nil, err
-	}
-	if !exists {
-		return nil, nil
+		return fmt.Errorf("%s cannot be opened (%v)", AuditFileName, osCause(err))
 	}
 	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
-	if err != nil {
-		return nil, err
+	got, serr := f.Stat()
+	at, lerr := os.Lstat(path)
+	if serr != nil || lerr != nil || !got.Mode().IsRegular() || !at.Mode().IsRegular() || !os.SameFile(got, at) {
+		return fmt.Errorf("%s changed while it was opened; nothing was appended", AuditFileName)
 	}
-	cut := false
-	if info.Size() > auditTailBytes {
-		if _, err := f.Seek(info.Size()-auditTailBytes, io.SeekStart); err != nil {
-			return nil, err
-		}
-		cut = true
+	if n, err := linkCount(f); err != nil || n != 1 {
+		return errMoreNames
 	}
-	var out []AuditEvent
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64<<10), auditTailBytes+1)
-	first := true
-	for sc.Scan() {
-		line := bytes.TrimSpace(sc.Bytes())
-		if first && cut {
-			first = false
-			continue
-		}
-		first = false
-		if len(line) == 0 {
-			continue
-		}
-		var ev AuditEvent
-		if err := json.Unmarshal(line, &ev); err != nil {
-			return nil, fmt.Errorf("%s: a line does not parse", AuditFileName)
-		}
-		out = append(out, ev)
+	if _, err := f.Write(append(b, '\n')); err != nil {
+		return fmt.Errorf("%s cannot be written (%v)", AuditFileName, osCause(err))
 	}
-	return out, sc.Err()
+	return f.Close()
 }
 
 // WaitOutcome is what `opskit approvals wait` reports.

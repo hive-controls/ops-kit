@@ -212,7 +212,7 @@ func Run(opts Options, stdin io.Reader, stdout, stderr io.Writer) (code int) {
 	if _, ok := decision.Denied(); ok {
 		// A refusal a phone approval may cover: only then, and only with a trust file, is a remote token read
 		// (Decide again with Request.Remote). Without a trust file nothing more is read and the refusal stays as is.
-		if remote := remoteChecker(opts, res, cfgCache, dataDir, harnessName, payload, cwd, repoRoot); remote != nil {
+		if remote := remoteChecker(opts, res, cfgCache, dataDir, overridesDir, harnessName, payload, cwd, repoRoot); remote != nil {
 			decision = policy.Decide(policy.Request{
 				ToolName:     payload.ToolName,
 				Command:      payload.Command,
@@ -763,7 +763,7 @@ func hookState(opts Options) approvals.StateFunc {
 // remoteChecker is the check of phone-approval tokens for this call, or nil when this machine has no trust file or
 // phone approval is not armed: then no remote token is read. A token is checked against the trust file alone (not
 // the daemon's report), so a moment without the Cockpit does not stop an approved retry.
-func remoteChecker(opts Options, res paths.Resolver, cache *hookConfigCache, dataDir, harnessName string, payload parsedHookPayload, cwd, repoRoot string) *policy.RemoteTokens {
+func remoteChecker(opts Options, res paths.Resolver, cache *hookConfigCache, dataDir, overridesDir, harnessName string, payload parsedHookPayload, cwd, repoRoot string) *policy.RemoteTokens {
 	trust, terr := approvals.LoadTrust(dataDir)
 	if terr == nil && !trust.Present {
 		return nil
@@ -774,7 +774,7 @@ func remoteChecker(opts Options, res paths.Resolver, cache *hookConfigCache, dat
 	}
 	machineID, _ := machineFacts(res, cache)
 	var rt policy.RemoteTokens = approvals.RemoteChecker{
-		DataDir: dataDir, MachineID: machineID, State: state,
+		DataDir: dataDir, MachineID: machineID, State: state, OverridesDir: overridesDir,
 		Call: approvals.CommandInput{Tool: payload.ToolName, Command: payload.Command, Paths: payload.Paths, Cwd: cwd, RepoRoot: repoRoot, Harness: harnessName, SessionID: payload.SessionID},
 	}
 	return &rt

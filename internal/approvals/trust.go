@@ -18,7 +18,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hive-controls/ops-kit/internal/atomicfile"
 	"github.com/hive-controls/ops-kit/internal/paths"
 	"github.com/hive-controls/ops-kit/internal/policy"
 )
@@ -297,10 +296,19 @@ func WriteTrust(dataDir string, edit TrustEdit, expectedSHA256 string, now time.
 		return Trust{}, err
 	}
 	out = append(out, '\n')
-	if err := atomicfile.WriteAtomic(path, out, 0o600, atomicfile.WriteOptions{CheckCAS: true, ExpectedSHA256: expectedSHA256}); err != nil {
+	if err := writeFile(path, out, true, expectedSHA256); err != nil {
 		return Trust{}, trustWriteErr(err)
 	}
-	return LoadTrust(dataDir)
+	t, err := LoadTrust(dataDir)
+	if err != nil || !edit.Enabled {
+		return t, err
+	}
+	// Switching phone approval on is how a person clears a missing or unusable limits file (LimitsClear); a usable
+	// one is kept as it is, so this never resets the limits.
+	if _, err := EnsureLimits(dataDir, now); err != nil {
+		return t, fmt.Errorf("phone approval is on, but %v; nothing is offered until it can be written", err)
+	}
+	return t, nil
 }
 
 func dedupe(sorted []string) []string {

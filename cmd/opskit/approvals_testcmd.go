@@ -16,9 +16,6 @@ import (
 	"github.com/hive-controls/ops-kit/internal/paths"
 )
 
-// testRequestRoot is the folder a test request names: no repository, nothing runs there.
-const testRequestRoot = "/opskit-approvals-test"
-
 // loadApprovalsMachineID is this machine's id as the Cockpit knows it, from profile.yaml and the environment.
 func loadApprovalsMachineID() (string, error) {
 	_, cfg, err := cockpit.LoadClient(cockpit.LoadOptions{Resolver: paths.Default()})
@@ -55,17 +52,19 @@ func runApprovalsTest(args []string, dataDir string, now func() time.Time, poll 
 		fmt.Fprintln(stderr, "opskit approvals test: no machine id is configured (cockpit.machine_id)")
 		return 1
 	}
-	req, err := approvals.NewTestRequest(id, "opskit", "terminal-test", testRequestRoot, t, now())
-	if err != nil {
-		fmt.Fprintf(stderr, "opskit approvals test: %v\n", err)
+	// A test request is a request: the one request at a time, the hourly limit and the cooldown hold for it as for
+	// any other (approvals.OfferTest goes through the same admission as the hook's offer).
+	out := approvals.OfferTest(dataDir, id, t, now())
+	if !out.Offered {
+		fmt.Fprintf(stdout, "not sent: %s\n", field(out.Reason))
 		return 1
 	}
-	if _, err := approvals.Transition(dataDir, req.RequestID, "", approvals.StatePending, now(), func(r *approvals.Request) error { *r = req; return nil }); err != nil {
-		fmt.Fprintf(stderr, "opskit approvals test: %v\n", err)
-		return 1
+	req := *out.Request
+	if out.Reused {
+		fmt.Fprintf(stdout, "a test request is already waiting: %s, approval code %s, expires %s\n", req.RequestID, req.ApprovalCode, req.ExpiresAt)
+	} else {
+		fmt.Fprintf(stdout, "test request %s, approval code %s, expires %s: approve it on the phone (nothing runs)\n", req.RequestID, req.ApprovalCode, req.ExpiresAt)
 	}
-	_ = approvals.Audit(dataDir, approvals.AuditEvent{At: req.CreatedAt, Event: "requested", RequestID: req.RequestID, Source: "cli", Reason: "a test of phone approval"})
-	fmt.Fprintf(stdout, "test request %s, approval code %s, expires %s: approve it on the phone (nothing runs)\n", req.RequestID, req.ApprovalCode, req.ExpiresAt)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	deadline := now().Add(time.Duration(*timeout) * time.Second)

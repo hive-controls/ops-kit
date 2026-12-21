@@ -61,13 +61,30 @@ var ErrMoveExpired = errors.New("the request (or its token) expired by this mach
 // folder, a guard folder, and is never deleted.
 const recordsLockName = "records.lock"
 
-// recordsLockWait bounds how long a writer waits for the records lock.
+// recordsLockWait bounds how long the daemon and the terminal commands wait for the records lock.
 var recordsLockWait = 2 * time.Second
+
+// HookLockWait bounds how long the hook waits for the records lock, on its offer and on the spend of an approval at
+// the retry (review M6): far below the shortest hook timeout (hooks.timeout_seconds, at least 1 s), so a lock held
+// by another process makes the hook deny in time, never outlive the harness's wait. A call denied so keeps its
+// approval: the record stays applied, and the next retry may use it.
+const HookLockWait = 250 * time.Millisecond
 
 // ErrRecordsBusy is returned when another process held the records lock for the whole wait.
 var ErrRecordsBusy = errors.New("the approval records are being changed by another opskit process; nothing was changed, try again")
 
-func lockRecords(dataDir string) (func(), error) {
+// withRecords runs fn holding the records lock, waiting at most wait for it. The lock is let go when fn returns or
+// panics.
+func withRecords(dataDir string, wait time.Duration, fn func() error) error {
+	release, err := lockRecords(dataDir, wait)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return fn()
+}
+
+func lockRecords(dataDir string, wait time.Duration) (func(), error) {
 	dir := Dir(dataDir)
 	if err := ensureDir(dataDir, dir); err != nil {
 		return nil, err
@@ -76,7 +93,7 @@ func lockRecords(dataDir string) (func(), error) {
 	if err := paths.RejectSymlinks(dataDir, p); err != nil {
 		return nil, errLinkOnTheWay(recordsLockName)
 	}
-	deadline := time.Now().Add(recordsLockWait)
+	deadline := time.Now().Add(wait)
 	for {
 		l, err := filelock.TryLock(p)
 		if err == nil {
@@ -102,17 +119,28 @@ var grants = map[string]bool{StateApproved: true, StateApplied: true, StateConsu
 // writes it by compare-and-swap. For from "" set must fill in the whole request. from == to is no move: it
 // records bookkeeping only (Reported and UploadedAt; any other field set changes is not kept).
 func Transition(dataDir, id, from, to string, now time.Time, set func(*Request) error) (Record, error) {
+	return transitionWait(dataDir, recordsLockWait, id, from, to, now, set)
+}
+
+// transitionWait is Transition waiting at most wait for the records lock.
+func transitionWait(dataDir string, wait time.Duration, id, from, to string, now time.Time, set func(*Request) error) (Record, error) {
+	var out Record
+	err := withRecords(dataDir, wait, func() error {
+		var err error
+		out, err = transitionLocked(dataDir, id, from, to, now, set)
+		return err
+	})
+	return out, err
+}
+
+// transitionLocked is Transition for a caller that holds the records lock.
+func transitionLocked(dataDir, id, from, to string, now time.Time, set func(*Request) error) (Record, error) {
 	if !ValidRequestID(id) {
 		return Record{}, fmt.Errorf("%q is not a request id", id)
 	}
 	if from != to && !MoveAllowed(from, to) {
 		return Record{}, fmt.Errorf("%w: %s to %s", ErrMoveRefused, stateName(from), to)
 	}
-	release, err := lockRecords(dataDir)
-	if err != nil {
-		return Record{}, err
-	}
-	defer release()
 	dir := RequestsDir(dataDir)
 	if err := ensureDir(dataDir, dir); err != nil {
 		return Record{}, err

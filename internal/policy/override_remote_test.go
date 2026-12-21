@@ -15,12 +15,15 @@ import (
 
 const remoteID = "0123456789abcdef0123456789abcdef"
 
-// fakeRemote is a RemoteTokens that allows the one token whose bytes are good.
+// fakeRemote is a RemoteTokens that allows the one token whose bytes are good. Its records name remoteID (or none).
 type fakeRemote struct {
 	good          []byte
 	checks, spent atomic.Int32
 	spendErr      error
+	noRecord      bool
 }
+
+func (f *fakeRemote) Lookup(time.Time) (string, bool) { return remoteID, !f.noRecord }
 
 func (f *fakeRemote) Check(raw []byte, _ []policy.Finding, _ time.Time) (string, error) {
 	f.checks.Add(1)
@@ -119,22 +122,35 @@ func TestRemoteTokenAllowsOnceThroughItsChecker(t *testing.T) {
 	}
 }
 
-// At most MaxRemoteTokens files are read per decision, and a link or an oversized file is never read.
-func TestRemoteTokensReadIsBounded(t *testing.T) {
+// Only the token of the request the records name is read (review S6): junk token files that sort before it are
+// never read and cannot starve it, nothing is read when the records name none, and an oversized file is never read.
+func TestRemoteTokensReadIsTheRequestsOwn(t *testing.T) {
 	dir := t.TempDir()
-	fr := &fakeRemote{good: []byte("good")}
-	for i := range policy.MaxRemoteTokens + 4 {
-		name := policy.RemoteTokenPrefix + strings.Repeat(string(rune('a'+i)), 32) + ".json"
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("bad"), 0o600); err != nil {
+	good := []byte("good")
+	fr := &fakeRemote{good: good}
+	for i := range 12 {
+		name := policy.RemoteTokenPrefix + strings.Repeat(string(rune('0'+i%10)), 32) + ".json"
+		if err := os.WriteFile(filepath.Join(dir, name), good, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	big := make([]byte, policy.MaxRemoteTokenBytes+1)
-	if err := os.WriteFile(filepath.Join(dir, policy.RemoteTokenPrefix+"0"+".json"), big, 0o600); err != nil {
+	path := filepath.Join(dir, policy.RemoteTokenPrefix+remoteID+".json")
+	if err := os.WriteFile(path, good, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	policy.Decide(remoteRequest(t, dir, fr))
-	if n := fr.checks.Load(); n > int32(policy.MaxRemoteTokens) {
-		t.Fatalf("%d tokens were checked, at most %d may be", n, policy.MaxRemoteTokens)
+	if _, denied := policy.Decide(remoteRequest(t, dir, fr)).Denied(); denied || fr.checks.Load() != 1 {
+		t.Fatalf("the request's own token beside junk: denied %v after %d checks, want allowed after 1", denied, fr.checks.Load())
+	}
+	fr.checks.Store(0)
+	fr.noRecord = true
+	if _, denied := policy.Decide(remoteRequest(t, dir, fr)).Denied(); !denied || fr.checks.Load() != 0 {
+		t.Fatalf("with no record: denied %v after %d checks, want denied after 0", denied, fr.checks.Load())
+	}
+	fr.noRecord = false
+	if err := os.WriteFile(path, make([]byte, policy.MaxRemoteTokenBytes+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, denied := policy.Decide(remoteRequest(t, dir, fr)).Denied(); !denied || fr.checks.Load() != 0 {
+		t.Fatalf("an oversized token: denied %v after %d checks", denied, fr.checks.Load())
 	}
 }

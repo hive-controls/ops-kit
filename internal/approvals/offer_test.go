@@ -27,6 +27,17 @@ func armedInput() Input {
 	}
 }
 
+// armedDir is a data folder where phone approval was switched on: it holds a fresh limits file (EnsureLimits, as
+// WriteTrust writes it).
+func armedDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if _, err := EnsureLimits(dir, testNow); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func TestCheckEveryReason(t *testing.T) {
 	if reason, ok := Check(armedInput(), Local{}); !ok {
 		t.Fatalf("the armed input is not offered: %s", reason)
@@ -67,6 +78,7 @@ func TestCheckEveryReason(t *testing.T) {
 		{"hourly limit", func(*Input) {}, Local{RequestedLastHour: 10}, "10 requests an hour"},
 		{"lower hourly limit", func(in *Input) { in.Trust.MaxPerHour = 2 }, Local{RequestedLastHour: 2}, "2 requests an hour"},
 		{"cooldown", func(*Input) {}, Local{CooledUntil: testNow.Add(time.Minute)}, "refused at 11:46 UTC"},
+		{"cooldown list full", func(*Input) {}, Local{FullUntil: testNow.Add(time.Minute)}, "nothing is offered before 12:01 UTC"},
 		{"no override printable: key ends in a backslash", func(in *Input) {
 			in.Trust.Rules = append(in.Trust.Rules, "destructive-fs")
 			in.Findings = append(in.Findings, policy.Finding{RuleID: "destructive-fs", ActionKey: `rm-rf:C:\`, ScopeRoot: "/work/repo"})
@@ -137,7 +149,7 @@ func TestOfferWritesNothingUnlessArmed(t *testing.T) {
 }
 
 func TestOfferWritesOneRequestAndReusesIt(t *testing.T) {
-	dir := t.TempDir()
+	dir := armedDir(t)
 	in := armedInput()
 	out := Offer(dir, in)
 	if !out.Offered || out.Request == nil || out.Reused {
@@ -218,15 +230,16 @@ func mustHex(t *testing.T, s string) []byte {
 	return b
 }
 
-// N15: the hourly limit and the refusal cooldown, read from the machine's own log.
+// N15: the hourly limit and the refusal cooldown, read from the machine's limits file.
 func TestOfferRateLimitAndCooldown(t *testing.T) {
-	dir := t.TempDir()
+	dir := armedDir(t)
 	in := armedInput()
+	var lim Limits
 	for i := 0; i < DefaultMaxPerHour; i++ {
-		if err := appendAudit(dir, AuditEvent{At: testNow.Add(-time.Duration(i) * time.Minute).Format(time.RFC3339), Event: "requested"}); err != nil {
-			t.Fatal(err)
-		}
+		id, _, _ := randomHex(16)
+		lim.Requested = append(lim.Requested, RequestedAt{RequestID: id, At: testNow.Add(-time.Duration(i) * time.Minute).Format(time.RFC3339)})
 	}
+	writeLimitsForTest(t, dir, lim, testNow)
 	if out := Offer(dir, in); out.Offered || !strings.Contains(out.Reason, "requests an hour") {
 		t.Fatalf("over the hourly limit: %+v", out)
 	}
@@ -257,19 +270,32 @@ func TestOfferRateLimitAndCooldown(t *testing.T) {
 	}
 }
 
-// A log line that does not parse, or a request file that is not one, offers nothing.
+// A limits file that is missing, does not parse or holds what it may not, or a request file that is not one,
+// offers nothing (ruling 2: never read as "no limits").
 func TestOfferFailsClosedOnBrokenRecords(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.MkdirAll(Dir(dir), 0o700); err != nil {
-		t.Fatal(err)
+	if o := Offer(t.TempDir(), armedInput()); o.Offered || !strings.Contains(o.Reason, LimitsFileName+" is missing") {
+		t.Fatalf("no limits file: %+v", o)
 	}
-	if err := os.WriteFile(AuditPath(dir), []byte("{not json\n"), 0o600); err != nil {
-		t.Fatal(err)
+	for name, body := range map[string]string{
+		"not json":       "{not json\n",
+		"unknown key":    `{"version":1,"requested":[],"cooldowns":[],"x":1}`,
+		"other version":  `{"version":2,"requested":[],"cooldowns":[]}`,
+		"bad cooldown":   `{"version":1,"requested":[],"cooldowns":[{"key":"k","until":"2026-12-20T12:00:00Z"}]}`,
+		"too many":       `{"version":1,"requested":[` + strings.Repeat(`{"request_id":"0123456789abcdef0123456789abcdef","at":"2026-12-20T12:00:00Z"},`, MaxPerHourCeiling) + `{"request_id":"0123456789abcdef0123456789abcdef","at":"2026-12-20T12:00:00Z"}],"cooldowns":[]}`,
+		"bad request id": `{"version":1,"requested":[{"request_id":"../x","at":"2026-12-20T12:00:00Z"}],"cooldowns":[]}`,
+	} {
+		dir := armedDir(t)
+		if err := os.WriteFile(LimitsPath(dir), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if o := Offer(dir, armedInput()); o.Offered || !strings.Contains(o.Reason, "cannot be read") {
+			t.Errorf("%s: %+v", name, o)
+		}
+		if names := readInbox(t, dir); len(names) != 0 {
+			t.Errorf("%s: a request was written: %v", name, names)
+		}
 	}
-	if o := Offer(dir, armedInput()); o.Offered || !strings.Contains(o.Reason, "cannot be read") {
-		t.Fatalf("broken log: %+v", o)
-	}
-	dir = t.TempDir()
+	dir := armedDir(t)
 	if err := os.MkdirAll(InboxDir(dir), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -297,7 +323,7 @@ func TestLineAbsentIsEmpty(t *testing.T) {
 }
 
 func TestWaitAndRecords(t *testing.T) {
-	dir := t.TempDir()
+	dir := armedDir(t)
 	out := Offer(dir, armedInput())
 	if !out.Offered {
 		t.Fatal(out.Reason)

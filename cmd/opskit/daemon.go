@@ -92,14 +92,8 @@ func runDaemonRun(args []string, stdout, stderr io.Writer) (code int) {
 	// --json only shapes the --check summary; a running daemon prints no envelope.
 	env.bind(*jsonOut && *checkOnly)
 
-	// A Windows task has no environment of its own, so it names the folders as
-	// flags. They go into this process's environment, where the launchd and
-	// systemd units put them, so everything the daemon starts sees them too.
-	for key, val := range map[string]string{"OPSKIT_DATA_DIR": *dataDirFlag, "OPSKIT_CONFIG_DIR": *configDirFlag} {
-		if strings.TrimSpace(val) == "" {
-			continue
-		}
-		if err := os.Setenv(key, val); err != nil {
+	for _, kv := range daemonEnvironment(*dataDirFlag, *configDirFlag) {
+		if err := os.Setenv(kv[0], kv[1]); err != nil {
 			fmt.Fprintf(stderr, "opskit daemon: %v\n", err)
 			return 1
 		}
@@ -158,13 +152,6 @@ func runDaemonRun(args []string, stdout, stderr io.Writer) (code int) {
 	binSHA := daemon.CurrentBinarySHA256()
 	updateCheckDisabled := loadDaemonUpdateCheckDisabled(resolver)
 
-	// Every harness session the daemon launches (a session start or a relay turn) inherits this mark, and the hook
-	// never offers phone approval in such a session (ADR-0008, owner decision O4).
-	if err := os.Setenv(approvals.DaemonSessionEnv, "1"); err != nil {
-		fmt.Fprintf(stderr, "opskit daemon: %v\n", err)
-		return 1
-	}
-
 	opts, _ := shippedDaemonOptions(shippedDaemonInput{
 		DataDir: dataDir, HomeDir: homeDir, ConfigDir: cfgDir, MachineID: cpCfg.MachineID, Label: cpCfg.Label,
 		BinaryPath: binPath, BinarySHA256: binSHA, Cockpit: cpClient, Memory: memStore, Messages: msgStore,
@@ -187,6 +174,23 @@ func runDaemonRun(args []string, stdout, stderr io.Writer) (code int) {
 		return 1
 	}
 	return 0
+}
+
+// daemonEnvironment is what `opskit daemon run` puts into its own environment before it starts anything, in order;
+// every process it starts inherits it.
+//   - A Windows task has no environment of its own, so it names the folders as flags. They go into this process's
+//     environment, where the launchd and systemd units put them, so everything the daemon starts sees them too.
+//   - The session mark: every harness session the daemon launches (a session start or a relay turn) inherits it,
+//     and the hook never offers phone approval in such a session (ADR-0008, owner decision O4; SECURITY.md says
+//     what it does not cover).
+func daemonEnvironment(dataDirFlag, configDirFlag string) [][2]string {
+	var out [][2]string
+	for _, kv := range [][2]string{{"OPSKIT_DATA_DIR", dataDirFlag}, {"OPSKIT_CONFIG_DIR", configDirFlag}} {
+		if strings.TrimSpace(kv[1]) != "" {
+			out = append(out, kv)
+		}
+	}
+	return append(out, [2]string{approvals.DaemonSessionEnv, "1"})
 }
 
 func runDaemonInstall(args []string, stdout, stderr io.Writer) (code int) {
