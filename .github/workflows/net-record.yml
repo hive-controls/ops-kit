@@ -1,0 +1,132 @@
+name: Record floor net (do not merge)
+
+# Throwaway: records main's floor net at f1cf13a on Linux and macOS with the generator of fix/floor-refusals,
+# checks the branch against it, breaks fixes of the branch to name the tests that catch each, and times large
+# PowerShell texts with many "\" on both trees. Not for merging.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+env:
+  NET_COMMIT: f1cf13a12d093e8229f72252da2ba992ac2586c2
+
+jobs:
+  net:
+    name: Net, breaks, timing (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      OPSKIT_CONFIG_DIR: ${{ runner.temp }}/oc
+      OPSKIT_DATA_DIR: ${{ runner.temp }}/od
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Make a checkout of the net's commit and copy the generator in
+        shell: bash
+        run: |
+          set -euo pipefail
+          m="$RUNNER_TEMP/main"
+          git worktree add -q --detach "$m" "$NET_COMMIT"
+          mkdir -p "$m/internal/policy/testdata/net"
+          cp internal/policy/net_gen_test.go "$m/internal/policy/"
+          cp internal/policy/testdata/net/sources.jsonl "$m/internal/policy/testdata/net/"
+          cd "$m"
+          echo "HEAD: $(git rev-parse HEAD)"
+          test "$(git rev-parse HEAD)" = "$NET_COMMIT"
+          echo "git status (only the two copied files):"
+          git status --porcelain --untracked-files=all
+          echo "policy, paths and hookrt code against $NET_COMMIT (must be empty):"
+          d=$(git diff --stat "$NET_COMMIT" -- internal/policy internal/paths internal/hookrt ':(exclude)*_test.go' ':(exclude)**/testdata/**')
+          echo "$d"
+          test -z "$d"
+      - name: Generate the net twice and compare
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/main"
+          for n in 1 2; do
+            OPSKIT_NET_GENERATE="$RUNNER_TEMP/net$n" go test -count=1 -run TestGenerateRecordedNet -v -timeout 30m ./internal/policy/ | tail -3
+          done
+          f="net_$(go env GOOS).jsonl.gz"
+          cmp "$RUNNER_TEMP/net1/$f" "$RUNNER_TEMP/net2/$f"
+          shasum -a 256 "$RUNNER_TEMP/net1/$f" "$RUNNER_TEMP/net2/$f"
+          ls -l "$RUNNER_TEMP/net1/$f"
+      - name: Upload the net
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: net-${{ matrix.os }}
+          path: ${{ runner.temp }}/net1/
+          if-no-files-found: error
+      - name: Rows of the M1 and M2 texts in the net
+        shell: bash
+        run: |
+          set -euo pipefail
+          f="$RUNNER_TEMP/net1/net_$(go env GOOS).jsonl.gz"
+          gzip -dc "$f" | head -1
+          gzip -dc "$f" | grep -F -e "\"git --config-env -c 'core.hooksPath=/tmp/h' status\"" \
+            -e "\"git --config-env -c'core.hooksPath=/tmp/h' status\"" -e "\"git --config-env config 'core.hooksPath' '/tmp/h'\"" \
+            -e "\"git --config-env -C . -c 'core.hooksPath=/tmp/h' status\"" \
+            -e "\"git -C . --config-env -c 'core.hooksPath=/tmp/h' push origin feature\"" \
+            -e '"/bin/rm -rf '"'"'<ROOT>/x\\y/../data'"'"'"' -e '"/bin/cp evil '"'"'<ROOT>/x\\y/../data/trusted-hooks.json'"'"'"' \
+            -e '"/bin/rm -rf '"'"'<ROOT>/repo/x\\y/../.git'"'"'"' -e '"/bin/rm -rf '"'"'<ROOT>/a\\b/'"'"'"' \
+            -e '"/bin/rm -rf '"'"'..\\data'"'"'"'
+          echo "rows holding mklink: $(gzip -dc "$f" | grep -c mklink)"
+      - name: Check the branch against the net
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp "$RUNNER_TEMP"/net1/net_*.jsonl.gz internal/policy/testdata/net/
+          go test -count=1 ./internal/policy/ ./internal/paths/ ./internal/hookrt/
+          go test -count=1 -run 'TestRecordedNet$|TestPowerShellBackslash' -v ./internal/policy/ | grep -E '^(=== RUN|--- |    net_test)' | head -20
+      - name: Break each fix once and name the tests that fail
+        shell: bash
+        run: |
+          set +e -uo pipefail # a caught break makes go test fail: that must not end the script
+          survived=0
+          brk() {
+            name=$1 file=$2 expr=$3
+            cp "$file" "$RUNNER_TEMP/orig"
+            perl -0pi -e "$expr" "$file"
+            if cmp -s "$file" "$RUNNER_TEMP/orig"; then echo "BREAK $name: NOT APPLIED"; survived=1; return; fi
+            out=$(go test -count=1 ./internal/policy/ ./internal/paths/ 2>&1)
+            cp "$RUNNER_TEMP/orig" "$file"
+            fails=$(echo "$out" | grep -E '^\s*--- FAIL' | sed 's/ (.*//' | sort -u | tr '\n' ' ')
+            losses=$(echo "$out" | grep -cE 'net_test.go:[0-9]+: (bash|powershell|write) ')
+            more=$(echo "$out" | grep -oE '\.\.\. and [0-9]+ more' | head -1)
+            if [ -z "$fails" ]; then echo "BREAK $name: SURVIVED"; survived=1; else echo "BREAK $name: CAUGHT by $fails (net rows shown: $losses $more)"; fi
+            echo "$out" | grep -E 'TestPowerShellBackslashHasBothReadings|floor_refusals_test.go' | head -12
+          }
+          brk second-reading-off internal/policy/guardfiles.go 's/return \[\]string\{p, strings\.ReplaceAll\(p, `\\`, "\/"\)\}/return []string{p}/'
+          brk first-reading-off internal/policy/guardfiles.go 's/return \[\]string\{p, strings\.ReplaceAll\(p, `\\`, "\/"\)\}/return []string{strings.ReplaceAll(p, `\\`, "\/")}/'
+          brk psspell-never-set internal/policy/powershell_judge.go 's/s\.psSpell = true/s.psSpell = false/'
+          brk judgewrite-one-reading internal/policy/guardfiles.go 's/for _, p := range s\.pathReadings\(w\.path\) \{/for _, p := range []string{w.path} {/'
+          brk judgeread-one-reading internal/policy/guardfiles.go 's/for _, r := range s\.pathReadings\(p\) \{\n\t\tif what, ok := s\.judgeReadAs/for _, r := range []string{p} {\n\t\tif what, ok := s.judgeReadAs/'
+          brk glob-one-reading internal/policy/guardfiles.go 's/readings := s\.pathReadings\(word\)/readings := []string{word}/'
+          brk delete-one-reading internal/policy/rules.go 's/for _, r := range s\.pathReadings\(target\) \{/for _, r := range []string{target} {/'
+          brk cd-one-reading internal/policy/guardfiles.go 's/for _, t := range s\.pathReadings\(target\) \{/for _, t := range []string{target} {/'
+          brk m1-undone internal/policy/rules.go 's/if strings\.HasPrefix\(kv, "-"\) \|\| !strings\.Contains\(kv, "="\) \{/if false {/'
+          brk g-not-dropped internal/policy/rules.go "s/\(rest\[i\+1\] == 'G' \|\| rest\[i\+1\] == 'V'\)/false/"
+          git diff --exit-code -- '*.go'
+          exit $survived
+      - name: Time large PowerShell texts with many "\" on both trees
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp internal/policy/zz_timing_test.go "$RUNNER_TEMP/main/internal/policy/"
+          for tree in "$RUNNER_TEMP/main" "$PWD"; do
+            echo "== $(git -C "$tree" rev-parse --short HEAD)"
+            (cd "$tree" && OPSKIT_TIMING=1 go test -count=1 -run TestZZTimeBackslashTexts -v -timeout 20m ./internal/policy/ | grep TIMING)
+          done
