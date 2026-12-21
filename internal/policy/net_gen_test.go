@@ -61,7 +61,7 @@ type netRow struct {
 	Results []netResult `json:"x"`
 }
 
-// netLayout is the folder every text is read in: <ROOT> holds the data directory "data" (the guard's files, the
+// netLayout is the folder every text is read in, and the process's working folder until the test ends: <ROOT> holds the data directory "data" (the guard's files, the
 // approvals folder), the repository "repo" (the call's working folder) and "home" (the home folder while the net
 // is read, so that "~" is the same place on every machine). It returns the root as the file system spells it.
 func netLayout(t *testing.T) string {
@@ -86,6 +86,9 @@ func netLayout(t *testing.T) string {
 			t.Fatal(err)
 		}
 	}
+	// The process works in the layout while the net is read, so that a path rooted without a drive ("/*" on
+	// Windows) names the layout's drive on every machine, not the drive the test was started from.
+	t.Chdir(root)
 	// The home folder is the layout's while the net is read (not with t.Setenv: the rows are read in parallel).
 	for _, v := range []string{"HOME", "USERPROFILE"} {
 		old, had := os.LookupEnv(v)
@@ -471,8 +474,8 @@ func TestGenerateRecordedNet(t *testing.T) {
 			t.Fatalf("a tracked file is changed (%q): the net must be main's code as committed", line)
 		}
 	}
+	texts := netTexts(t) // before netLayout, which leaves the package folder
 	root := netLayout(t)
-	texts := netTexts(t)
 	if err := os.MkdirAll(out, 0o700); err != nil {
 		t.Fatal(err)
 	}
