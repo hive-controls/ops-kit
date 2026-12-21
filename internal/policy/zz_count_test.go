@@ -50,6 +50,9 @@ func TestZZCountNewRows(t *testing.T) {
 		for i, m := range netModes[:2] {
 			now := netRead(m, r.Text, root)
 			n[k{g, m, r.Results[i].Decision, now.Decision}]++
+			if strings.HasPrefix(g, "links: repository") && r.Results[i].Decision == "allow" && now.Decision != "allow" {
+				t.Logf("NEWDENY-CONTROL %s | %s | %s", m, r.Text, now.Rule)
+			}
 		}
 	}
 	for key, c := range n {

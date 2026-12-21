@@ -100,7 +100,7 @@ jobs:
           # Each job holds only its own system's new net, so the test that reads all three is skipped here.
           go test -count=1 -skip 'TestRecordedNetsArePresent$' ./internal/policy/ ./internal/paths/ ./internal/hookrt/
           go test -count=1 -run 'TestRecordedNet$|TestPowerShellBackslash' -v ./internal/policy/ | grep -E '^(=== RUN|--- |    net_test)' | head -20
-          OPSKIT_COUNT=1 go test -count=1 -run TestZZCountNewRows -v ./internal/policy/ | grep -o 'COUNT .*' | sort
+          OPSKIT_COUNT=1 go test -count=1 -run TestZZCountNewRows -v ./internal/policy/ | grep -oE '(COUNT|NEWDENY-CONTROL) .*' | sort
       - name: Break each fix once and name the tests that fail
         shell: bash
         run: |
@@ -116,6 +116,7 @@ jobs:
             fails=$(echo "$out" | grep -E '^\s*--- FAIL' | sed 's/ (.*//' | sort -u | tr '\n' ' ')
             losses=$(echo "$out" | grep -cE 'net_test.go:[0-9]+: (bash|powershell|write) ')
             more=$(echo "$out" | grep -oE '\.\.\. and [0-9]+ more' | head -1)
+            if echo "$out" | grep -qE 'build failed|setup failed|\[build failed\]'; then echo "BREAK $name: DID NOT BUILD"; echo "$out" | head -5; survived=1; return; fi
             if [ -z "$fails" ]; then echo "BREAK $name: SURVIVED"; survived=1; else echo "BREAK $name: CAUGHT by $fails (net rows shown: $losses $more)"; fi
             echo "$out" | grep -E 'TestPowerShellBackslashHasBothReadings|floor_refusals_test.go' | head -12
           }
@@ -135,7 +136,7 @@ jobs:
           brk t1-mklink-target-off internal/policy/guardfiles.go 's/out = append\(out, linkedNames\(p, link\)\.\.\.\)/_ = p/' "$all"
           brk t1-fsutil-off internal/policy/guardfiles.go 's/strings\.EqualFold\(args\[0\], "hardlink"\)/false/' "$all"
           brk t1-newitem-value-off internal/policy/powershell_judge.go 's/linkItem := name == "new-item" && psNewItemMakesLink\(words, env\)/linkItem := false && psNewItemMakesLink(words, env)/' "$all"
-          brk t1-symlink-relative-off internal/policy/guardfiles.go 's/for _, dir := range \[\]string\{path\.Dir\(l\), l\} \{/for _, dir := range []string{} {/' "$all"
+          brk t1-symlink-relative-off internal/policy/guardfiles.go 's/for _, dir := range \[\]string\{path\.Dir\(l\), l\} \{/for _, dir := range []string{l}[:0] {/' "$all"
           brk t2-overrides-folder-off internal/policy/guardfiles.go 's/\(w\.creates \|\| w\.linked \|\| !w\.expanded\) && s\.isOverridesFolder\(baseDir, p\)/false/' "$all"
           brk t2-glob-rule-off internal/policy/guardfiles.go 's/\(w\.creates \|\| w\.linked \|\| !w\.expanded\) && //' "$all"
           git diff --exit-code -- '*.go'
