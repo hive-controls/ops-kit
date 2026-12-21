@@ -86,7 +86,7 @@ func (in Input) commandInput() CommandInput {
 
 // Local is what the machine's own records say, for the checks that need them.
 type Local struct {
-	Pending           *Record   // a request still waiting, if any (at most one per machine)
+	Pending           *Record   // a request still in flight (pending, approved or applied), if any (at most one per machine)
 	RequestedLastHour int       // requests created in the last hour
 	CooledUntil       time.Time // the end of a refusal cooldown on this exact command
 }
@@ -196,7 +196,10 @@ func readLocalExcept(dataDir string, cooldownKey string, now time.Time, except s
 		return l, err
 	}
 	for i := range recs {
-		if (except == "" || recs[i].RequestID != except) && recs[i].EffectiveState(now) == StatePending {
+		// A request still in flight (waiting, approved, or approved with its token unused) is the one request of
+		// the machine: the same command is offered it again, any other waits.
+		st := recs[i].EffectiveState(now)
+		if (except == "" || recs[i].RequestID != except) && (st == StatePending || st == StateApproved || st == StateApplied) {
 			l.Pending = &recs[i]
 			break
 		}

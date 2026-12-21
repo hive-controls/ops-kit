@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hive-controls/ops-kit/cockpitapi"
@@ -40,7 +41,7 @@ type approvalsLoop struct {
 	tick          time.Duration
 	wake          chan struct{}
 
-	pullWoken   bool
+	pullWoken   atomic.Bool
 	nextPull    time.Time
 	pullBackoff time.Duration
 	retryAt     map[string]time.Time
@@ -65,10 +66,14 @@ func newApprovalsLoop(opts Options, homeDir string) *approvalsLoop {
 	}
 }
 
-func (d *Daemon) signalApprovals() {
+func (d *Daemon) signalApprovals() { d.WakeApprovals() }
+
+// WakeApprovals makes the next pass pull the decided requests at once, as the Cockpit's approvals wake does.
+func (d *Daemon) WakeApprovals() {
 	if d.approvals == nil {
 		return
 	}
+	d.approvals.pullWoken.Store(true)
 	select {
 	case d.approvals.wake <- struct{}{}:
 	default:
@@ -85,9 +90,6 @@ func (d *Daemon) runApprovalsLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-a.wake:
-			a.mu.Lock()
-			a.pullWoken = true
-			a.mu.Unlock()
 		case <-t.C:
 		}
 		d.RunApprovalsPass(ctx)
@@ -154,8 +156,7 @@ func (d *Daemon) RunApprovalsPass(ctx context.Context) {
 			d.reportIfDue(ctx, rec, d.now())
 		}
 	}
-	if a.pullWoken || !now.Before(a.nextPull) {
-		a.pullWoken = false
+	if a.pullWoken.Swap(false) || !now.Before(a.nextPull) {
 		d.pullApprovals(ctx, t)
 	}
 	if now.Sub(a.lastPrune) >= approvalsPruneEvery {
