@@ -198,13 +198,46 @@ func (s *scan) stop() bool { return s.extra && (s.x.refuse || s.overBudget) }
 // addedWrite judges a write in the added phase, once per path and state; an operand it could not resolve in full,
 // or could not judge at all, refuses the call.
 func (s *scan) addedWrite(baseDir string, w written) (string, bool) {
+	return s.judged(s.writeKey(baseDir, w), true, func() (string, bool) { return s.judgeWrite(baseDir, w) })
+}
+
+// writeKey is the judged memo's key for a write judged in the added phase.
+func (s *scan) writeKey(baseDir string, w written) judgedKey {
 	var kind uint8 = 1 << 5
 	for i, f := range []bool{w.linked, w.makes, w.into, w.creates, w.expanded} {
 		if f {
 			kind |= 1 << i
 		}
 	}
-	return s.judged(s.key(kind, baseDir, w.path), true, func() (string, bool) { return s.judgeWrite(baseDir, w) })
+	return s.key(kind, baseDir, w.path)
+}
+
+// overCap reports, before any of them is judged, that the paths one command leaves to judge (each write, and each
+// guard-named read, not judged before in the call) would pass addedMaxPaths, and marks the call for refusal: the
+// refusal the cap would give after the work, given before it.
+func (s *scan) overCap(baseDir string, ws []written, reads []string) bool {
+	x := s.x
+	left := addedMaxPaths - x.paths
+	seen := map[judgedKey]bool{}
+	over := func(k judgedKey) bool {
+		if _, done := x.judged[k]; !done {
+			seen[k] = true
+		}
+		return len(seen) > left
+	}
+	for _, w := range ws {
+		if over(s.writeKey(baseDir, w)) {
+			x.refuse = true
+			return true
+		}
+	}
+	for _, p := range reads {
+		if readNamesGuard(p) && over(s.key(1<<6, baseDir, p)) {
+			x.refuse = true
+			return true
+		}
+	}
+	return false
 }
 
 // addedRead judges a read in the added phase. Only a guard-named operand reads a guard file (judgeReadAs): any other
