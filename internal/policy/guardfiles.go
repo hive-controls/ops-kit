@@ -699,9 +699,7 @@ func (s *scan) globOne(baseDir, alt string) ([]string, bool) {
 	if len(matches) > 4096 {
 		matches = matches[:4096]
 	}
-	if !s.extra {
-		s.phase().globs[pattern] = matches
-	}
+	s.phase().globs[pattern] = matches // the added phase's own listings (a second reading's) are kept too
 	return matches, true
 }
 
@@ -744,7 +742,7 @@ func (s *scan) writes(norm string, args []string, baseDir string) []written {
 		second = append(second, sec...)
 	}
 	var ops, opsSecond []string // the operands in main's reading, and the names only their second reading's glob listed
-	opsWritten, links, removes := false, false, false
+	opsWritten, links, removes, moves := false, false, false, false
 	listed := map[string]bool{} // names a glob listed, so the word as written did not name them
 	targetDir, destination := "", ""
 	flagsDone := false
@@ -819,7 +817,7 @@ func (s *scan) writes(norm string, args []string, baseDir string) []written {
 		if dest != "" {
 			out = append(out, s.placed(norm, baseDir, dest, srcs, targetDir != "")...)
 		}
-		opsWritten = true
+		opsWritten, moves = true, move
 		if !s.extra {
 			break
 		}
@@ -936,10 +934,13 @@ func (s *scan) writes(norm string, args []string, baseDir string) []written {
 	if opsWritten { // the operands' second names: only a command that writes its operands writes them
 		second = append(opsSecond, second...)
 	}
-	// A name only the second reading's glob listed is judged as removed or moved away, as written to (unless the command
-	// only removes), and for a link as linked; it never takes main's destination's place.
+	// A name only the second reading's glob listed is judged as removed or moved away (by a command that removes or
+	// moves), as written to (unless the command only removes), and for a link as linked; it never takes main's
+	// destination's place.
 	for _, n := range second {
-		out = append(out, written{path: n, expanded: true, second: true})
+		if removes || moves {
+			out = append(out, written{path: n, expanded: true, second: true})
+		}
 		if !removes {
 			out = append(out, written{path: n, creates: true, expanded: true, second: true})
 		}
@@ -1114,29 +1115,10 @@ func (s *scan) guardArgs(norm string, args []string, baseDir string) {
 		return
 	}
 	ws := s.writes(norm, args, baseDir)
-	for _, w := range ws {
-		if w.linked {
-			continue
-		}
-		if what, ok := s.addedWrite(baseDir, w); ok {
-			finding("writes", what, w.path)
-			return
-		} else if s.stop() {
-			return
-		}
-	}
 	reads := append(append([]string(nil), args...), targets...)
 	for _, w := range ws {
 		if w.second {
 			reads = append(reads, w.path)
-		}
-	}
-	for _, a := range reads {
-		if what, ok := s.addedRead(baseDir, a); ok {
-			finding("reads", what, a)
-			return
-		} else if s.stop() {
-			return
 		}
 	}
 	firstOp := ""
@@ -1154,6 +1136,28 @@ func (s *scan) guardArgs(norm string, args []string, baseDir string) {
 		}
 		for _, p := range second {
 			ws = append(ws, written{path: p, creates: true, linked: true, expanded: true, second: true})
+		}
+	}
+	if s.overCap(baseDir, ws, reads) {
+		return
+	}
+	for _, w := range ws {
+		if w.linked {
+			continue
+		}
+		if what, ok := s.addedWrite(baseDir, w); ok {
+			finding("writes", what, w.path)
+			return
+		} else if s.stop() {
+			return
+		}
+	}
+	for _, a := range reads {
+		if what, ok := s.addedRead(baseDir, a); ok {
+			finding("reads", what, a)
+			return
+		} else if s.stop() {
+			return
 		}
 	}
 	for _, w := range ws {

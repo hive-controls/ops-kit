@@ -79,8 +79,11 @@ func TestAddedPhaseJudgesEachPathOnceAndAtMostTheCap(t *testing.T) {
 		{"mklink", DialectBash, "mklink /J a " + globs, n + 2, false},
 		// ln -s into build: each new name build/<name>, and each listed name, linked.
 		{"ln -s", DialectBash, "ln -s " + globs + "build", 2*n + 1, false},
-		// More distinct writes than the cap: judged up to it, then refused.
-		{"over the cap", DialectBash, "rm -f " + strings.Join(over, " "), addedMaxPaths, true},
+		// More distinct writes than the cap: refused before any is judged.
+		{"over the cap", DialectBash, "rm -f " + strings.Join(over, " "), 0, true},
+		// The cap is the call's: a second command whose new paths pass what the first left is refused before it is
+		// judged, after the first was judged in full.
+		{"over the cap in two", DialectBash, "rm -f " + strings.Join(over[:5000], " ") + "; rm -f " + strings.Join(over[5000:], " "), 5000, true},
 	} {
 		s := addedScan(c.d, c.cmd, repo, data)
 		if s.x == nil {
