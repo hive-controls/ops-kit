@@ -45,7 +45,7 @@ The floor is **not a sandbox**. It does not stop a determined human, and it does
 3. **Calls that never reach the hook.** Tools the harness does not send to the hook (`opskit doctor` lists, per harness, which tools reach it), harnesses without hook support (the README marks several as diagnostic or experimental), and hooks you or a profile have turned off.
 4. **Failure of the hook itself.** What happens when a hook times out or crashes depends on the harness, and in some of them the tool call proceeds. `opskit doctor` reports hook state; do not read a green check as a guarantee.
 5. **Anything outside an agent tool call**, and anything that already runs with your own operating-system rights, including your shell start-up files.
-6. **Shell constructs not analysed.** The current analyser allows some shell text it cannot parse or does not recognise, unless a keyword check fires. ADR-0009 planned a walk that asks or denies on anything it does not understand; built and measured, it would ask too often, so it was dropped and today's reading stays, with small fixes. So a plainly written harmful command is the case the floor is built for, and a cleverly written one may pass. PowerShell is read by opskit's own reader: what it does not read is only checked for protected names. [Details](#details-powershell-limit-6).
+6. **Shell constructs not analysed.** The current analyser allows some shell text it cannot parse or does not recognise, unless a keyword check fires. ADR-0009 planned a walk that asks or denies on anything it does not understand; built and measured, it would ask too often, so it was dropped and today's reading stays, with small fixes. So a plainly written harmful command is the case the floor is built for, and a cleverly written one may pass. PowerShell is read by opskit's own reader: what it does not read is only checked for protected names. The floor reads only the text, never the repository's state, so a push whose destination is not in the text (`git push`, `git push origin`, `git push origin HEAD` while a protected branch is checked out) is not refused as a direct push to a protected branch. [Details](#details-powershell-limit-6).
 7. **A repository can ask to switch most rules off, and an agent can write that request.** The repository's own `.opskit.yaml` can switch off most destructive-command rules, allow direct pushes to a protected branch and turn git-gate off. Each takes effect only after a person approves exactly that setting at a terminal; until then it is ignored. A person who approves without reading the file approves whatever an agent wrote into it. [Details](#details-repository-settings-limit-7).
 8. **Secret reads through the shell are caught for a fixed list of commands.** `cat .env` and `Get-Content .env` are denied, but `sort .env` or `cut -d= -f1 .env` is allowed, because those commands are not on the list. A secret kept under an ordinary name is not seen. [Details](#details-secret-reads-limit-8).
 9. **The guard's files are protected for a fixed list of writer commands.** A command that is not on the list, and any program that writes files itself, can still change the override tokens, the trust ledgers, the phone-approval files and the daemon token. [Details](#details-the-guards-files-limit-9).
@@ -160,6 +160,23 @@ Each command it reads meets the same rules as a bash command. A download kept in
 - A word split across lines by a backtick.
 - Text run through `wsl`, and scripts run with `-File` or `& .\script.ps1` (limit 1).
 
+### Details: git commands (limit 6)
+
+**How it decides.** The floor reads a git command line: its global options (`-c`, `-C`, `--git-dir`), its subcommand and that subcommand's options. A long option counts in any shortened form git accepts (`--forc`), and a one-letter option counts inside a group of them (`-uf`). An `ext::` URL runs a program, so it is judged as that program's command line in three places: as an argument (a remote, a clone source) or an option's value (`git archive --remote=ext::…`, `git push --repo=ext::…`); as the value of a `-c` or `git config` setting; and as the base of a `url.<base>.insteadOf` or `url.<base>.pushInsteadOf` setting made with `-c`, `--config-env` or `git config`. A word of the URL that starts with `%G` or `%V` is not passed to the program, as git documents it (git-remote-ext), so it is left out of the command line judged. `core.hooksPath` is refused by its name alone, also with `--config-env`, where the value is not in the text. `--config-env` written as its own word takes the next word as its setting only when that word is not an option and holds a `=`.
+
+**Not covered.** The floor never reads the repository's state, its config, the user's or system config, or the environment.
+
+- A push whose destination is not in the text ([limit 6](#limits)).
+- A force push set up outside the command line:
+  - by config in the repository, the user's or system config, or the environment (`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_PARAMETERS`);
+  - by `--config-env=remote.<name>.push=...`, or `-c remote.<name>.mirror` with no `=`;
+  - by `git remote add --mirror=push`, or by an alias that pushes (`git config alias.p 'push --force'`, then `git p`).
+- `git send-pack --force`.
+- A global option with a value the floor does not know: it shifts which word is read as the subcommand.
+- A program git runs from an option or setting: `--upload-pack`, `clone -u`, `--receive-pack`, `push --exec`, `remote.<name>.uploadpack`, `core.gitProxy`, `GIT_SSH`, `core.fsmonitor`, `diff.<driver>.textconv`, `filter.<driver>.clean` and `smudge`, and `gpg.program`.
+- An `ext::` URL or `insteadOf` rewrite that comes from config or the environment, or from a subcommand's own `-c` or `--config` (`git clone -c 'url.ext::….insteadOf=…'`).
+- Working-tree commands that can discard changes: `git checkout <path>` without `--`, `git checkout-index -f`, and `git read-tree --reset` with `-u` grouped with other letters (`-vu`). `git rm -f` is allowed: it deletes no more than `rm -rf` of the same files, which is allowed too. `git branch -f` and `-M` on a protected branch are allowed: the remote keeps its history.
+
 ### Details: protected delete targets
 
 **What is protected** (rule `destructive-fs`). The same list holds for bash, PowerShell and `cmd /c` text. A recursive delete (`rm -r`, `Remove-Item -Recurse`, `rd /s`, and a `Get-ChildItem` listing piped on), or `find -delete`, may not reach:
@@ -172,7 +189,7 @@ Each command it reads meets the same rules as a bash command. A download kept in
 
 What an ordinary user owns under a system folder stays deletable: anything inside `/usr/local`, `/var/tmp`, `/var/folders`, `/var/home`, `/dev/shm`, their `/private/var` forms on macOS, and `C:\Windows\Temp` (the folder itself is protected). `/opt/<name>` and `/tmp/<name>` are not protected either.
 
-**How it decides.** A target is judged as written and as the path resolver resolves it: links, Windows 8.3 short names (`C:\PROGRA~1`), and the MSYS, Cygwin and WSL drive forms (`/c/Windows`) lead to the place they name. Names are compared without regard to case.
+**How it decides.** A target is judged as written and as the path resolver resolves it: links, Windows 8.3 short names (`C:\PROGRA~1`), and the MSYS, Cygwin and WSL drive forms (`/c/Windows`) lead to the place they name. Names are compared without regard to case. In PowerShell text on Linux and macOS, a path that holds `\` is judged in two readings: with `\` as part of a name, which is what a native program PowerShell runs (`/bin/rm`) gets, and with `\` as `/`, which is how PowerShell's own commands (`Remove-Item`) read it. The text does not always show which of the two gets the path, so a refusal in either reading stands: `..\data` is refused, and so is `x\y/../data` where `x\y` is a folder. On Windows `\` always separates names. The same two readings hold for the guard's files below. Before this version, Linux and macOS read such a PowerShell path only as one file name.
 
 **Not covered.** A target whose value is not known (a variable set outside the text, a command's output other than `pwd`), and a delete made by a program or script (limit 1).
 
@@ -180,7 +197,7 @@ What an ordinary user owns under a system folder stays deletable: anything insid
 
 **What is protected** (rule `override-tamper`, permanent):
 
-- the override tokens; and
+- the override tokens, and the folder they are read from itself (`~/.opskit`, or the overrides folder the hook is given): a token there is honoured whatever wrote it, so the folder may not be moved, renamed, removed, replaced or linked to. Making it where none is, and reading it, stay allowed; a repository's own `.opskit` folder is not it; and
 - in the data directory: the trust ledgers (`trusted-hooks.json`, which also holds the policy approvals of limit 7, and `trusted-lifecycle-hooks.json`), the daemon token (`daemon.token`), the phone-approval trust file (`approvals-trust.json`) and the phone-approval folder (`approvals`) with everything in it.
 
 **How it decides.** The hook works out which names a command writes, and where.
@@ -188,13 +205,21 @@ What an ordinary user owns under a system folder stays deletable: anything insid
 | Command | What counts as written |
 | --- | --- |
 | a redirection | its target |
-| `cp`, `mv`, `ln`, `install`, `rsync`, `scp`, `xcopy`, `robocopy`, and the PowerShell copy, move and rename commands | the destination: into a directory, each source under its own name; for a copied directory, its contents under their top-level names |
+| `cp`, `mv`, `ln`, `install`, `rsync`, `scp`, `xcopy`, `robocopy`, and the PowerShell copy, move and rename commands | the destination: into a directory, each source under its own name; for a copied directory, its contents under their top-level names. A `-Destination` of `Copy-Item` or `Move-Item` that is not an existing folder also counts as the item's new name, and a new name without a folder given to `Rename-Item`, `ren` or `rename` counts in the item's own folder |
+| `mklink`, with any switch (`/D`, `/H`, `/J` or none), as a word or in `cmd /c` text (the `cmd` spellings not read are under "Not covered") | the link it makes, its first word that is not a switch, and what it links to |
+| the link-making commands: `ln` (hard or `-s`), `link`, `cp -l`, `--link`, `-s` or `--symbolic-link` (also in a group such as `-al`, or a long option cut short as `cp` accepts it), `mklink`, `fsutil hardlink create`, and `New-Item -ItemType HardLink`, `Junction` or `SymbolicLink` with `-Target` or `-Value` | besides the new name, what it links to or from, in either position: a write through the new name writes it. A relative symbolic link target is also read from the link's own folder |
 | `rm`, `mv`, and the PowerShell remove commands | what they remove |
-| `tee`, `touch`, `truncate`, `dd of=`, `sed -i`, `perl -i`, `curl -o`, `wget -O`, `Invoke-WebRequest -OutFile`, and the PowerShell write commands | what they write |
+| `tee`, `touch`, `truncate`, `mkfifo`, `mknod`, `dd of=`, `sed -i`, `perl -i`, `curl -o`, `wget -O`, `Invoke-WebRequest -OutFile`, and the PowerShell write commands | what they write |
+| `mkdir` | the directory it makes, at one of these files' paths or in the `approvals` folder (it cannot replace the data directory or a folder above it) |
 | `tar -C`, `unzip -d` | the directory they extract into |
+| `find` with `-delete`, or with `-exec`, `-execdir`, `-ok` or `-okdir` running `rm`, `rmdir`, `unlink` or `shred` | each folder it starts from |
 | a file tool other than a read, list or search tool | any path it is given |
 
-Globs and braces are expanded against the working directory as the shell would. So `cp build/* dist/` is judged by what `build/` holds. A glob under a network path (a UNC path, a network drive or mount) is never listed: it is judged as written.
+Before this version, `mklink` was not read as a writer. A link was refused only where one of its words named a guard file or an override token, as a read. A junction or link at the `approvals` folder, in it, or at the data directory was allowed. So was a hard or symbolic link made from a folder of the agent's to a file of the `approvals` folder (a request's record, the limits, the machine state), through which a later write changed that file, and the overrides folder could be moved away and replaced by a folder of the agent's. Both are refused now for the plain forms in the table, and so is `New-Item … -Value` naming a guard file as a link's target, which was read as text before. What stays open is listed by class under "Not covered".
+
+Globs and braces are expanded against the working directory as the shell would. So `cp build/* dist/` is judged by what `build/` holds. A glob under a network path (a UNC path, a network drive or mount) is never listed: it is judged as written. For the overrides folder itself, a word names it when it is written as its name or with braces (`~/.opskit{,.old}`); a glob that lists it does not count (see "Not covered").
+
+**A call that names very many paths.** A path is followed through links only as far as the path resolver's limits allow in one call. The checks this version adds read every path the call writes or links, and every guard file name it reads, again after the first reading, with limits of their own: at most 8,192 paths in one call, and a time limit of 1 second. When a path cannot be followed in full within them, or the call names more paths than that, the call is refused (`analysis-budget`, permanent): as too large to read ("split it into smaller commands"), or, past the time limit, as taking too long to read in full ("split it into smaller commands, or run it yourself"). It is not allowed, and when the count alone passes the limit it is refused before the work. A link-making command counts two paths for each name, the link and what it links to. On a slow disk or a busy machine a call that names a few thousand paths can pass the time limit and be refused; split it.
 
 A write is denied when the place is known and:
 
@@ -220,6 +245,19 @@ Reading is denied only for these files in the data directory, also through a glo
 - A write of a guard file name after `cd` into the data directory in an earlier command, when the harness does not report that directory as the working directory.
 - A read of a bare name after `cd` in the same command. It is judged by its text.
 - A file name produced by command substitution or by another program.
+- A special file (a FIFO) made at the repository's `.opskit.yaml`: that file is not one of these files.
+- A link made by a script, an interpreter or another program running as the same user, rather than by a command the floor reads: it can still give a guard file or folder a second name, or replace the overrides folder (limit 1). The floor reads commands, not programs.
+- Other link-making programs (`junction`, `linkd`, `busybox ln`) and .NET calls from PowerShell (`[IO.File]::CreateSymbolicLink`).
+- The overrides folder moved or removed through a glob that lists it (`mv ~/.opsk* x`), or by a relative name after `cd ~`: only a name made in its place is judged then, and that is refused. A parent of the overrides folder or of the data directory moved away and made again (the home folder, the folder that holds the data directory): what is written into the new one by a guard file's name is refused, but the move itself is not.
+- `mklink` in `cmd` spellings the floor does not parse: switches, quoting or escapes written in ways it does not read.
+- `find` with options or programs before the delete that the floor does not read, and names piped on to a delete.
+- A hard-link copy of a folder above the data directory: its files get second names outside it.
+- `rsync --link-dest`, which can hard-link files instead of copying them.
+- Archive extraction into the home folder (`tar -C`, `unzip -d`, `Expand-Archive`): only the data directory's own folder is judged for these, not the overrides folder.
+- `git clone`, `git worktree add` and `git -C` aimed at the overrides folder: these git commands are not read as writers.
+- An item type `New-Item` gets from a computed value rather than written out: it is not read as a link (limit 6).
+- The forms after a `cd` in the same command that the rows above do not reach.
+- The token reader does not check whether the overrides folder is itself a link; only the commands that would make it one are refused.
 - Deleting a parent of the data directory, which `destructive-fs` judges, or deleting or moving the data directory by a relative name after a `cd` into its parent (`cd <data>/.. && rm -rf data`), which is not refused at all. Either deletes the approvals and the phone-approval files with it.
 
 ## Phone approval: built, off and unable to approve

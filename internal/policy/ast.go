@@ -47,7 +47,9 @@ type scan struct {
 	scopeRoot string
 	dataDir   string // machine data directory, for guardFile
 	dataDirC  string // its comparable form, once resolved
+	overrides string // the overrides folder the call's tokens are read from (Request.OverridesDir), "" when not given
 	canons    map[string]*paths.Canonicalizer
+	psSpell   bool // the text being read is PowerShell's: a path holding "\" has two readings (pathReadings)
 	cwdMoved  bool // a cd or pushd ran earlier in the call: later relative paths have no known place
 	// cwdInApprovals: a cd earlier in the call went into the approvals folder (or may have): every later write whose
 	// place is not known is refused.
@@ -69,6 +71,12 @@ type scan struct {
 
 	memo        *paths.Memo // file-system answers for this decision, shared by every path it resolves
 	memoCharged int         // the memo's lookups already charged to work
+
+	// The added phase (added.go): extra is set while it runs; x holds its queue and its own resolver.
+	extra bool
+	x     *addedPhase
+	// psLinkTargets are the link targets of the New-Item being judged (psArgInfo.linkTargets), for the added phase.
+	psLinkTargets []string
 
 	findings []ruleFinding
 	seen     map[string]bool
@@ -98,6 +106,9 @@ func (s *scan) addAll(fs []*ruleFinding) {
 }
 
 func (s *scan) evalShell(command string, env map[string]string, depth int, baseDir string) {
+	prevSpell := s.psSpell
+	s.psSpell = false
+	defer func() { s.psSpell = prevSpell }()
 	if depth > maxASTDepth {
 		s.add(&ruleFinding{
 			RuleID:    "indirect-shell-exec",
@@ -198,13 +209,18 @@ func (s *scan) walkStmt(stmt *syntax.Stmt, env map[string]string, depth int, bas
 // checkRedirTarget judges the target of a redirection. A word that cannot be resolved is judged by its literal
 // text for the guard's files, as an argument is; a secret file only when it resolved.
 func (s *scan) checkRedirTarget(baseDir, target string, ok bool, pos guardPosition) {
-	if what, hit := s.guardFile(baseDir, target, pos); hit {
+	found := func(what string) {
 		s.add(&ruleFinding{
 			RuleID:    ruleOverrideTamper,
 			Reason:    fmt.Sprintf("shell redirection targets %s %q", what, target),
 			ActionKey: "override-tamper:redir",
 			Guidance:  guardGuidance,
 		})
+	}
+	if what, hit := s.guardFile(baseDir, target, pos); hit {
+		found(what)
+	} else {
+		s.laterGuardFile(baseDir, target, pos, found)
 	}
 	if ok && isSecretTargetMemo(s.lookups(), baseDir, target, s.pol.ExtraSecretPaths) {
 		s.add(&ruleFinding{
