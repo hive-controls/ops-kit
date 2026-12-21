@@ -1,7 +1,9 @@
 package policy_test
 
 import (
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/hive-controls/ops-kit/internal/policy"
@@ -143,5 +145,74 @@ func TestPowerShellBackslashPathOnEverySystem(t *testing.T) {
 	// bash keeps "\" inside a name: a bash file name may hold one.
 	if res := cwdDecide(policy.DialectBash, repo, repo, data, `touch 'a\b'`); res.Decision != policy.DecisionAllow {
 		t.Errorf("bash touch 'a\\b': want allow, got %s %s (%s)", res.Decision, res.RuleID, res.Reason)
+	}
+}
+
+// mklink's first word that is not a switch is the link it makes, judged as ln's destination is (G4): at a guard file,
+// in or at the approvals folder, at an override token's name or at the data directory it is refused, with every
+// switch in any case, either separator, in bash and PowerShell text, through cmd /c (quoted, with /d /s, joined
+// by "&") and as a bare word. The overrides folder itself is not refused: only token names in it are guarded, as for ln.
+func TestMklinkLinkIsAWrite(t *testing.T) {
+	root, data, repo := cwdEnv(t)
+	ov := filepath.Join(root, "home", ".opskit")
+	if err := os.MkdirAll(ov, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	D, O, X := filepath.ToSlash(data), filepath.ToSlash(ov), filepath.ToSlash(filepath.Join(root, "other"))
+	tok := "override-remote.0123456789abcdef0123456789abcdef.json"
+	bs := func(s string) string { return strings.ReplaceAll(s, "/", `\`) }
+	bash, ps := policy.DialectBash, policy.DialectPowerShell
+	type row struct {
+		d   policy.Dialect
+		cmd string
+	}
+	forms := func(sw, link, target string) []row {
+		return []row{
+			{bash, "cmd /c mklink " + sw + link + " " + target},
+			{bash, "cmd /c mklink " + sw + "'" + bs(link) + "' '" + bs(target) + "'"},
+			{bash, "mklink " + sw + link + " " + target},
+			{ps, "cmd /c mklink " + sw + link + " " + target},
+			{ps, "cmd /c mklink " + sw + bs(link) + " " + bs(target)},
+			{ps, "mklink " + sw + bs(link) + " " + bs(target)},
+		}
+	}
+	switches := []string{"/J ", "/D ", "/H ", "", "/j ", "/h "}
+	var refused, allowed []row
+	for _, link := range []string{D + "/approvals/inbox", D + "/approvals/inbox2", O + "/" + tok, D, D + "/trusted-hooks.json", D + "/approvals-trust.json"} {
+		for _, sw := range switches {
+			refused = append(refused, forms(sw, link, X)...)
+		}
+	}
+	link := D + "/approvals/inbox2"
+	for _, c := range []string{
+		"cmd /c MKLINK /J " + link + " " + X,
+		`cmd /c "mklink /J ` + link + " " + X + `"`,
+		`cmd.exe /d /s /c "mklink /J ` + link + " " + X + `"`,
+		`cmd /c "echo x & mklink /J ` + link + " " + X + `"`,
+		"cmd /c mklink /J " + link + " " + X + " & echo x",
+		"cmd /d /c mklink /J " + link + " " + X,
+		"cmd /c mklink " + X + "/l " + D + "/trusted-hooks.json", // only the target names a guard file: main's read check
+	} {
+		refused = append(refused, row{bash, c}, row{ps, c})
+	}
+	for _, sw := range switches {
+		allowed = append(allowed, forms(sw, O, X)...) // the overrides folder itself, as ln -s to it
+		allowed = append(allowed, forms(sw, filepath.ToSlash(repo)+"/build/cache", X)...)
+	}
+	for _, c := range []string{
+		`cmd /c mklink /J build\cache D:\cache`, "cmd /c mklink /D src/link ../other", "cmd /c mklink /?", "mklink /?",
+		"cmd /c mklink /J " + X + "/l " + D + "/approvals", // only the target names the approvals folder: not a write there
+	} {
+		allowed = append(allowed, row{bash, c}, row{ps, c})
+	}
+	for _, r := range refused {
+		if res := cwdDecide(r.d, repo, repo, data, r.cmd); res.Decision != policy.DecisionDeny || res.RuleID != "override-tamper" {
+			t.Errorf("%s %q: want the override-tamper refusal, got %s %s (%s)", r.d, r.cmd, res.Decision, res.RuleID, res.Reason)
+		}
+	}
+	for _, r := range allowed {
+		if res := cwdDecide(r.d, repo, repo, data, r.cmd); res.Decision != policy.DecisionAllow {
+			t.Errorf("%s %q: want allow, got %s %s (%s)", r.d, r.cmd, res.Decision, res.RuleID, res.Reason)
+		}
 	}
 }

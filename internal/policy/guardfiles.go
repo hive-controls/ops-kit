@@ -588,6 +588,13 @@ func (s *scan) writes(norm string, args []string, baseDir string) []written {
 		for _, op := range ops {
 			out = append(out, written{path: op, creates: true, makes: true})
 		}
+	case "mklink": // cmd's mklink [/D | /H | /J] <link> <target>: the link is the name it makes
+		for _, a := range args { // the words as written: "/?" is a switch, not a glob
+			if !mklinkSwitch(a) {
+				add(a, true)
+				break
+			}
+		}
 	case "sed", "perl":
 		for _, a := range args {
 			if strings.HasPrefix(a, "-i") || strings.HasPrefix(a, "--in-place") {
@@ -629,6 +636,11 @@ func (s *scan) writes(norm string, args []string, baseDir string) []written {
 		}
 	}
 	return out
+}
+
+// mklinkSwitch reports one of mklink's switches, in any case: /D, /H, /J, or /? (which makes nothing).
+func mklinkSwitch(a string) bool {
+	return len(a) == 2 && a[0] == '/' && strings.ContainsRune("dDhHjJ?", rune(a[1]))
 }
 
 // findDeletes reports a find that deletes what it finds: -delete, or -exec, -execdir, -ok or -okdir running a

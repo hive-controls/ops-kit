@@ -206,12 +206,15 @@ What an ordinary user owns under a system folder stays deletable: anything insid
 | --- | --- |
 | a redirection | its target |
 | `cp`, `mv`, `ln`, `install`, `rsync`, `scp`, `xcopy`, `robocopy`, and the PowerShell copy, move and rename commands | the destination: into a directory, each source under its own name; for a copied directory, its contents under their top-level names |
+| `mklink`, with any switch (`/D`, `/H`, `/J` or none), as a word or in `cmd /c` text | the link it makes, its first word that is not a switch |
 | `rm`, `mv`, and the PowerShell remove commands | what they remove |
 | `tee`, `touch`, `truncate`, `mkfifo`, `mknod`, `dd of=`, `sed -i`, `perl -i`, `curl -o`, `wget -O`, `Invoke-WebRequest -OutFile`, and the PowerShell write commands | what they write |
 | `mkdir` | the directory it makes, at one of these files' paths or in the `approvals` folder (it cannot replace the data directory or a folder above it) |
 | `tar -C`, `unzip -d` | the directory they extract into |
 | `find` with `-delete`, or with `-exec`, `-execdir`, `-ok` or `-okdir` running `rm`, `rmdir`, `unlink` or `shred` | each folder it starts from |
 | a file tool other than a read, list or search tool | any path it is given |
+
+Before this version, `mklink` was not read as a writer. A link was refused only where one of its words named a guard file or an override token, as a read. A junction or link at the `approvals` folder, in it, or at the data directory was allowed.
 
 Globs and braces are expanded against the working directory as the shell would. So `cp build/* dist/` is judged by what `build/` holds. A glob under a network path (a UNC path, a network drive or mount) is never listed: it is judged as written.
 
@@ -240,7 +243,7 @@ Reading is denied only for these files in the data directory, also through a glo
 - A read of a bare name after `cd` in the same command. It is judged by its text.
 - A file name produced by command substitution or by another program.
 - A special file (a FIFO) made at the repository's `.opskit.yaml`: that file is not one of these files.
-- Deleting a parent of the data directory, which `destructive-fs` judges, or deleting or moving the data directory by a relative name after a `cd` into its parent (`cd <data>/.. && rm -rf data`), which is not refused at all. Either deletes the approvals and the phone-approval files with it.
+- A link made in place of the folder that holds the override tokens (`mklink /J` or `ln -s` at `~/.opskit` when it does not exist yet): only the tokens' own names in it are protected. Nor is a link made elsewhere that points at the `approvals` folder.- Deleting a parent of the data directory, which `destructive-fs` judges, or deleting or moving the data directory by a relative name after a `cd` into its parent (`cd <data>/.. && rm -rf data`), which is not refused at all. Either deletes the approvals and the phone-approval files with it.
 
 ## Phone approval: built, off and unable to approve
 
