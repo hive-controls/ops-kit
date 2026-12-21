@@ -56,6 +56,23 @@ type Options struct {
 	// ApprovalsState replaces approvals.StateOf, for a test that arms phone approval end to end (the switch,
 	// verifierBuilt, stays off in the binary). The opskit binary never sets it.
 	ApprovalsState approvals.StateFunc
+	// DialectGOOS is a test seam; the opskit binary never sets it. When set, it chooses which operating system's
+	// row of the measured dialect table (DialectFor, ShellMeasured) the hook and its re-derivation for the daemon
+	// (Rederive) read, in place of the resolver's GOOS. It changes nothing else: paths, the machine id, the trust
+	// file and the state still come from the resolver. It exists because the only measured shell today is
+	// Antigravity's run_command on Windows, so on Linux and macOS the armed path could not be exercised at all:
+	// a resolver that plays Windows there also builds Windows paths, which do not exist on the host. It can only
+	// select a row that is in the table; it can never make an unmeasured harness and shell count as measured.
+	DialectGOOS string
+}
+
+// dialectOS is the operating system whose row of the measured dialect table the hook reads: the test seam
+// DialectGOOS when set, else the resolver's GOOS, exactly as before the seam.
+func dialectOS(opts Options, res paths.Resolver) string {
+	if opts.DialectGOOS != "" {
+		return opts.DialectGOOS
+	}
+	return res.GOOS
 }
 
 type parsedHookPayload struct {
@@ -172,7 +189,7 @@ func Run(opts Options, stdin io.Reader, stdout, stderr io.Writer) (code int) {
 
 	// Decide consumes nothing; the overrides it relies on are consumed only after the lifecycle hooks pass, so a
 	// call the hooks block never spends a token.
-	dialect := DialectFor(harnessName, payload.ToolName, res.GOOS)
+	dialect := DialectFor(harnessName, payload.ToolName, dialectOS(opts, res))
 	decision := policy.Decide(policy.Request{
 		ToolName:     payload.ToolName,
 		Command:      payload.Command,
@@ -695,7 +712,7 @@ func phoneApprovalLine(opts Options, res paths.Resolver, cache *hookConfigCache,
 		State: state, StateReason: why, Trust: trust, Findings: decision.Findings(), Dialect: dialect,
 		Tool: payload.ToolName, Command: payload.Command, Paths: payload.Paths, Cwd: cwd, RepoRoot: repoRoot,
 		Harness: harnessName, SessionID: payload.SessionID, Now: now(),
-		ShellMeasured: ShellMeasured(harnessName, payload.ToolName, res.GOOS),
+		ShellMeasured: ShellMeasured(harnessName, payload.ToolName, dialectOS(opts, res)),
 	}
 	if state == approvals.StateArmed || state == approvals.StateLive || opts.ApprovalsInput != nil {
 		in.MachineID, in.DaemonSessions = machineFacts(res, cache)
@@ -777,7 +794,7 @@ func Rederive(opts Options) approvals.DeriveFunc {
 		repoRoot := findRepoRoot(cwd)
 		cache := &hookConfigCache{}
 		polCfg, approval, _ := loadEffectivePolicy(opts, res, cache, dataDir, repoRoot)
-		dialect := DialectFor(call.Harness, call.Tool, res.GOOS)
+		dialect := DialectFor(call.Harness, call.Tool, dialectOS(opts, res))
 		decision := policy.Decide(policy.Request{
 			ToolName:     call.Tool,
 			Command:      call.Command,
@@ -797,6 +814,6 @@ func Rederive(opts Options) approvals.DeriveFunc {
 		if _, denied := decision.Denied(); !denied {
 			return approvals.Derived{}, fmt.Errorf("the policy floor does not refuse the call")
 		}
-		return approvals.Derived{Findings: decision.Findings(), Dialect: dialect, ShellMeasured: ShellMeasured(call.Harness, call.Tool, res.GOOS), RepoRoot: repoRoot}, nil
+		return approvals.Derived{Findings: decision.Findings(), Dialect: dialect, ShellMeasured: ShellMeasured(call.Harness, call.Tool, dialectOS(opts, res)), RepoRoot: repoRoot}, nil
 	}
 }

@@ -300,3 +300,106 @@ func TestRemoteTokenExpiresInTheHook(t *testing.T) {
 		t.Fatalf("at the token's expiry: %v", err)
 	}
 }
+
+// EnsureRemoteToken writes a token only for an applied record within its token's expiry, and never for a record
+// that is consumed, expired, rejected, denied, still pending or approved, or a test: a spent or expired approval
+// can never get a token again. A token that matches the record is left as it is.
+func TestEnsureRemoteTokenOnlyForAnAppliedRecordInTime(t *testing.T) {
+	exp := testNow.Add(2 * time.Minute)
+	applied := func(t *testing.T, dir string) Record {
+		t.Helper()
+		rec := recordFixture(t, dir)
+		if _, err := Transition(dir, rec.RequestID, StatePending, StateApproved, testNow, nil); err != nil {
+			t.Fatal(err)
+		}
+		out, err := Transition(dir, rec.RequestID, StateApproved, StateApplied, testNow, func(x *Request) error {
+			x.TokenExpiresAt = exp.UTC().Format(time.RFC3339)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	t.Run("applied in time", func(t *testing.T) {
+		dir, over := t.TempDir(), t.TempDir()
+		rec := applied(t, dir)
+		if wrote, err := EnsureRemoteToken(over, rec, testNow.Add(time.Minute)); err != nil || !wrote {
+			t.Fatalf("wrote %v, %v", wrote, err)
+		}
+		before, _ := os.ReadFile(RemoteTokenPath(over, rec.RequestID))
+		if wrote, err := EnsureRemoteToken(over, rec, testNow.Add(90*time.Second)); err != nil || wrote {
+			t.Fatalf("a matching token was written again: %v, %v", wrote, err)
+		}
+		if after, _ := os.ReadFile(RemoteTokenPath(over, rec.RequestID)); string(after) != string(before) {
+			t.Fatal("a matching token changed")
+		}
+	})
+	for _, c := range []struct {
+		name string
+		make func(t *testing.T, dir string) (Record, time.Time)
+	}{
+		{"consumed", func(t *testing.T, dir string) (Record, time.Time) {
+			rec := applied(t, dir)
+			out, err := Transition(dir, rec.RequestID, StateApplied, StateConsumed, testNow, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return out, testNow.Add(time.Minute)
+		}},
+		{"expired after applied", func(t *testing.T, dir string) (Record, time.Time) {
+			rec := applied(t, dir)
+			out, err := Transition(dir, rec.RequestID, StateApplied, StateExpired, testNow, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return out, testNow.Add(time.Minute)
+		}},
+		{"applied past the token's expiry", func(t *testing.T, dir string) (Record, time.Time) {
+			return applied(t, dir), exp
+		}},
+		{"rejected", func(t *testing.T, dir string) (Record, time.Time) {
+			rec := recordFixture(t, dir)
+			out, err := Transition(dir, rec.RequestID, StatePending, StateRejected, testNow, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return out, testNow.Add(time.Minute)
+		}},
+		{"denied", func(t *testing.T, dir string) (Record, time.Time) {
+			rec := recordFixture(t, dir)
+			out, err := Transition(dir, rec.RequestID, StatePending, StateDenied, testNow, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return out, testNow.Add(time.Minute)
+		}},
+		{"pending", func(t *testing.T, dir string) (Record, time.Time) {
+			return recordFixture(t, dir), testNow.Add(time.Minute)
+		}},
+		{"approved", func(t *testing.T, dir string) (Record, time.Time) {
+			rec := recordFixture(t, dir)
+			out, err := Transition(dir, rec.RequestID, StatePending, StateApproved, testNow, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return out, testNow.Add(time.Minute)
+		}},
+		{"a test", func(t *testing.T, dir string) (Record, time.Time) {
+			rec := applied(t, dir)
+			rec.Test = true
+			return rec, testNow.Add(time.Minute)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir, over := t.TempDir(), t.TempDir()
+			rec, at := c.make(t, dir)
+			if wrote, err := EnsureRemoteToken(over, rec, at); wrote || err != nil {
+				t.Fatalf("wrote %v, %v", wrote, err)
+			}
+			if _, err := os.Lstat(RemoteTokenPath(over, rec.RequestID)); !os.IsNotExist(err) {
+				t.Fatalf("a token exists for a %s record (%v)", c.name, err)
+			}
+		})
+	}
+}

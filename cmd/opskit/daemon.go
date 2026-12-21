@@ -182,7 +182,7 @@ func runDaemonRun(args []string, stdout, stderr io.Writer) (code int) {
 		Adapters:            adapters,
 		Notify:              notify.New(),
 		OverridesDir:        filepath.Join(homeDir, ".opskit"),
-		ApprovalsDerive:     hookrt.Rederive(hookrt.Options{HomeDir: homeDir, DataDir: dataDir}),
+		ApprovalsDerive:     hookrt.Rederive(shippedRederiveOptions(homeDir, dataDir)),
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "opskit daemon: %v\n", err)
@@ -558,4 +558,10 @@ func loadDaemonUpdateCheckDisabled(resolver paths.Resolver) bool {
 		return false
 	}
 	return prof.Daemon != nil && prof.Daemon.UpdateCheck != nil && !*prof.Daemon.UpdateCheck
+}
+
+// shippedRederiveOptions are the hook options of the shipped daemon's re-derivation of an inbox file: the hook's
+// own reading, with none of hookrt's test seams set (TestShippedCommandsSetNoPhoneApprovalSeam).
+func shippedRederiveOptions(homeDir, dataDir string) hookrt.Options {
+	return hookrt.Options{HomeDir: homeDir, DataDir: dataDir}
 }

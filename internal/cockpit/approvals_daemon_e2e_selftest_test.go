@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -157,9 +158,11 @@ func newPhoneFixture(t *testing.T, broken ...string) *phoneFixture {
 	})
 	env := map[string]string{"OPSKIT_CONFIG_DIR": f.cfg, "OPSKIT_DATA_DIR": f.data}
 	home := f.home
-	// The one measured row of the dialect table: Antigravity's run_command on Windows, read as PowerShell. The
-	// resolver plays Windows on every host, as the hook's own tests do.
-	f.res = paths.Resolver{GOOS: "windows", HomeDir: func() (string, error) { return home, nil }, LookupEnv: func(k string) (string, bool) { v, ok := env[k]; return v, ok }}
+	// The resolver is the host's, so every path, lock and file is real on every host. Only the dialect plays
+	// Windows (hookOptions, DialectGOOS): the one measured row, Antigravity's run_command read as PowerShell. On
+	// Linux and macOS that is the Windows PowerShell row over POSIX paths, a pair production never sees: there the
+	// tests prove the files, locks and state machine, not a measured shell.
+	f.res = paths.Resolver{GOOS: runtime.GOOS, HomeDir: func() (string, error) { return home, nil }, LookupEnv: func(k string) (string, bool) { v, ok := env[k]; return v, ok }}
 	f.person = s.needPerson(t)
 	f.d = f.newDaemon()
 	return f
@@ -176,7 +179,7 @@ func (f *phoneFixture) handshake(at time.Time) {
 func (f *phoneFixture) hookOptions() hookrt.Options {
 	res := f.res
 	return hookrt.Options{Harness: "antigravity", Event: "PreToolUse", Resolver: &res, OverridesDir: f.over, DataDir: f.data, HomeDir: f.home,
-		ApprovalsState: armedState, Now: f.clock.now}
+		ApprovalsState: armedState, Now: f.clock.now, DialectGOOS: "windows"}
 }
 
 func (f *phoneFixture) newDaemon() *daemon.Daemon {
