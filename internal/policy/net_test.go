@@ -15,7 +15,7 @@ import (
 	"testing"
 )
 
-// netMinRows is the fewest rows a net may hold: a net that shrank no longer proves what it did.
+// netMinRows is the fewest rows each system's net may hold: a net that shrank no longer proves what it did.
 const netMinRows = 40000
 
 // netException is one row the floor may now read differently from main, on purpose. testdata/net/exceptions.txt holds
@@ -69,13 +69,35 @@ func netLoss(was, now netResult) string {
 	return strings.Join(loss, "; ")
 }
 
+// TestRecordedNetsArePresent reads the net of each of the three systems on every system: each is there, records
+// netCommit for its own system, and holds every net text, at least netMinRows rows.
+func TestRecordedNetsArePresent(t *testing.T) {
+	for _, goos := range []string{"windows", "linux", "darwin"} {
+		name := filepath.Join("testdata", "net", "net_"+goos+".jsonl.gz")
+		f, err := os.Open(name)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		head, rows, err := readNet(f)
+		f.Close()
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if head.Commit != netCommit || head.GOOS != goos || head.Texts != len(rows) || len(rows)*len(netModes) < netMinRows {
+			t.Errorf("%s: header %+v with %d rows, want commit %s, system %s, at least %d rows", name, head, len(rows)*len(netModes), netCommit, goos, netMinRows)
+		}
+	}
+}
+
 // TestRecordedNet reads every text of the recorded net as the code reads it now and fails when it refuses less than
 // main did, or loses a finding main had, for any row not listed in testdata/net/exceptions.txt. It adds nothing of
 // its own reading: the expected values are main's, recorded (see net_gen_test.go for how and from which commit).
 func TestRecordedNet(t *testing.T) {
 	f, err := os.Open(netFile())
 	if errors.Is(err, os.ErrNotExist) {
-		t.Skipf("no net is recorded for %s: generate %s from %s on this system (see net_gen_test.go)", runtime.GOOS, netFile(), netCommit)
+		t.Fatalf("no net is recorded for %s: generate %s from %s on this system (see net_gen_test.go)", runtime.GOOS, netFile(), netCommit)
 	}
 	if err != nil {
 		t.Fatal(err)

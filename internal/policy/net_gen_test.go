@@ -6,15 +6,20 @@ package policy_test
 // This file generates it and holds what generating and checking share (the layout, the placeholders, the reading
 // of one text). It uses only the package's exported API, so it compiles against the commit the net records.
 //
-// Regenerate (only ever from that commit, never from a branch: the net is main's reading by definition):
+// A net is made per system, testdata/net/net_windows.jsonl.gz, net_linux.jsonl.gz and net_darwin.jsonl.gz: main's
+// reading of a path depends on the system it runs on, and TestRecordedNet fails on a system with no net. Each is
+// made on its own system, only ever from netCommit, never from a branch (the net is main's reading by definition):
 //
 //	git worktree add --detach <dir> <netCommit>
 //	copy net_gen_test.go and testdata/net/sources.jsonl into <dir>/internal/policy (and testdata/net/)
 //	cd <dir> && OPSKIT_NET_GENERATE=<out folder> go test -count=1 -run TestGenerateRecordedNet ./internal/policy/
 //	copy <out folder>/net_<goos>.jsonl.gz back to testdata/net/
 //
-// The generator refuses to run anywhere else: HEAD must be netCommit, with no tracked file changed. A net is made
-// per system (net_<goos>.jsonl.gz): main's reading of a path depends on the system it runs on.
+// The Windows net was made so on a Windows machine. The Linux and macOS nets were made the same way on GitHub's
+// ubuntu-latest and macos-latest runners, by a throwaway workflow that checked out netCommit, copied these two
+// files in, showed that the policy, paths and hookrt code was netCommit's byte for byte, generated twice and
+// compared the files. The generator refuses to run anywhere else: HEAD must be netCommit, with no tracked file
+// changed.
 
 import (
 	"bufio"
