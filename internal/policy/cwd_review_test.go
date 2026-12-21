@@ -102,7 +102,7 @@ func TestReviewTextsAreJudgedAsTheShellRunsThem(t *testing.T) {
 // folders times 5,000 names, twice, is 16 million units of work against a budget of 10 million).
 func TestFolderWorkIsChargedToTheAnalysisBudget(t *testing.T) {
 	_, data, repo := cwdEnv(t)
-	names := make([]string, 5000)
+	names := make([]string, 15000)
 	for i := range names {
 		names[i] = fmt.Sprintf("n%d", i)
 	}
@@ -132,9 +132,11 @@ func TestFolderWorkIsChargedToTheAnalysisBudget(t *testing.T) {
 		if res.Decision != policy.DecisionDeny || res.RuleID != "analysis-budget" {
 			t.Errorf("%s: want analysis-budget, got %s %s (%s)", c.d, res.Decision, res.RuleID, res.Reason)
 		}
-		// Generous, so a loaded runner does not fail it: the charge stops the further folders after about two of
-		// them; without it the 15 further folders take about 15 times the text's own reading.
-		if bound := 5*own + 2*time.Second; all > bound {
+		t.Logf("%s: %v with folders followed, %v without", c.d, all.Round(time.Millisecond), own.Round(time.Millisecond))
+		// Measured on a desktop: with the charge about 1.4 times the text's own reading (1.3 s against 1.0 s; 4.7 s
+		// against 3.0 s with -race), without it about 4.5 times (4.5 s against 1.0 s; 18 s against 3.1 s with -race).
+		// The bound sits between, with room for a loaded runner.
+		if bound := 5*own/2 + time.Second; all > bound {
 			t.Errorf("%s: took %v with folders followed, %v without; want at most %v", c.d, all, own, bound)
 		}
 	}
