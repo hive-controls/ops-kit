@@ -7,44 +7,63 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
-
-	"github.com/hive-controls/ops-kit/internal/hookrt"
 )
 
-// phoneSeams are the test seams of the phone-approval path: hookrt.Options.ApprovalsInput, ApprovalsState and
-// DialectGOOS, and daemon.Options.ApprovalsState, ApprovalsBeforeCounter and ApprovalsTick. The shipped binary
-// sets none of them.
+// phoneSeams are the test seams of the phone-approval path named in this PR, for the source scan below. The
+// reflection check covers every Approvals* and Dialect* field, so a seam added later needs no edit here.
 var phoneSeams = map[string]bool{"ApprovalsInput": true, "ApprovalsState": true, "DialectGOOS": true, "ApprovalsBeforeCounter": true, "ApprovalsTick": true}
 
-// setHookSeams names the phone-approval seams set in o.
-func setHookSeams(o hookrt.Options) []string {
-	var set []string
-	if o.ApprovalsInput != nil {
-		set = append(set, "ApprovalsInput")
-	}
-	if o.ApprovalsState != nil {
-		set = append(set, "ApprovalsState")
-	}
-	if o.DialectGOOS != "" {
-		set = append(set, "DialectGOOS")
-	}
-	return set
+// shippedSets are the Approvals* and Dialect* fields the shipped binary does set, each with why.
+var shippedSets = map[string]string{
+	// The daemon's intake re-derives every inbox file through the hook's own reading; its hook options are
+	// checked by the same rule (shippedDaemonOptions returns them).
+	"daemon.Options.ApprovalsDerive": "the hook's own reading of a call, for the intake of the inbox",
 }
 
-// TestShippedCommandsSetNoPhoneApprovalSeam pins that nothing outside test code sets a phone-approval seam. The
-// options the shipped hook command and the shipped daemon's re-derivation build hold every seam at its zero
-// value. And no non-test Go file of the module names a seam field as a key of a composite literal or assigns one:
-// that covers the daemon command's daemon.Options literal, and any flag, environment variable or config key,
-// which would have to set the field in code.
+// checkSeams fails for every field of the struct v whose name starts with Approvals or Dialect and that is set,
+// unless shippedSets names it; an allowed field must be set, so the allow-list cannot go stale. It returns how
+// many such fields the struct has.
+func checkSeams(t *testing.T, name string, v any) int {
+	t.Helper()
+	rv := reflect.ValueOf(v)
+	n := 0
+	for i := range rv.NumField() {
+		f := rv.Type().Field(i)
+		if !strings.HasPrefix(f.Name, "Approvals") && !strings.HasPrefix(f.Name, "Dialect") {
+			continue
+		}
+		n++
+		key := name + "." + f.Name
+		_, allowed := shippedSets[key]
+		switch zero := rv.Field(i).IsZero(); {
+		case allowed && zero:
+			t.Errorf("%s is in the allow-list but the shipped binary no longer sets it", key)
+		case !allowed && !zero:
+			t.Errorf("the shipped binary sets the test seam %s", key)
+		}
+	}
+	return n
+}
+
+// TestShippedCommandsSetNoPhoneApprovalSeam pins that the shipped binary sets no phone-approval test seam. It calls
+// the functions the commands build their options with: shippedHookOptions (the hook command) and
+// shippedDaemonOptions (the daemon command, and the hook options of its inner Rederive), and checks by reflection
+// that every Approvals* and Dialect* field is zero, but for shippedSets. A source scan then checks that no non-test
+// Go file of the module names one of today's seams as a composite-literal key or assigns one, so no other code
+// path (a flag, an environment variable, a config key) sets one either.
 func TestShippedCommandsSetNoPhoneApprovalSeam(t *testing.T) {
-	if set := setHookSeams(shippedHookOptions("antigravity", "PreToolUse")); len(set) != 0 {
-		t.Errorf("the shipped hook command sets %v", set)
+	home, data := t.TempDir(), t.TempDir()
+	if n := checkSeams(t, "hookrt.Options", shippedHookOptions("antigravity", "PreToolUse")); n < 3 {
+		t.Errorf("hookrt.Options has %d Approvals*/Dialect* fields, want at least 3", n)
 	}
-	if set := setHookSeams(shippedRederiveOptions(t.TempDir(), t.TempDir())); len(set) != 0 {
-		t.Errorf("the shipped daemon's re-derivation sets %v", set)
+	dopts, rederive := shippedDaemonOptions(shippedDaemonInput{HomeDir: home, DataDir: data})
+	if n := checkSeams(t, "daemon.Options", dopts); n < 4 {
+		t.Errorf("daemon.Options has %d Approvals*/Dialect* fields, want at least 4", n)
 	}
+	checkSeams(t, "hookrt.Options", rederive)
 
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {

@@ -19,12 +19,14 @@ import (
 	"github.com/hive-controls/ops-kit/internal/cockpit"
 	"github.com/hive-controls/ops-kit/internal/daemon"
 	"github.com/hive-controls/ops-kit/internal/formats"
+	"github.com/hive-controls/ops-kit/internal/harness"
 	"github.com/hive-controls/ops-kit/internal/harness/hermes"
 	"github.com/hive-controls/ops-kit/internal/harness/notify"
 	"github.com/hive-controls/ops-kit/internal/harness/t3"
 	"github.com/hive-controls/ops-kit/internal/hookrt"
 	"github.com/hive-controls/ops-kit/internal/paths"
 	"github.com/hive-controls/ops-kit/internal/service"
+	"github.com/hive-controls/ops-kit/internal/store"
 )
 
 func runDaemon(args []string, stdout, stderr io.Writer) int {
@@ -163,27 +165,13 @@ func runDaemonRun(args []string, stdout, stderr io.Writer) (code int) {
 		return 1
 	}
 
-	d, err := daemon.New(daemon.Options{
-		DataDir:             dataDir,
-		HomeDir:             homeDir,
-		ConfigDir:           cfgDir,
-		MachineID:           cpCfg.MachineID,
-		Label:               cpCfg.Label,
-		BuildVersion:        version,
-		BuildCommit:         commit,
-		BinaryPath:          binPath,
-		BinarySHA256:        binSHA,
-		Cockpit:             cpClient,
-		Memory:              memStore,
-		Messages:            msgStore,
-		PollSeconds:         *pollSeconds,
-		UpdateCheckDisabled: updateCheckDisabled,
-		DoctorSummary:       machineDoctorSummary(homeDir, resolver),
-		Adapters:            adapters,
-		Notify:              notify.New(),
-		OverridesDir:        filepath.Join(homeDir, ".opskit"),
-		ApprovalsDerive:     hookrt.Rederive(shippedRederiveOptions(homeDir, dataDir)),
+	opts, _ := shippedDaemonOptions(shippedDaemonInput{
+		DataDir: dataDir, HomeDir: homeDir, ConfigDir: cfgDir, MachineID: cpCfg.MachineID, Label: cpCfg.Label,
+		BinaryPath: binPath, BinarySHA256: binSHA, Cockpit: cpClient, Memory: memStore, Messages: msgStore,
+		PollSeconds: *pollSeconds, UpdateCheckDisabled: updateCheckDisabled,
+		DoctorSummary: machineDoctorSummary(homeDir, resolver), Adapters: adapters, Notify: notify.New(),
 	})
+	d, err := daemon.New(opts)
 	if err != nil {
 		fmt.Fprintf(stderr, "opskit daemon: %v\n", err)
 		return 1
@@ -560,8 +548,45 @@ func loadDaemonUpdateCheckDisabled(resolver paths.Resolver) bool {
 	return prof.Daemon != nil && prof.Daemon.UpdateCheck != nil && !*prof.Daemon.UpdateCheck
 }
 
-// shippedRederiveOptions are the hook options of the shipped daemon's re-derivation of an inbox file: the hook's
-// own reading, with none of hookrt's test seams set (TestShippedCommandsSetNoPhoneApprovalSeam).
-func shippedRederiveOptions(homeDir, dataDir string) hookrt.Options {
-	return hookrt.Options{HomeDir: homeDir, DataDir: dataDir}
+// shippedDaemonInput is what the shipped `opskit daemon run` command has resolved before it builds its options.
+type shippedDaemonInput struct {
+	DataDir, HomeDir, ConfigDir string
+	MachineID, Label            string
+	BinaryPath, BinarySHA256    string
+	Cockpit                     *cockpit.Client
+	Memory                      *store.MemoryStore
+	Messages                    *store.MessageStore
+	PollSeconds                 int
+	UpdateCheckDisabled         bool
+	DoctorSummary               func(context.Context) (cockpitapi.DoctorSummary, error)
+	Adapters                    map[string]harness.WakeAdapter
+	Notify                      harness.WakeAdapter
+}
+
+// shippedDaemonOptions are the options of the shipped daemon, and the hook options of its re-derivation of inbox
+// files (hookrt.Rederive): the command uses exactly these, and TestShippedCommandsSetNoPhoneApprovalSeam pins that
+// they set no test seam.
+func shippedDaemonOptions(in shippedDaemonInput) (daemon.Options, hookrt.Options) {
+	rederive := hookrt.Options{HomeDir: in.HomeDir, DataDir: in.DataDir}
+	return daemon.Options{
+		DataDir:             in.DataDir,
+		HomeDir:             in.HomeDir,
+		ConfigDir:           in.ConfigDir,
+		MachineID:           in.MachineID,
+		Label:               in.Label,
+		BuildVersion:        version,
+		BuildCommit:         commit,
+		BinaryPath:          in.BinaryPath,
+		BinarySHA256:        in.BinarySHA256,
+		Cockpit:             in.Cockpit,
+		Memory:              in.Memory,
+		Messages:            in.Messages,
+		PollSeconds:         in.PollSeconds,
+		UpdateCheckDisabled: in.UpdateCheckDisabled,
+		DoctorSummary:       in.DoctorSummary,
+		Adapters:            in.Adapters,
+		Notify:              in.Notify,
+		OverridesDir:        filepath.Join(in.HomeDir, ".opskit"),
+		ApprovalsDerive:     hookrt.Rederive(rederive),
+	}, rederive
 }
