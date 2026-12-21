@@ -1,4 +1,4 @@
-name: Record floor net 4 (do not merge)
+name: Record floor net 6 (do not merge)
 
 # Throwaway: records main's floor net at NET_COMMIT on Linux and macOS, then, on fix/floor-followup's code (this
 # branch's parent commit), runs the floor's tests against that net, lists the rows read differently from main and
@@ -84,7 +84,7 @@ jobs:
           grep -E 'net_test.go:[0-9]+: (bash|powershell|write) ' "$RUNNER_TEMP/out/recnet.txt" | sed -E 's/^.*: (main refused|lost)/\1/' | sort | uniq -c || true
           m="$RUNNER_TEMP/main"
           cp .github/net4/zz_slow_internal_test.go .github/net4/zz_reason_test.go "$m/internal/policy/"
-          (cd "$m" && ZZ_IDS="$RUNNER_TEMP/out/ids.txt" go test -count=1 -run 'TestZZReason$' -v ./internal/policy/ | grep -o 'ZZ .*' > "$RUNNER_TEMP/out/reason.txt")
+          (cd "$m" && ZZ_IDS="$RUNNER_TEMP/out/ids.txt" go test -count=1 -run 'TestZZReason$' -v ./internal/policy/ | grep -o 'ZZ .*' > "$RUNNER_TEMP/out/reason.txt") || true
           rm -f "$m/internal/policy/zz_slow_internal_test.go" "$m/internal/policy/zz_reason_test.go"
           echo "main's reading of those rows, the deadline lifted:"; awk '{print $2, $4, $5, $6}' "$RUNNER_TEMP/out/reason.txt" | sort | uniq -c
       - name: The branch's other tests
