@@ -97,7 +97,8 @@ jobs:
         run: |
           set -euo pipefail
           cp "$RUNNER_TEMP"/net1/net_*.jsonl.gz internal/policy/testdata/net/
-          go test -count=1 ./internal/policy/ ./internal/paths/ ./internal/hookrt/
+          # Each job holds only its own system's new net, so the test that reads all three is skipped here.
+          go test -count=1 -skip 'TestRecordedNetsArePresent$' ./internal/policy/ ./internal/paths/ ./internal/hookrt/
           go test -count=1 -run 'TestRecordedNet$|TestPowerShellBackslash' -v ./internal/policy/ | grep -E '^(=== RUN|--- |    net_test)' | head -20
           OPSKIT_COUNT=1 go test -count=1 -run TestZZCountNewRows -v ./internal/policy/ | grep -o 'COUNT .*' | sort
       - name: Break each fix once and name the tests that fail
@@ -110,7 +111,7 @@ jobs:
             cp "$file" "$RUNNER_TEMP/orig"
             perl -0pi -e "$expr" "$file"
             if cmp -s "$file" "$RUNNER_TEMP/orig"; then echo "BREAK $name: NOT APPLIED"; survived=1; return; fi
-            out=$(go test -count=1 $pkgs 2>&1)
+            out=$(go test -count=1 -skip 'TestRecordedNetsArePresent$' $pkgs 2>&1)
             cp "$RUNNER_TEMP/orig" "$file"
             fails=$(echo "$out" | grep -E '^\s*--- FAIL' | sed 's/ (.*//' | sort -u | tr '\n' ' ')
             losses=$(echo "$out" | grep -cE 'net_test.go:[0-9]+: (bash|powershell|write) ')
