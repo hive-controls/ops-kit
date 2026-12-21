@@ -59,7 +59,7 @@ func TestAddedPhaseJudgesEachPathOnceAndAtMostTheCap(t *testing.T) {
 	globs := strings.Repeat("many/* ", 100)
 	psCount := n + 1
 	if runtime.GOOS != "windows" {
-		psCount = 2*n + 2
+		psCount = n + 2
 	}
 	for _, c := range []struct {
 		name    string
@@ -73,7 +73,7 @@ func TestAddedPhaseJudgesEachPathOnceAndAtMostTheCap(t *testing.T) {
 		{"find", DialectBash, "find " + globs + "-delete", n + 1, false},
 		{"rm", DialectBash, "rm -rf " + globs, n + 1, false},
 		// On Linux and macOS "many\*" as written lists nothing (one name), and its second reading lists the n names,
-		// each judged as removed and as written to (psCount).
+		// each judged as removed only: a command that only removes makes none of them (psCount).
 		{"Remove-Item", DialectPowerShell, "Remove-Item -Recurse -Force " + strings.Repeat(`many\*, `, 99) + `many\*`, psCount, false},
 		// mklink: the link "a", and each listed name, linked (an absolute name: only as written).
 		{"mklink", DialectBash, "mklink /J a " + globs, n + 2, false},

@@ -190,7 +190,7 @@ func TestPowerShellBackslashHasBothReadings(t *testing.T) {
 		{repo, `/bin/rm -rf '..\repo\.git'`, "destructive-fs"},                                   // the second reading: protectedDelete
 		{repo, `Set-Location ..\data; Remove-Item -Recurse -Force approvals`, "override-tamper"}, // the second reading: noteCd
 		{repo, "Copy-Item " + P + "/evil " + D + `/trusted-hooks.jso\n*`, "override-tamper"},     // main's destination stays
-		{repo, "Copy-Item " + P + "/evil " + D + `/app\rovals*`, "override-tamper"},              // main's destination stays
+		{repo, "Move-Item " + P + "/evil " + D + `/app\rovals*`, "override-tamper"},              // main's destination stays
 	} {
 		if res := cwdDecide(policy.DialectPowerShell, c.cwd, repo, data, c.cmd); res.Decision != policy.DecisionDeny || res.RuleID != c.rule {
 			t.Errorf("%q: want a %s refusal, got %s %s (%s)", c.cmd, c.rule, res.Decision, res.RuleID, res.Reason)
