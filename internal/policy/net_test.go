@@ -30,8 +30,10 @@ const netMinRows = 40000
 type netException struct{ mode, id, prefix, reason string }
 
 // countOnly reports main's reading of a row that may be listed in exceptions.txt: refused by analysis-budget alone, its
-// only finding. The added phase's cap was too tight for two full glob listings in one call (its glob words were counted
-// again as reads); those texts are now read in full. No other row may be read differently from main.
+// only finding. main refused some calls only at the added phase's path cap, because it counted again, as reads, the
+// glob words whose listed names are all judged as writes (two full glob listings in one removal is the ordinary case;
+// many glob words that list the same names is another); those calls are now read in full. No other row may be read
+// differently from main.
 func countOnly(was netResult) bool {
 	return was.Decision == "deny" && was.Rule == "analysis-budget" && !was.Overridable && slices.Equal(was.Findings, []string{"analysis-budget|"})
 }

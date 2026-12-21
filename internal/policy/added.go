@@ -24,12 +24,14 @@ import (
 // addedMaxPaths caps the paths the added phase judges in one call, each once (judged); a path judged again
 // costs nothing. Past it a write or link operand left unjudged refuses the call. It is twice the 4,096 names
 // one glob lists at most (globOne): a call that removes two full listings is judged (each listed name is one write,
-// and the glob words are not counted again as reads: inFull); three are refused, and so is a copy, move or link of
-// two, which writes each listed name and a name for it at the destination.
+// and a glob word whose listed names are all judged as writes is read but not counted again: inFull); three are
+// refused, and so is a copy, move or link of two, which writes each listed name and a name for it at the destination.
+// Glob words not counted again are bounded by addedMaxLookups and addedTimeout instead.
 const addedMaxPaths = 8192
 
-// addedMaxLookups caps the file-system lookups of one added Canonicalizer: two for each path the phase may judge, so
-// a call within addedMaxPaths is not stopped by it. A lookup costs about 45 µs on Windows (measured: 4,096 existing
+// addedMaxLookups caps the file-system lookups of one added Canonicalizer: two for each path the phase may count, so
+// the counted paths alone do not reach it; the free reads (inFull), which are not counted, can, and a call they take
+// past it is refused as too large to read. A lookup costs about 45 µs on Windows (measured: 4,096 existing
 // names in 0.17–0.19 s) and less elsewhere. A variable only so that a test can make a resolution stop part way.
 var addedMaxLookups = 2 * addedMaxPaths
 

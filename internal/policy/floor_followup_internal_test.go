@@ -202,3 +202,56 @@ func TestDestinationOnTheNetworkIsNotLookedAt(t *testing.T) {
 		t.Errorf("a local -Destination was not looked at: the check above sees nothing")
 	}
 }
+
+// The exception class as the code defines it: glob words whose listed names are all judged as writes are read but not
+// counted at the path cap, however many there are. 8,193 distinct guard-named words that each list the same ordinary
+// file, removed in one call, are allowed with no finding (main refused them at the cap); 17,000 pass the lookup limit
+// and are refused as too large. Counted, not timed: the deadline is lifted.
+func TestManyGlobWordsListingTheSameNameAreReadNotCounted(t *testing.T) {
+	was := addedTimeout
+	addedTimeout = time.Hour
+	t.Cleanup(func() { addedTimeout = was })
+	root := t.TempDir()
+	repo, data := filepath.Join(root, "repo"), filepath.Join(root, "data")
+	for _, d := range []string{filepath.Join(data, ApprovalsDirName), filepath.Join(repo, "small2")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(repo, "small2", "Tx"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(root, "home")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	words := func(n int, sep string) string {
+		w := make([]string, n)
+		for i := range w {
+			w[i] = fmt.Sprintf("small2/[T%d]*", i) // guard-named ([t…]* can match trusted-hooks.json); lists small2/Tx
+		}
+		return strings.Join(w, sep)
+	}
+	for _, c := range []struct {
+		d       Dialect
+		cmd     string
+		refused bool
+	}{
+		{DialectBash, "rm -rf " + words(8193, " "), false},
+		{DialectBash, "rm -rf " + words(8193, " ") + "; rm -f x", false},
+		{DialectPowerShell, "Remove-Item -Force " + words(8193, ","), false},
+		{DialectBash, "rm -rf " + words(17000, " "), true},
+		{DialectPowerShell, "Remove-Item -Force " + words(17000, ","), true},
+	} {
+		tool := map[Dialect]string{DialectBash: "Bash", DialectPowerShell: "PowerShell"}[c.d]
+		d := Decide(Request{ToolName: tool, Command: c.cmd, Dialect: c.d, Cwd: repo, RepoRoot: repo, DataDir: data})
+		res := d.Commit()
+		name := fmt.Sprintf("%s %.40s… (%d bytes)", tool, c.cmd, len(c.cmd))
+		if c.refused {
+			if res.Decision != DecisionDeny || res.RuleID != ruleAnalysisBudget {
+				t.Errorf("%s: want the analysis-budget refusal, got %s %s (%s)", name, res.Decision, res.RuleID, res.Reason)
+			}
+		} else if res.Decision != DecisionAllow || len(d.Findings()) != 0 {
+			t.Errorf("%s: want allow with no finding, got %s %s (findings %v)", name, res.Decision, res.RuleID, d.Findings())
+		}
+	}
+}
