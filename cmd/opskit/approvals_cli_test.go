@@ -31,7 +31,7 @@ func TestShippedHookNeverWritesAnInbox(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cfg, "profile.yaml"), []byte("version: 1\ncockpit:\n  machine_id: machine-test\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	trust := `{"version":1,"enabled":true,"rules":["git-force-push"],"credentials":[{"id":"phone-1"}]}`
+	trust := `{"version":1,"enabled":true,"rules":["git-force-push"],"credentials":[{"id":"cGhvbmUtMQ"}]}`
 	if err := os.WriteFile(approvals.TrustPath(data), []byte(trust), 0o600); err != nil {
 		t.Fatal(err)
 	}
