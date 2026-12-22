@@ -894,6 +894,9 @@ func approvalsFakeSuite(t *testing.T, broken []string, caps ...string) (*suite, 
 var allApprovalsCaps = append(slices.Clone(allRoomsCaps), cockpitapi.CapabilityStreamTyped, cockpitapi.CapabilityApprovals)
 
 func TestConformanceApprovalsCasesPassAgainstACorrectServer(t *testing.T) {
+	if testing.Short() {
+		t.Skip("slow, left to make check and CI: every approvals conformance case passes against a correct fake server")
+	}
 	s, _, _ := approvalsFakeSuite(t, nil, allApprovalsCaps...)
 	for _, c := range s.approvalsCases() {
 		rt := runRecorded(s, c)
@@ -1000,6 +1003,9 @@ var approvalsBrokenRules = []struct{ rule, caseName string }{
 }
 
 func TestConformanceApprovalsCasesFailWhenTheirRuleIsBroken(t *testing.T) {
+	if testing.Short() {
+		t.Skip("slow, left to make check and CI: every approvals conformance case fails against a fake that breaks its rule")
+	}
 	for _, b := range approvalsBrokenRules {
 		t.Run(b.rule, func(t *testing.T) {
 			t.Parallel()
@@ -1085,6 +1091,9 @@ func TestConformanceApprovalsFailWithoutALoginSecret(t *testing.T) {
 // rooms families, the approvals family, the route-coverage check and the skip
 // summary is green, so a client of 1.8 against it sees what it saw before.
 func TestConformanceA19ServerPassesThe18FamiliesAndApprovals(t *testing.T) {
+	if testing.Short() {
+		t.Skip("slow, left to make check and CI: a 1.9 server with approvals passes every family")
+	}
 	s, _, rf := approvalsFakeSuite(t, nil, allApprovalsCaps...)
 	s.runFamilies(t, familiesNamed("tiers", "rooms", "rooms-owner", "rooms-invites", "rooms-discussion", "rooms-alias", "rooms-all", "approvals"))
 	s.cleanupRooms()
@@ -1104,6 +1113,9 @@ func TestConformanceA19ServerPassesThe18FamiliesAndApprovals(t *testing.T) {
 // expects none of its routes, and no approval route is called. This is a 1.9
 // client against a 1.8 server.
 func TestConformanceA18ServerSkipsTheApprovalsFamilyCleanly(t *testing.T) {
+	if testing.Short() {
+		t.Skip("slow, left to make check and CI: a 1.8 server passes the whole run with the approvals family skipped")
+	}
 	s, _, _ := approvalsFakeSuite(t, nil, append(slices.Clone(allRoomsCaps), cockpitapi.CapabilityStreamTyped)...)
 	s.runFamilies(t, familiesNamed("tiers", "rooms", "rooms-owner", "rooms-invites", "rooms-discussion", "rooms-alias", "rooms-all", "approvals"))
 	skipped := map[string]string{}

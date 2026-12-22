@@ -14,6 +14,9 @@ import (
 // the rule that catches it is off (the control, so the finding is not noise from another
 // rule), and nothing printed carries the leaked value.
 func TestRangeScanChannelNegativeControls(t *testing.T) {
+	if testing.Short() {
+		t.Skip("slow, left to make check and CI: a leak is reported on each push channel, with its negative control")
+	}
 	terms := mustParseTerms(t, secretTerm+"\n")
 	pubNoTerms := gitgate.RangeOptions{PublicRepo: true}
 	pubTerms := gitgate.RangeOptions{PublicRepo: true, Terms: terms}

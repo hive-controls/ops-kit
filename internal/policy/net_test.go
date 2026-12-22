@@ -22,6 +22,10 @@ import (
 // netMinRows is the fewest rows each system's net may hold: a net that shrank no longer proves what it did.
 const netMinRows = 40000
 
+// netShortEvery is the sample TestRecordedNet reads under -short (make check-fast): every 97th text. CI and
+// make check read every text.
+const netShortEvery = 97
+
 // netException is one row the floor may now read differently from main, on purpose. testdata/net/exceptions.txt holds
 // one per line: "<mode> <id> <prefix> <reason>", where id is the first 16 hex digits of sha256(text) and prefix is
 // netTextPrefix(text) as a Go quoted string. A line may start with "[<system>,...] " to hold only on those systems
@@ -224,8 +228,13 @@ func TestRecordedNet(t *testing.T) {
 			}
 		}()
 	}
-	for _, row := range rows {
+	read := 0
+	for i, row := range rows {
+		if testing.Short() && i%netShortEvery != 0 {
+			continue
+		}
 		next <- row
+		read++
 	}
 	close(next)
 	wg.Wait()
@@ -239,9 +248,9 @@ func TestRecordedNet(t *testing.T) {
 		t.Errorf("%s %q: %s", m.key, m.text, m.loss)
 	}
 	for key, e := range exceptions {
-		if !used[key] {
+		if !used[key] && !testing.Short() { // a sample does not reach every listed row
 			t.Errorf("exceptions.txt lists %s %s (%s), but the code reads that row as main did: remove the line", e.mode, e.id, e.reason)
 		}
 	}
-	t.Logf("%d texts, %d rows checked against main at %s", len(rows), len(rows)*len(netModes), netCommit)
+	t.Logf("%d of %d texts, %d rows checked against main at %s", read, len(rows), read*len(netModes), netCommit)
 }

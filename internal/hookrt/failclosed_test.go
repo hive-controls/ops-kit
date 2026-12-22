@@ -135,6 +135,9 @@ func strOf(v any) string { s, _ := v.(string); return s }
 // the harness would have killed it, which for Antigravity (a killed hook lets the call run) is the
 // only thing standing between a hang and a silent allow.
 func TestLifecycleBudgetAnswersInsideTheHarnessTimeout(t *testing.T) {
+	if testing.Short() {
+		t.Skip("slow, left to make check and CI: a hanging lifecycle hook is refused inside the harness timeout (waits for it)")
+	}
 	const timeoutSeconds = 3
 	for _, h := range []string{"antigravity", "claude"} {
 		t.Run(h, func(t *testing.T) {
@@ -227,6 +230,9 @@ func TestUnreadableProfileRefusesInsteadOfHanging(t *testing.T) {
 // 60 s timeout the reserve is 15 s, so a grace of half the reserve (7.5 s) made a Stop event take
 // that long; the grandchild here holds the pipes for 3 s.
 func TestLingerGraceDoesNotGrowWithTheTimeout(t *testing.T) {
+	if testing.Short() {
+		t.Skip("slow, left to make check and CI: the linger grace stays at 500 ms with a long timeout (waits for it)")
+	}
 	e := newFailClosedEnv(t)
 	e.profile(t, 60)
 	cfg := &formats.LifecycleHooksConfig{Stop: []formats.LifecycleHookSpec{{

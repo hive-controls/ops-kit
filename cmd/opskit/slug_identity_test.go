@@ -88,6 +88,9 @@ func requireNoOverlayRepoContent(t *testing.T, overlayDir string) {
 }
 
 func TestLocalAddFleetRefusesWhenGitDoesNotAnswerForOrigin(t *testing.T) {
+	if testing.Short() {
+		t.Skip("slow, left to make check and CI: local add refuses when git does not answer for origin (waits for the git timeout)")
+	}
 	fx := newSlugGitFixture(t)
 	gitNeverAnswersOriginQuery(t)
 

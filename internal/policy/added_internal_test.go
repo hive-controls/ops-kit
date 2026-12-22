@@ -36,6 +36,9 @@ func refusedBy(s *scan, rule string) bool {
 // timed (the deadline is lifted here). A glob written a hundred times is judged once per name it lists; a call that
 // would need more than the cap is refused, never left half judged and allowed.
 func TestAddedPhaseJudgesEachPathOnceAndAtMostTheCap(t *testing.T) {
+	if testing.Short() {
+		t.Skip("slow, left to make check and CI: the added phase judges each path once and at most the path cap")
+	}
 	was := addedTimeout
 	addedTimeout = time.Hour
 	t.Cleanup(func() { addedTimeout = was })
