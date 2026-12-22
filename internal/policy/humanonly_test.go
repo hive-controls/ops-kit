@@ -1,6 +1,7 @@
 package policy_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -102,6 +103,99 @@ func TestHumanOnlyCommandsDeniedInToolCalls(t *testing.T) {
 	for _, cmd := range allowed {
 		if res := eval(cmd); res.Decision != policy.DecisionAllow {
 			t.Errorf("%s: must stay allowed, got %+v", cmd, res)
+		}
+	}
+}
+
+// Every approvals verb that changes what a phone may approve (trust, enroll, revoke, on, off) is refused in an
+// agent's tool call in each spelling the floor reads, through the one human-only list; the read-only verbs and
+// each verb's help stay allowed.
+func TestApprovalsHumanOnlyVerbsInEverySpelling(t *testing.T) {
+	repo := t.TempDir()
+	pol := formats.PolicyConfig{DisabledRules: []string{"override-tamper", "unparsed-shell", "indirect-shell-exec"}}
+	eval := func(tool string, d policy.Dialect, cmd string) policy.Result {
+		return policy.Evaluate(policy.Request{ToolName: tool, Dialect: d, Command: cmd, Cwd: repo, RepoRoot: repo, Policy: pol})
+	}
+	bash := []string{
+		`opskit approvals %s`,
+		`opskit approvals %s --label p`,
+		`/usr/local/bin/opskit approvals %s`,
+		`'C:\tools\opskit.exe' approvals %s`,
+		`env X=1 opskit approvals %s`,
+		`command opskit approvals %s`,
+		`sudo -u me opskit approvals %s`,
+		`timeout 5 opskit approvals %s`,
+		`nohup opskit approvals %s`,
+		`sh -c 'opskit approvals %s --label p'`,
+		`bash -lc "opskit approvals %s"`,
+		`cmd /c opskit approvals %s`,
+		`cmd.exe /c start opskit approvals %s`,
+		`start "" opskit.exe approvals %s`,
+		`winpty opskit approvals %s`,
+		`script -qc "opskit approvals %s" /dev/null`,
+		`go run ./cmd/opskit approvals %s`,
+		`pwsh -Command opskit approvals %s`,
+		`powershell.exe -c opskit approvals %s`,
+		`Start-Process opskit -ArgumentList 'approvals %s'`,
+		`Start-Process -FilePath opskit.exe -ArgumentList approvals,%s -WindowStyle Hidden`,
+		`wt -w 0 new-tab --title t opskit approvals %s`,
+		`conhost.exe --headless opskit approvals %s`,
+		`mintty -t x -e opskit approvals %s`,
+		`runas /user:me "opskit approvals %s"`,
+		`echo ok && opskit approvals %s`,
+	}
+	powershell := []string{
+		`opskit approvals %s`,
+		`opskit.exe approvals %s`,
+		`& opskit.exe approvals %s`,
+		`& 'C:\tools\opskit.exe' approvals %s`,
+		`Start-Process opskit -ArgumentList 'approvals %s'`,
+		`Start-Process -FilePath opskit.exe -ArgumentList approvals,%s -WindowStyle Hidden`,
+		`Get-Date; opskit approvals %s`,
+	}
+	for _, verb := range []string{"trust", "enroll", "revoke", "on", "off"} {
+		want := `"opskit approvals ` + verb + `" is for a person only`
+		for _, d := range []struct {
+			tool      string
+			dialect   policy.Dialect
+			spellings []string
+		}{{"Bash", policy.DialectBash, bash}, {"PowerShell", policy.DialectPowerShell, powershell}} {
+			for _, spelling := range d.spellings {
+				cmd := fmt.Sprintf(spelling, verb)
+				res := eval(d.tool, d.dialect, cmd)
+				if res.Decision != policy.DecisionDeny || res.RuleID != "override-tamper" || !strings.Contains(res.Reason, want) || res.Overridable {
+					t.Errorf("%s %s: must be refused as human-only, got %+v", d.tool, cmd, res)
+				}
+			}
+			for _, help := range []string{"--help", "-h"} {
+				cmd := "opskit approvals " + verb + " " + help
+				if res := eval(d.tool, d.dialect, cmd); res.Decision != policy.DecisionAllow {
+					t.Errorf("%s %s: must stay allowed, got %+v", d.tool, cmd, res)
+				}
+			}
+		}
+	}
+	for _, cmd := range []string{
+		`opskit approvals status`,
+		`opskit approvals list`,
+		`opskit approvals show 0123456789abcdef0123456789abcdef`,
+		`opskit approvals deny 0123456789abcdef0123456789abcdef`,
+		`opskit approvals wait 0123456789abcdef0123456789abcdef --timeout 60`,
+		`opskit approvals test --timeout 0`,
+		`opskit approvals --help`,
+		`echo "opskit approvals on"`,
+		`grep -rn "opskit approvals off" docs`,
+	} {
+		for _, d := range []struct {
+			tool    string
+			dialect policy.Dialect
+		}{{"Bash", policy.DialectBash}, {"PowerShell", policy.DialectPowerShell}} {
+			if d.tool == "PowerShell" && strings.HasPrefix(cmd, "grep") {
+				continue
+			}
+			if res := eval(d.tool, d.dialect, cmd); res.Decision != policy.DecisionAllow {
+				t.Errorf("%s %s: must stay allowed, got %+v", d.tool, cmd, res)
+			}
 		}
 	}
 }

@@ -345,12 +345,12 @@ func Enrol(ctx context.Context, o EnrolOptions) (Credential, error) {
 	say(o.Out, "Enrol only right after checking the Cockpit you enrol against: a Cockpit that was taken over now could register its own key.\n")
 
 	say(o.Out, "Type the 8-character code the page shows: ")
-	code, err := readLine(o.Terminal)
+	code, err := ReadLine(o.Terminal)
 	if err != nil || subtle.ConstantTimeCompare([]byte(typedCode(code)), []byte(EnrolmentCode(s.RegChallenge, spki))) != 1 {
 		return Credential{}, fmt.Errorf("the code does not match the page's; %w", ErrNotPinned)
 	}
 	say(o.Out, "The page shows the key's fingerprint. This machine computed:\n  %s\nIf the page shows exactly this, type yes to pin the passkey: ", KeyFingerprint(spki))
-	answer, err := readLine(o.Terminal)
+	answer, err := ReadLine(o.Terminal)
 	if err != nil || strings.TrimSpace(answer) != "yes" {
 		return Credential{}, fmt.Errorf("not confirmed; %w", ErrNotPinned)
 	}
@@ -376,8 +376,8 @@ func say(w io.Writer, format string, args ...any) {
 // maxAnswerBytes bounds one typed answer.
 const maxAnswerBytes = 256
 
-// readLine reads one typed line a byte at a time, so it never takes bytes that belong to the next answer.
-func readLine(r io.Reader) (string, error) {
+// ReadLine reads one typed line a byte at a time, so it never takes bytes that belong to the next answer.
+func ReadLine(r io.Reader) (string, error) {
 	if r == nil {
 		return "", io.EOF
 	}
