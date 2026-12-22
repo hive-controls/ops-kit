@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
 	"github.com/hive-controls/ops-kit/internal/approvals"
@@ -19,11 +20,19 @@ type humanGate struct {
 	isTTY    func() bool
 	ancestry func() ([]proctree.Ancestor, error)
 	answers  io.Reader // the terminal the answer is typed on
+	// discard drops what was typed on that terminal and not read yet (proctree.DiscardTypedInput), so a question
+	// asked after a wait reads only what is typed once it is shown. Nil: it cannot be done, and a command that needs
+	// it does not ask.
+	discard func() error
 }
 
 // stdinGate is the gate of a command whose standard input is stdin.
 func stdinGate(stdin io.Reader) humanGate {
-	return humanGate{isTTY: func() bool { return isStdinTTY(stdin) }, ancestry: proctree.InspectAncestry, answers: stdin}
+	g := humanGate{isTTY: func() bool { return isStdinTTY(stdin) }, ancestry: proctree.InspectAncestry, answers: stdin}
+	if f, ok := stdin.(*os.File); ok {
+		g.discard = func() error { return proctree.DiscardTypedInput(f) }
+	}
+	return g
 }
 
 // admit checks the terminal and the parent processes, and says why it refuses.

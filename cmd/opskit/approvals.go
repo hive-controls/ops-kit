@@ -23,16 +23,16 @@ import (
 const approvalsUsage = `usage: opskit approvals <on|off|status|list|show|deny|wait|test|trust|enroll|revoke>
 
 Phone approval lets a person approve one exact refused command from a phone (ADR-0008). It is off until a
-person switches it on with rules and enrols a phone (on does both), and the daemon reaches a Cockpit, and even
+person switches it on with rules and enrolls a phone (on does both), and the daemon reaches a Cockpit, and even
 then only on a host where a harness's shell was measured (today Antigravity's run_command on Windows); status says
 which part is missing and where it can be offered.
 
   on [--rule <id>]...        set it up in one command: asks which rules a phone may approve (type their numbers or
-     [--label <name>]        names; there is no default), then enrols a phone; it runs trust and enroll, and each
+     [--label <name>]        names; there is no default), then enrolls a phone; it runs trust and enroll, and each
      [--no-qr]               shows what it pins and needs a typed yes; a step already done is skipped, and a
                              refused step stops it
   off                        switch phone approval off (the same as trust --off); the enrolled phones stay, so a
-                             later on needs no new enrolment; revoke removes a phone
+                             later on needs no new enrollment; revoke removes a phone
   status                     the state on this machine and why, the trust file, the rules, the limits, the phones
   list                       the requests this machine has, newest first
   show <id>                  one request in full
@@ -47,21 +47,27 @@ which part is missing and where it can be offered.
                              is the "disable" of ADR-0008
   enroll [--label <name>]    a person at the terminal registers a passkey on the Cockpit's page and pins it here,
          [--no-qr]           after typing the page's code and confirming the key's fingerprint; on a terminal
-                             the page's link is also shown as a QR code for the phone's camera
+                             the page's link is also shown as a QR code for the phone's camera; the link
+                             works for %d minutes, and when it runs out, Enter at the terminal makes a new one
   revoke <phone> | --all     revoke an enrolled passkey (its short id from status, or its full id); it can never
                              approve again, and it stays listed as revoked
 
 The policy floor refuses "approvals on", "approvals off", "approvals trust", "approvals enroll" and "approvals
 revoke" in an agent's tool call, run directly or through a wrapper it sees through.`
 
+// approvalsUsageText is approvalsUsage with the rules a phone may approve and the length of an enrollment link.
+func approvalsUsageText() string {
+	return fmt.Sprintf(approvalsUsage, strings.Join(approvals.PhoneRules(), ", "), int(approvals.EnrolmentTTL/time.Minute))
+}
+
 func runApprovals(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintf(stderr, approvalsUsage+"\n", strings.Join(approvals.PhoneRules(), ", "))
+		fmt.Fprint(stderr, approvalsUsageText()+"\n")
 		return 2
 	}
 	switch args[0] {
 	case "help", "--help", "-h":
-		fmt.Fprintf(stdout, approvalsUsage+"\n", strings.Join(approvals.PhoneRules(), ", "))
+		fmt.Fprint(stdout, approvalsUsageText()+"\n")
 		return 0
 	}
 	dataDir, err := paths.Default().DataDir()
@@ -98,7 +104,7 @@ func runApprovalsWithDeps(args []string, dataDir string, gate humanGate, now fun
 		return runApprovalsOff(args[1:], dataDir, gate, now, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "opskit approvals: unknown command %q\n", args[0])
-		fmt.Fprintf(stderr, approvalsUsage+"\n", strings.Join(approvals.PhoneRules(), ", "))
+		fmt.Fprint(stderr, approvalsUsageText()+"\n")
 		return 2
 	}
 }

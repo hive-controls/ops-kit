@@ -65,7 +65,8 @@ func machineLabelFor(cfg cockpit.Config) string {
 // runApprovalsEnroll is `opskit approvals enroll`: only a person at the terminal (the human gate: a terminal, no
 // agent parent), and the passkey is pinned only after that person types the page's code and "yes" to the key's
 // fingerprint (approvals.Enrol). The policy floor also refuses it in an agent's tool call. On a terminal the link is
-// also shown as a QR code (code), unless --no-qr is given.
+// also shown as a QR code (code), unless --no-qr is given. A link that runs out is offered again at the same
+// terminal (approvals.Enrol), after what was typed ahead is dropped (gate.discard).
 func runApprovalsEnroll(args []string, dataDir string, gate humanGate, now func() time.Time, poll time.Duration, load enrolCockpitFunc, code linkCode, stdout, stderr io.Writer) int {
 	fs := approvalsFlags("enroll", stderr)
 	label := fs.String("label", "phone", fmt.Sprintf("the passkey's name on this machine (plain text, at most %d characters)", cockpitapi.ApprovalMaxLabelBytes))
@@ -93,6 +94,7 @@ func runApprovalsEnroll(args []string, dataDir string, gate humanGate, now func(
 	cred, err := approvals.Enrol(ctx, approvals.EnrolOptions{
 		DataDir: dataDir, MachineID: ck.machineID, MachineLabel: ck.machineLabel, DeviceLabel: *label, CockpitURL: ck.url,
 		Server: ck.server, Terminal: gate.answers, Out: stderr, Now: now, Poll: poll, ShowLink: code.show,
+		Location: time.Local, DiscardTypedAhead: gate.discard,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "\nopskit approvals enroll: %v\n", oneLineErr(err))

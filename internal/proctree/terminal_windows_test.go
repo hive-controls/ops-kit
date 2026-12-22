@@ -21,3 +21,15 @@ func TestIsTerminalAcceptsConsole(t *testing.T) {
 		t.Fatal("the console input must count as a terminal")
 	}
 }
+
+// The console's input buffer can be emptied when this process has a console; without one there is nothing to check.
+func TestDiscardTypedInputOnConsole(t *testing.T) {
+	con, err := os.OpenFile("CONIN$", os.O_RDWR, 0)
+	if err != nil {
+		t.Skipf("no console attached: %v", err)
+	}
+	defer con.Close()
+	if err := proctree.DiscardTypedInput(con); err != nil {
+		t.Fatalf("the console's input buffer could not be emptied: %v", err)
+	}
+}

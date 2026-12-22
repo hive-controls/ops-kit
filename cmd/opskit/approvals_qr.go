@@ -49,7 +49,7 @@ func linkCodeOn(stderr io.Writer) linkCode {
 		}
 		restore, err := proctree.EnableTerminalColours(f)
 		if err != nil {
-			return nil, "this console does not take colour codes, which the code needs to show dark on light"
+			return nil, "this console does not take color codes, which the code needs to show dark on light"
 		}
 		return restore, ""
 	}}
@@ -59,11 +59,11 @@ func linkCodeOn(stderr io.Writer) linkCode {
 // and outside Windows a terminal that names no type or the dumb one may not show them.
 func colourRefusal(getenv func(string) string, goos string) string {
 	if getenv("NO_COLOR") != "" {
-		return "NO_COLOR is set, and the code needs colours to show dark on light"
+		return "NO_COLOR is set, and the code needs colors to show dark on light"
 	}
 	if goos != "windows" {
 		if t := getenv("TERM"); t == "" || t == "dumb" {
-			return "this terminal (TERM=" + t + ") may not show colours, which the code needs to show dark on light"
+			return "this terminal (TERM=" + t + ") may not show colors, which the code needs to show dark on light"
 		}
 	}
 	return ""

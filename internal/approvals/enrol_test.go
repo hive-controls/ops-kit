@@ -180,10 +180,17 @@ func (e *enrolRun) run(t *testing.T) (Credential, string, error) {
 	t.Helper()
 	var out bytes.Buffer
 	term := &lazyTerminal{lines: func() string { return e.answers(e.srv) }}
+	polls := 0
 	cred, err := Enrol(context.Background(), EnrolOptions{
 		DataDir: e.dataDir, MachineID: testMachineID, MachineLabel: "build box", DeviceLabel: "my phone", CockpitURL: enrolURL,
 		Server: e.srv, Terminal: term, Out: &out, Now: e.now, Poll: time.Millisecond,
-		Wait: func(context.Context, time.Duration) error { return nil },
+		Wait: func(context.Context, time.Duration) error {
+			// No case here polls more than a handful of times: one still polling at the 1000th never stops by itself.
+			if polls++; polls > 1000 {
+				t.Fatalf("still polling at %s: the run does not stop waiting for the Cockpit", e.now())
+			}
+			return nil
+		},
 	})
 	return cred, out.String(), err
 }
@@ -211,7 +218,7 @@ func TestEnrolPinsAfterBothConfirmations(t *testing.T) {
 			if strings.Contains(out, e.srv.code()) {
 				t.Fatalf("the terminal printed the page's code: %s", out)
 			}
-			for _, want := range []string{"/approvals/enrol/" + e.srv.intent.EnrolmentID, KeyFingerprint(k.SPKI), AlgName(alg), "can be backed up to an account: yes", "Enrol only right after checking the Cockpit"} {
+			for _, want := range []string{"/approvals/enrol/" + e.srv.intent.EnrolmentID, KeyFingerprint(k.SPKI), AlgName(alg), "can be backed up to an account: yes", "Enroll only right after checking the Cockpit"} {
 				if !strings.Contains(out, want) {
 					t.Errorf("the terminal did not show %q:\n%s", want, out)
 				}
@@ -300,13 +307,13 @@ func TestEnrolRefusalsLeaveTheTrustFileUnchanged(t *testing.T) {
 				return cockpitapi.EnrolmentExpired, nil
 			}
 		}, "expired before a passkey was registered"},
-		{"expired by this machine's clock while open", func(e *enrolRun) {
+		{"still open on the Cockpit long past this machine's expiry", func(e *enrolRun) {
 			e.srv.complete = func(cockpitapi.EnrolmentIntent) (string, *cockpitapi.EnrolmentCompletion) {
 				return cockpitapi.EnrolmentOpen, nil
 			}
 			n := 0
 			e.now = func() time.Time { n++; return vNow.Add(time.Duration(n) * time.Minute) }
-		}, "expired"},
+		}, "the Cockpit's differ by more than 2 minutes"},
 		{"completed after this machine's expiry", func(e *enrolRun) {
 			e.srv.complete = completedBy(k, uvFlags)
 			n := 0
@@ -372,7 +379,7 @@ func TestEnrolRefusalsLeaveTheTrustFileUnchanged(t *testing.T) {
 			e.srv.complete = func(cockpitapi.EnrolmentIntent) (string, *cockpitapi.EnrolmentCompletion) {
 				return cockpitapi.EnrolmentCompleted, replay
 			}
-		}, "not for this enrolment's challenge"},
+		}, "not for this enrollment's challenge"},
 		{"key that does not match its algorithm", func(e *enrolRun) {
 			e.srv.complete = edit(func(c *cockpitapi.EnrolmentCompletion) { c.PublicKeyAlg = cockpitapi.ApprovalAlgEdDSA })
 		}, "not a key for EdDSA"},
@@ -416,7 +423,7 @@ func TestEnrolRefusesATrustFileChangedMeanwhile(t *testing.T) {
 		writeTrustFile(t, e.dataDir, changed)
 		return s.code() + "\nyes\n"
 	}
-	if _, _, err := e.run(t); err == nil || !strings.Contains(err.Error(), "changed during the enrolment") {
+	if _, _, err := e.run(t); err == nil || !strings.Contains(err.Error(), "changed during the enrollment") {
 		t.Fatalf("err %v", err)
 	}
 	if got := string(trustBytes(t, e.dataDir)); got != changed {
