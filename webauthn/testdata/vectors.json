@@ -1,0 +1,41 @@
+[
+  {
+    "name": "ES256",
+    "alg": -7,
+    "rp_id": "passkey.example.test",
+    "origin": "https://passkey.example.test",
+    "challenge": "yrWSw9KbNlomBUw5iOVrAwKpALyDPAVjAiuP-aMDIAI",
+    "flags": 29,
+    "sign_count": 16909060,
+    "public_key_spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAExHDD8lgHubcwFRa1Sfh2eQEddXCg8Dq_rGvmfM57WaFypvPXYAhLjlsg25siTCFHwW6JAI8n-9fHxbpdHpRbOA",
+    "authenticator_data": "97OLjJtHFNe1fMsf3-RmNcJGvo71HAeI_uBwyCwK2IsdAQIDBA",
+    "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoieXJXU3c5S2JObG9tQlV3NWlPVnJBd0twQUx5RFBBVmpBaXVQLWFNRElBSSIsIm9yaWdpbiI6Imh0dHBzOi8vcGFzc2tleS5leGFtcGxlLnRlc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+    "signature": "MEUCIQDBrZNx1FABQsAjTCUkFoRY9frOeaVl_dxMpObHOGOt_wIgbl53bk1lWIdi25nCZ6qTljvq--i1lQwH-UKywMvil7U"
+  },
+  {
+    "name": "EdDSA",
+    "alg": -8,
+    "rp_id": "passkey.example.test",
+    "origin": "https://passkey.example.test",
+    "challenge": "GnlgJzMngXk3JLIbi_zkCvvKV-UZYbcBei_NEkLFqWnowSEVirxvBEE",
+    "flags": 29,
+    "sign_count": 16909060,
+    "public_key_spki": "MCowBQYDK2VwAyEAkVM4uhF4-b-3zK4IZ5rdEau908DhY6-OdWq3afziPRM",
+    "authenticator_data": "97OLjJtHFNe1fMsf3-RmNcJGvo71HAeI_uBwyCwK2IsdAQIDBA",
+    "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiR25sZ0p6TW5nWGszSkxJYmlfemtDdnZLVi1VWlliY0JlaV9ORWtMRnFXbm93U0VWaXJ4dkJFRSIsIm9yaWdpbiI6Imh0dHBzOi8vcGFzc2tleS5leGFtcGxlLnRlc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+    "signature": "44jwv4Oxw1YbJ5jgZ-h6Qc8l30pAc1k6XSvvm1brNVVLVoQZ55vkvIZg1qtuPsMMHZX8mAKVh6LvmkbNNHO_Bg"
+  },
+  {
+    "name": "RS256",
+    "alg": -257,
+    "rp_id": "passkey.example.test",
+    "origin": "https://passkey.example.test",
+    "challenge": "pNaxi8xq1c-Bk3xWs_1aRQ",
+    "flags": 29,
+    "sign_count": 16909060,
+    "public_key_spki": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA2iVCEL-rw0MJQZFxytJCfFEiRaiQgEEuzKxqu1l7oZSUke9126pVUcLARB0aDW80pIsDSv0ixfzrCg9u7i_qmyZNcqvJ4TJtGerlzhuih7hj4mM_Rpnf8o_pQlDdoEg5J-geuL9_5WHH7-fAmV6ozi5AQQLIbuEkZjBcmlyoypOnqtt756gRKEo60JNMqI9RYPr-hDvpknOtcI8S5rUuBLNC1UM2aO0i71kt3PMQetqE7N_2oEeGAwok7vFnopBGGi0Gy4oVC-MKYQqNXTp-OQs3aJhLrhidOBoSKMitz6Pf5qM9IppALwtwB4rvXmDovDeB3nwNMZ1zGL9W0-z66QIDAQAB",
+    "authenticator_data": "97OLjJtHFNe1fMsf3-RmNcJGvo71HAeI_uBwyCwK2IsdAQIDBA",
+    "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoicE5heGk4eHExYy1CazN4V3NfMWFSUSIsIm9yaWdpbiI6Imh0dHBzOi8vcGFzc2tleS5leGFtcGxlLnRlc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+    "signature": "eGvyMxSSb-zVgAsCcT4v0ojblDhY5aH_Ipy5on0hK1mSqDQmK9f0B3wQ-Dn2ZLrAGF5y92O3guOJ5CN176zCYu2CAVpfq3_L1H2s9kitL_kBC59I4JKAXN7V_0169mR5HJpUe-iZfG2QIuZMoIgsrY80Izdo9vMJ1rTBkAVIWFdI8L0KAF3UJDIYyEhPcxmPqTTAl3d6a9NA49CX4w2hMYSNQ-rec1oa1ScDuA87gnfLttp-b-Szcu2OjleVmCGarkuihNzNKNyeDMjpH3VBkGBELNXan5IEwNnJYZnL4iF2i8dGtTDXRmz7ceG9rAy1n5rFOKJ8Kgcb5lmFA_edKg"
+  }
+]

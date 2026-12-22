@@ -1,29 +1,20 @@
 package approvals
 
 import (
-	"bytes"
-	"crypto"
-	"crypto/ecdsa"
-	"crypto/ed25519"
-	"crypto/elliptic"
-	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/subtle"
-	"crypto/x509"
 	"encoding/base64"
-	"encoding/binary"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
-	"unicode/utf8"
 
 	"github.com/hive-controls/ops-kit/cockpitapi"
+	"github.com/hive-controls/ops-kit/webauthn"
 )
 
 // This file checks a passkey's answer (a WebAuthn assertion) the way ADR-0008 Decision 5 lists the checks. It
 // uses the standard library only, and reads no CBOR: the key arrives as SubjectPublicKeyInfo DER at enrolment
-// (cockpitapi.EnrolmentCompletion), so no attestation object is ever decoded.
+// (cockpitapi.EnrolmentCompletion), so no attestation object is ever decoded. The parsing and the signature check
+// are the public package webauthn, which decides nothing: every comparison with what this machine expects, every
+// size limit of the contract and every check name is here.
 //
 // Every check has a name, V1 to V10, which a failure carries (CheckError) so a later slice can report
 // "rejected(Vn)". Which check lives where:
@@ -62,24 +53,10 @@ func fail(check, reason string) *CheckError { return &CheckError{Check: check, R
 // device-bound keys only: V8 then refuses a backup-eligible key, at enrolment and at every approval.
 const AllowSyncedPasskeys = true
 
-// The authenticator data flags (WebAuthn, "Authenticator Data").
-const (
-	flagUP = 0x01 // user present
-	flagUV = 0x04 // user verified
-	flagBE = 0x08 // backup eligible
-	flagBS = 0x10 // backup state
-	flagAT = 0x40 // attested credential data follows
-	flagED = 0x80 // extension data follows
-)
-
-// authDataLen is the size of authenticator data with no attested credential data and no extensions: the RP ID
-// hash (32), the flags (1) and the signature counter (4).
-const authDataLen = 37
-
 // The client data types.
 const (
-	ClientDataGet    = "webauthn.get"
-	ClientDataCreate = "webauthn.create"
+	ClientDataGet    = webauthn.TypeGet
+	ClientDataCreate = webauthn.TypeCreate
 )
 
 // AuthFlags are the flags an authenticator reported, as the trust file records them.
@@ -90,146 +67,39 @@ type AuthFlags struct {
 	BackupState    bool `json:"backup_state"`
 }
 
-type authData struct {
-	rpIDHash  []byte
-	flags     byte
-	signCount uint32
+func authFlags(f byte) AuthFlags {
+	return AuthFlags{UserPresent: f&webauthn.FlagUP != 0, UserVerified: f&webauthn.FlagUV != 0, BackupEligible: f&webauthn.FlagBE != 0, BackupState: f&webauthn.FlagBS != 0}
 }
 
-func (a authData) Flags() AuthFlags {
-	return AuthFlags{UserPresent: a.flags&flagUP != 0, UserVerified: a.flags&flagUV != 0, BackupEligible: a.flags&flagBE != 0, BackupState: a.flags&flagBS != 0}
-}
-
-// parseAuthenticatorData reads an assertion's authenticator data. It is exactly 37 bytes, unless the extension
-// flag (ED) is set: then the bytes after the 37 are the extensions, which are not read (ADR-0008 V8: tolerated, not
-// interpreted). The attested-data flag (AT) belongs to a registration and is refused in an assertion. Every failure
-// is V7, the check of the authenticator data's shape and relying party.
-func parseAuthenticatorData(b []byte) (authData, *CheckError) {
-	switch {
-	case len(b) > cockpitapi.ApprovalMaxAuthenticatorDataBytes:
-		return authData{}, fail(CheckV7, fmt.Sprintf("the authenticator data is larger than %d bytes", cockpitapi.ApprovalMaxAuthenticatorDataBytes))
-	case len(b) < authDataLen:
-		return authData{}, fail(CheckV7, fmt.Sprintf("the authenticator data is shorter than %d bytes", authDataLen))
+// parseAuthenticatorData reads an assertion's authenticator data (webauthn.ParseAuthenticatorData) after the
+// contract's size limit. It is exactly 37 bytes, unless the extension flag (ED) is set: then the bytes after the 37
+// are the extensions, which are not read (ADR-0008 V8: tolerated, not interpreted). The attested-data flag (AT)
+// belongs to a registration and is refused in an assertion. Every failure is V7, the check of the authenticator
+// data's shape and relying party.
+func parseAuthenticatorData(b []byte) (webauthn.AuthenticatorData, *CheckError) {
+	if len(b) > cockpitapi.ApprovalMaxAuthenticatorDataBytes {
+		return webauthn.AuthenticatorData{}, fail(CheckV7, fmt.Sprintf("the authenticator data is larger than %d bytes", cockpitapi.ApprovalMaxAuthenticatorDataBytes))
 	}
-	a := authData{rpIDHash: b[:32], flags: b[32], signCount: binary.BigEndian.Uint32(b[33:37])}
-	switch {
-	case a.flags&flagAT != 0:
-		return authData{}, fail(CheckV7, "the authenticator data of an assertion carries attested credential data")
-	case a.flags&flagED == 0 && len(b) != authDataLen:
-		return authData{}, fail(CheckV7, "the authenticator data has bytes after its signature counter")
-	case a.flags&flagED != 0 && len(b) == authDataLen:
-		return authData{}, fail(CheckV7, "the authenticator data says extensions follow, and none do")
+	a, err := webauthn.ParseAuthenticatorData(b)
+	if err != nil {
+		return webauthn.AuthenticatorData{}, fail(CheckV7, err.Error())
 	}
 	return a, nil
 }
 
-// clientData is the part of clientDataJSON the checks read.
-type clientData struct {
-	Type         string
-	Challenge    string
-	Origin       string
-	CrossOrigin  bool
-	HasTopOrigin bool
-}
-
-// maxJSONDepth bounds the nesting a client data object may have.
-const maxJSONDepth = 16
-
-// parseClientData reads clientDataJSON strictly: at most cockpitapi.ApprovalMaxClientDataBytes bytes of valid
-// UTF-8 holding exactly one JSON object, with no key twice in any object and nothing after it. type, challenge and
-// origin are strings, crossOrigin is a boolean when present. Other keys are allowed and not read (browsers add
-// some on purpose). Every failure is V4.
-func parseClientData(b []byte) (clientData, *CheckError) {
+// parseClientData reads clientDataJSON strictly (webauthn.ParseClientData) after the contract's size limit: at most
+// cockpitapi.ApprovalMaxClientDataBytes bytes of valid UTF-8 holding exactly one JSON object, with no key twice in
+// any object and nothing after it. type, challenge and origin are strings, crossOrigin is a boolean when present.
+// Other keys are allowed and not read (browsers add some on purpose). Every failure is V4.
+func parseClientData(b []byte) (webauthn.ClientData, *CheckError) {
 	if len(b) > cockpitapi.ApprovalMaxClientDataBytes {
-		return clientData{}, fail(CheckV4, fmt.Sprintf("the client data is larger than %d bytes", cockpitapi.ApprovalMaxClientDataBytes))
+		return webauthn.ClientData{}, fail(CheckV4, fmt.Sprintf("the client data is larger than %d bytes", cockpitapi.ApprovalMaxClientDataBytes))
 	}
-	if !utf8.Valid(b) {
-		return clientData{}, fail(CheckV4, "the client data is not valid UTF-8")
-	}
-	if err := strictJSONObject(b); err != nil {
-		return clientData{}, fail(CheckV4, "the client data is not one JSON object: "+err.Error())
-	}
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(b, &raw); err != nil {
-		return clientData{}, fail(CheckV4, "the client data is not one JSON object")
-	}
-	var cd clientData
-	for _, f := range []struct {
-		key string
-		to  *string
-	}{{"type", &cd.Type}, {"challenge", &cd.Challenge}, {"origin", &cd.Origin}} {
-		v, ok := raw[f.key]
-		if !ok || len(v) == 0 || v[0] != '"' {
-			return clientData{}, fail(CheckV4, fmt.Sprintf("the client data has no %s string", f.key))
-		}
-		if err := json.Unmarshal(v, f.to); err != nil {
-			return clientData{}, fail(CheckV4, fmt.Sprintf("the client data's %s is not a string", f.key))
-		}
-	}
-	if v, ok := raw["crossOrigin"]; ok {
-		if err := json.Unmarshal(v, &cd.CrossOrigin); err != nil || (string(v) != "true" && string(v) != "false") {
-			return clientData{}, fail(CheckV4, "the client data's crossOrigin is not true or false")
-		}
-	}
-	_, cd.HasTopOrigin = raw["topOrigin"]
-	return cd, nil
-}
-
-// strictJSONObject says why b is not exactly one JSON object with no key twice in any object.
-func strictJSONObject(b []byte) error {
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.UseNumber()
-	tok, err := dec.Token()
+	cd, err := webauthn.ParseClientData(b)
 	if err != nil {
-		return errors.New("it does not parse")
+		return webauthn.ClientData{}, fail(CheckV4, err.Error())
 	}
-	if d, ok := tok.(json.Delim); !ok || d != '{' {
-		return errors.New("it is not an object")
-	}
-	if err := walkJSON(dec, '{', 1); err != nil {
-		return err
-	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return errors.New("something follows the object")
-	}
-	return nil
-}
-
-// walkJSON reads the rest of an object or array whose opening delimiter was read.
-func walkJSON(dec *json.Decoder, open json.Delim, depth int) error {
-	if depth > maxJSONDepth {
-		return errors.New("it is nested too deeply")
-	}
-	keys := map[string]bool{}
-	for dec.More() {
-		if open == '{' {
-			kt, err := dec.Token()
-			if err != nil {
-				return errors.New("it does not parse")
-			}
-			k, ok := kt.(string)
-			if !ok {
-				return errors.New("it does not parse")
-			}
-			if keys[k] {
-				return errors.New("a key appears twice")
-			}
-			keys[k] = true
-		}
-		tok, err := dec.Token()
-		if err != nil {
-			return errors.New("it does not parse")
-		}
-		if d, ok := tok.(json.Delim); ok {
-			if err := walkJSON(dec, d, depth+1); err != nil {
-				return err
-			}
-		}
-	}
-	if _, err := dec.Token(); err != nil {
-		return errors.New("it does not parse")
-	}
-	return nil
+	return cd, nil
 }
 
 // decodeB64 decodes unpadded base64url with zero padding bits, the encoding of every assertion field.
@@ -238,97 +108,29 @@ func decodeB64(s string) ([]byte, bool) {
 	return b, err == nil
 }
 
-// The algorithm names, for the screen.
-var algNames = map[int]string{
-	cockpitapi.ApprovalAlgES256: "ES256",
-	cockpitapi.ApprovalAlgEdDSA: "EdDSA",
-	cockpitapi.ApprovalAlgRS256: "RS256",
-}
-
 // AlgName is an algorithm's name, or its number for one this opskit does not use.
-func AlgName(alg int) string {
-	if n, ok := algNames[alg]; ok {
-		return n
-	}
-	return fmt.Sprintf("algorithm %d", alg)
-}
+func AlgName(alg int) string { return webauthn.AlgName(alg) }
 
-// minRSABits is the smallest RSA key this opskit pins.
-const minRSABits = 2048
-
-// parsePublicKey reads a SubjectPublicKeyInfo and checks that it is a key of alg: a P-256 key for ES256, an
-// Ed25519 key for EdDSA, an RSA key of at least minRSABits bits for RS256. The DER must be the one canonical
-// encoding of the key (it re-encodes to the same bytes), so a key has one fingerprint.
-func parsePublicKey(spki []byte, alg int) (crypto.PublicKey, error) {
+// parsePublicKey reads a SubjectPublicKeyInfo of at most the contract's size and checks that it is a key of alg
+// (webauthn.ParsePublicKey): a P-256 key for ES256, an Ed25519 key for EdDSA, an RSA key of at least 2048 bits for
+// RS256. The DER must be the one canonical encoding of the key (it re-encodes to the same bytes), so a key has one
+// fingerprint.
+func parsePublicKey(spki []byte, alg int) (webauthn.PublicKey, error) {
 	if len(spki) == 0 || len(spki) > cockpitapi.ApprovalMaxPublicKeyBytes {
-		return nil, fmt.Errorf("the public key is not 1 to %d bytes", cockpitapi.ApprovalMaxPublicKeyBytes)
+		return webauthn.PublicKey{}, fmt.Errorf("the public key is not 1 to %d bytes", cockpitapi.ApprovalMaxPublicKeyBytes)
 	}
-	pub, err := x509.ParsePKIXPublicKey(spki)
-	if err != nil {
-		return nil, errors.New("the public key is not a SubjectPublicKeyInfo this opskit reads")
-	}
-	if again, err := x509.MarshalPKIXPublicKey(pub); err != nil || !bytes.Equal(again, spki) {
-		return nil, errors.New("the public key is not in its canonical DER encoding")
-	}
-	switch alg {
-	case cockpitapi.ApprovalAlgES256:
-		if k, ok := pub.(*ecdsa.PublicKey); ok && k.Curve == elliptic.P256() {
-			return k, nil
-		}
-	case cockpitapi.ApprovalAlgEdDSA:
-		if k, ok := pub.(ed25519.PublicKey); ok {
-			return k, nil
-		}
-	case cockpitapi.ApprovalAlgRS256:
-		if k, ok := pub.(*rsa.PublicKey); ok {
-			if k.N.BitLen() < minRSABits {
-				return nil, fmt.Errorf("the RSA key is shorter than %d bits", minRSABits)
-			}
-			return k, nil
-		}
-	default:
-		return nil, fmt.Errorf("%s is not an algorithm this opskit accepts (ES256, EdDSA, RS256)", AlgName(alg))
-	}
-	return nil, fmt.Errorf("the public key is not a key for %s", AlgName(alg))
-}
-
-// verifySignature checks sig over signed with key, by alg, which is always the pinned algorithm, never one the
-// assertion names. ES256 takes an ASN.1 DER signature (crypto/ecdsa.VerifyASN1), EdDSA the 64-byte signature
-// over the message itself, RS256 PKCS #1 v1.5 over SHA-256.
-func verifySignature(alg int, key crypto.PublicKey, signed, sig []byte) bool {
-	switch alg {
-	case cockpitapi.ApprovalAlgES256:
-		k, ok := key.(*ecdsa.PublicKey)
-		if !ok {
-			return false
-		}
-		h := sha256.Sum256(signed)
-		return ecdsa.VerifyASN1(k, h[:], sig)
-	case cockpitapi.ApprovalAlgEdDSA:
-		k, ok := key.(ed25519.PublicKey)
-		if !ok || len(k) != ed25519.PublicKeySize {
-			return false
-		}
-		return ed25519.Verify(k, signed, sig)
-	case cockpitapi.ApprovalAlgRS256:
-		k, ok := key.(*rsa.PublicKey)
-		if !ok {
-			return false
-		}
-		h := sha256.Sum256(signed)
-		return rsa.VerifyPKCS1v15(k, crypto.SHA256, h[:], sig) == nil
-	}
-	return false
+	return webauthn.ParsePublicKey(spki, alg)
 }
 
 // assertionWant is what one assertion must show: the challenge this machine computed, the pinned origin, the
-// pinned relying party, the pinned key and algorithm, the pinned backup-eligible flag and the stored counter.
+// pinned relying party, the pinned key read for the pinned algorithm, the pinned backup-eligible flag and the
+// stored counter.
 type assertionWant struct {
 	challenge      [32]byte
 	origin         string
 	rpID           string
-	alg            int
-	key            crypto.PublicKey // nil: the key could not be read (V10 fails)
+	key            webauthn.PublicKey // bound to the pinned algorithm
+	keyOK          bool               // false: the key could not be read (V10 fails)
 	keyErr         string
 	backupEligible *bool // nil at enrolment: nothing is pinned yet
 	signCount      uint32
@@ -355,8 +157,8 @@ func checkAssertionParts(w assertionWant, authRaw, clientRaw, sig []byte, sigOK 
 		if cd.Type != ClientDataGet {
 			add(fail(CheckV4, "the client data is not of type "+ClientDataGet))
 		}
-		got, ok := decodeB64(cd.Challenge)
-		if !ok || len(got) != len(w.challenge) || subtle.ConstantTimeCompare(got, w.challenge[:]) != 1 {
+		got, err := cd.Challenge()
+		if err != nil || len(got) != len(w.challenge) || subtle.ConstantTimeCompare(got, w.challenge[:]) != 1 {
 			add(fail(CheckV5, "the signed challenge is not this request's own"))
 		}
 		switch {
@@ -372,25 +174,23 @@ func checkAssertionParts(w assertionWant, authRaw, clientRaw, sig []byte, sigOK 
 	add(adErr)
 	var seen assertionSeen
 	if adErr == nil {
-		seen = assertionSeen{flags: ad.Flags(), signCount: ad.signCount}
+		seen = assertionSeen{flags: authFlags(ad.Flags), signCount: ad.SignCount}
 		want := sha256.Sum256([]byte(w.rpID))
-		if w.rpID == "" || subtle.ConstantTimeCompare(ad.rpIDHash, want[:]) != 1 {
+		if w.rpID == "" || subtle.ConstantTimeCompare(ad.RPIDHash[:], want[:]) != 1 {
 			add(fail(CheckV7, "the assertion is for another relying party"))
 		}
-		add(checkFlags(ad.flags, w.backupEligible))
-		if w.signCount != 0 && ad.signCount <= w.signCount {
+		add(checkFlags(ad.Flags, w.backupEligible))
+		if w.signCount != 0 && ad.SignCount <= w.signCount {
 			add(fail(CheckV9, "the signature counter did not grow (a copied passkey?)"))
 		}
 	}
 	switch {
 	case !sigOK:
 		add(fail(CheckV10, fmt.Sprintf("the signature is not base64url of 1 to %d bytes", cockpitapi.ApprovalMaxSignatureBytes)))
-	case w.key == nil:
+	case !w.keyOK:
 		add(fail(CheckV10, "the pinned key cannot be used: "+w.keyErr))
 	default:
-		h := sha256.Sum256(clientRaw)
-		signed := append(append([]byte{}, authRaw...), h[:]...)
-		if !verifySignature(w.alg, w.key, signed, sig) {
+		if !w.key.Verify(authRaw, clientRaw, sig) {
 			add(fail(CheckV10, "the signature does not verify with the pinned key"))
 		}
 	}
@@ -401,13 +201,13 @@ func checkAssertionParts(w assertionWant, authRaw, clientRaw, sig []byte, sigOK 
 // refused (WebAuthn says it cannot happen); the backup-eligible flag equals the one pinned at enrolment (it never
 // changes for one credential); and, when AllowSyncedPasskeys is false, a backup-eligible key is refused.
 func checkFlags(f byte, pinnedBE *bool) *CheckError {
-	be := f&flagBE != 0
+	be := f&webauthn.FlagBE != 0
 	switch {
-	case f&flagUP == 0:
+	case f&webauthn.FlagUP == 0:
 		return fail(CheckV8, "the passkey did not report a person present")
-	case f&flagUV == 0:
+	case f&webauthn.FlagUV == 0:
 		return fail(CheckV8, "the passkey did not verify the person (no PIN or biometric)")
-	case f&flagBS != 0 && !be:
+	case f&webauthn.FlagBS != 0 && !be:
 		return fail(CheckV8, "the passkey reports a backup without being able to back up")
 	case pinnedBE != nil && *pinnedBE != be:
 		return fail(CheckV8, "the passkey's backup-eligible flag differs from the one pinned at enrolment")

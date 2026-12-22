@@ -470,7 +470,7 @@ func checkApproval(in ApprovalCheck) (Verified, []*CheckError) {
 
 // wantFor is what an assertion by the pinned credential c must show for challenge.
 func wantFor(c Credential, challenge [32]byte) assertionWant {
-	w := assertionWant{challenge: challenge, origin: c.Origin, rpID: c.RPID, alg: c.Alg, signCount: c.SignCount}
+	w := assertionWant{challenge: challenge, origin: c.Origin, rpID: c.RPID, signCount: c.SignCount}
 	be := c.Flags.BackupEligible
 	w.backupEligible = &be
 	spki, ok := decodeB64(c.PublicKeySPKI)
@@ -483,6 +483,6 @@ func wantFor(c Credential, challenge [32]byte) assertionWant {
 		w.keyErr = err.Error()
 		return w
 	}
-	w.key = key
+	w.key, w.keyOK = key, true
 	return w
 }
