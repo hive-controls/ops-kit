@@ -93,7 +93,7 @@ func lockRecords(dataDir string, wait time.Duration) (func(), error) {
 	if err := paths.RejectSymlinks(dataDir, p); err != nil {
 		return nil, errLinkOnTheWay(recordsLockName)
 	}
-	deadline := time.Now().Add(wait)
+	deadline := recordsLockClock.now().Add(wait)
 	for {
 		l, err := filelock.TryLock(p)
 		if err == nil {
@@ -102,12 +102,23 @@ func lockRecords(dataDir string, wait time.Duration) (func(), error) {
 		if !errors.Is(err, filelock.ErrLocked) {
 			return nil, fmt.Errorf("%s: cannot be locked (%v)", recordsLockName, pathErrCause(err))
 		}
-		if !time.Now().Before(deadline) {
+		if !recordsLockClock.now().Before(deadline) {
 			return nil, ErrRecordsBusy
 		}
-		time.Sleep(5 * time.Millisecond)
+		recordsLockClock.sleep(recordsLockPoll)
 	}
 }
+
+// recordsLockPoll is the pause between two tries for the records lock.
+const recordsLockPoll = 5 * time.Millisecond
+
+// recordsLockClock is the clock the records lock waits by: its deadline and its pauses. It is time.Now and
+// time.Sleep; a test gives it a clock of its own to add up how long a path waits for the lock, which the code
+// decides, instead of timing the path on the wall clock, which the machine decides.
+var recordsLockClock = struct {
+	now   func() time.Time
+	sleep func(time.Duration)
+}{time.Now, time.Sleep}
 
 // grants are the states a move into must still be inside the request's (or token's) lifetime.
 var grants = map[string]bool{StateApproved: true, StateApplied: true, StateConsumed: true}
