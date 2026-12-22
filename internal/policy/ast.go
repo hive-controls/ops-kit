@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/hive-controls/ops-kit/internal/formats"
 	"github.com/hive-controls/ops-kit/internal/paths"
@@ -71,6 +72,9 @@ type scan struct {
 
 	memo        *paths.Memo // file-system answers for this decision, shared by every path it resolves
 	memoCharged int         // the memo's lookups already charged to work
+	// timeout is the analysis budget's time limit for main's resolver of each working folder and for the added
+	// phase, each from when it starts (Request.AnalysisTimeout; paths.DefaultTimeout unless a test sets it).
+	timeout time.Duration
 
 	// The added phase (added.go): extra is set while it runs; x holds its queue and its own resolver.
 	extra bool
@@ -83,7 +87,7 @@ type scan struct {
 }
 
 func newScan(pol formats.PolicyConfig, disabled map[string]bool, scopeRoot string) *scan {
-	return &scan{pol: pol, disabled: disabled, scopeRoot: scopeRoot, seen: map[string]bool{}}
+	return &scan{pol: pol, disabled: disabled, scopeRoot: scopeRoot, seen: map[string]bool{}, timeout: paths.DefaultTimeout}
 }
 
 // add records a finding once per (rule, action key): one override token covers exactly that pair.

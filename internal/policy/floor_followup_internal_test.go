@@ -34,9 +34,6 @@ func TestTwoFullListingsAreJudged(t *testing.T) {
 	if testing.Short() {
 		t.Skip("slow, left to make check and CI: two full glob listings in one removal are judged, three are refused at the cap")
 	}
-	was := addedTimeout
-	addedTimeout = time.Hour // counted, not timed
-	t.Cleanup(func() { addedTimeout = was })
 	root := t.TempDir()
 	repo, data := filepath.Join(root, "repo"), filepath.Join(root, "data")
 	if err := os.MkdirAll(filepath.Join(data, ApprovalsDirName), 0o700); err != nil {
@@ -100,9 +97,6 @@ func TestInFullFreesOnlyAGlobListedAndWrittenInFull(t *testing.T) {
 // A glob that can list a guard file is still refused, whoever finds it: a listed guard file judged as a write of the
 // name (rm), a copy's source glob read (cp), and a listing cut at 4,096 names, past which the guard files lie.
 func TestAGlobThatCanListAGuardFileIsStillJudged(t *testing.T) {
-	was := addedTimeout
-	addedTimeout = time.Hour
-	t.Cleanup(func() { addedTimeout = was })
 	repo, data := linkedGuardEnv(t)
 	pre := names(200, "t%d")
 	for _, c := range []struct{ name, cmd, verb string }{
@@ -161,7 +155,7 @@ func TestAGlobListedInFullIsStillReadAfterMainsResolverRanOut(t *testing.T) {
 		if c.d == P {
 			pre, tool = "Remove-Item "+strings.ReplaceAll(names(200, "t%d"), " ", ",")+"; ", "PowerShell"
 		}
-		res := Evaluate(Request{ToolName: tool, Command: pre + c.text, Dialect: c.d, Cwd: repo, RepoRoot: repo, DataDir: data})
+		res := Evaluate(Request{ToolName: tool, Command: pre + c.text, Dialect: c.d, Cwd: repo, RepoRoot: repo, DataDir: data, AnalysisTimeout: testAnalysisTimeout})
 		if res.Decision != DecisionDeny || res.RuleID != ruleOverrideTamper || res.Overridable {
 			t.Errorf("%s <200> %s: want the permanent override-tamper refusal, got %s %s (%s)", tool, c.text, res.Decision, res.RuleID, res.Reason)
 		}
@@ -214,9 +208,6 @@ func TestManyGlobWordsListingTheSameNameAreReadNotCounted(t *testing.T) {
 	if testing.Short() {
 		t.Skip("slow, left to make check and CI: many glob words that list one name are read, not counted, up to the lookup limit")
 	}
-	was := addedTimeout
-	addedTimeout = time.Hour
-	t.Cleanup(func() { addedTimeout = was })
 	root := t.TempDir()
 	repo, data := filepath.Join(root, "repo"), filepath.Join(root, "data")
 	for _, d := range []string{filepath.Join(data, ApprovalsDirName), filepath.Join(repo, "small2")} {
@@ -249,7 +240,7 @@ func TestManyGlobWordsListingTheSameNameAreReadNotCounted(t *testing.T) {
 		{DialectPowerShell, "Remove-Item -Force " + words(17000, ","), true},
 	} {
 		tool := map[Dialect]string{DialectBash: "Bash", DialectPowerShell: "PowerShell"}[c.d]
-		d := Decide(Request{ToolName: tool, Command: c.cmd, Dialect: c.d, Cwd: repo, RepoRoot: repo, DataDir: data})
+		d := Decide(Request{ToolName: tool, Command: c.cmd, Dialect: c.d, Cwd: repo, RepoRoot: repo, DataDir: data, AnalysisTimeout: testAnalysisTimeout})
 		res := d.Commit()
 		name := fmt.Sprintf("%s %.40s… (%d bytes)", tool, c.cmd, len(c.cmd))
 		if c.refused {

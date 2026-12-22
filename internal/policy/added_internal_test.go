@@ -14,10 +14,22 @@ import (
 	"github.com/hive-controls/ops-kit/internal/paths"
 )
 
-// addedScan reads one call as Decide does and returns its scan, for what the added phase did.
+// testAnalysisTimeout is the analysis budget's time limit of this package's tests about decisions: counted, not
+// timed, so a call is read the same on a fast machine, a slow one and under the race detector. No test run lasts an
+// hour (go test stops a binary after 10 minutes unless told otherwise). The limit's own refusal has its own tests
+// (TestDeadlineRefusalHasItsOwnReason, TestMainResolverHasTheDecisionsTimeLimit).
+const testAnalysisTimeout = time.Hour
+
+// addedScan reads one call as Decide does and returns its scan, for what the added phase did, with the time limit no
+// test reaches.
 func addedScan(d Dialect, cmd, cwd, data string) *scan {
+	return addedScanWithin(testAnalysisTimeout, d, cmd, cwd, data)
+}
+
+// addedScanWithin is addedScan with the analysis budget's time limit given (Request.AnalysisTimeout).
+func addedScanWithin(timeout time.Duration, d Dialect, cmd, cwd, data string) *scan {
 	s := newScan(formats.PolicyConfig{}, effectiveDisabledRules(nil), cwd)
-	s.dataDir = data
+	s.dataDir, s.timeout = data, timeout
 	s.evalText(d, cmd, cwd)
 	s.runAdded()
 	return s
@@ -39,9 +51,6 @@ func TestAddedPhaseJudgesEachPathOnceAndAtMostTheCap(t *testing.T) {
 	if testing.Short() {
 		t.Skip("slow, left to make check and CI: the added phase judges each path once and at most the path cap")
 	}
-	was := addedTimeout
-	addedTimeout = time.Hour
-	t.Cleanup(func() { addedTimeout = was })
 	root := t.TempDir()
 	repo, data := filepath.Join(root, "repo"), filepath.Join(root, "data")
 	for _, d := range []string{filepath.Join(repo, "many"), filepath.Join(repo, "build"), filepath.Join(data, ApprovalsDirName)} {
@@ -219,9 +228,9 @@ func reasonOf(s *scan, rule string) string {
 // token through the same link after many guard-named reads (B15). The reason is the count refusal's.
 func TestUnfinishedReResolutionRefusesTheCall(t *testing.T) {
 	repo, data := linkedGuardEnv(t)
-	wasT, wasL := addedTimeout, addedMaxLookups
-	addedTimeout, addedMaxLookups = time.Hour, 1
-	t.Cleanup(func() { addedTimeout, addedMaxLookups = wasT, wasL })
+	was := addedMaxLookups
+	addedMaxLookups = 1
+	t.Cleanup(func() { addedMaxLookups = was })
 	for _, c := range []struct{ name, cmd string }{
 		{"write", "touch " + names(200, "t%d") + " && echo x > lnk/trusted-hooks.json"},
 		{"guard-named read", "cat " + names(200, "a%d/daemon.token") + " lnk/daemon.token"},
@@ -236,11 +245,41 @@ func TestUnfinishedReResolutionRefusesTheCall(t *testing.T) {
 // A refusal the added phase's deadline causes has its own reason: the call took too long to read in full.
 func TestDeadlineRefusalHasItsOwnReason(t *testing.T) {
 	repo, data := linkedGuardEnv(t)
-	was := addedTimeout
-	addedTimeout = -time.Second // spent before the phase starts
-	t.Cleanup(func() { addedTimeout = was })
-	s := addedScan(DialectBash, "touch "+names(200, "t%d")+" && echo x > lnk/trusted-hooks.json", repo, data)
+	s := addedScanWithin(-time.Second, DialectBash, "touch "+names(200, "t%d")+" && echo x > lnk/trusted-hooks.json", repo, data) // spent before the call is read
 	if got := reasonOf(s, ruleAnalysisBudget); got != analysisTimeReason {
 		t.Errorf("want the analysis-budget refusal with the time reason, got %q (findings %v)", got, s.findings)
+	}
+}
+
+// The analysis budget has one time limit per decision, Request.AnalysisTimeout: main's resolver of each working
+// folder has it as the added phase does, and a request that sets none has the production limit of 1 second. So a
+// test can lift it (its outcome then does not depend on the machine's speed) or spend it (the refusal itself), and
+// no caller that leaves it unset gets anything but the production limit.
+func TestMainResolverHasTheDecisionsTimeLimit(t *testing.T) {
+	if paths.DefaultTimeout != time.Second {
+		t.Fatalf("the production limit is %v, want 1 s (ADR-0009 Decision 6)", paths.DefaultTimeout)
+	}
+	if s := newScan(formats.PolicyConfig{}, effectiveDisabledRules(nil), ""); s.timeout != paths.DefaultTimeout {
+		t.Fatalf("a scan starts with the limit %v, want the production %v", s.timeout, paths.DefaultTimeout)
+	}
+	dir := t.TempDir()
+	for _, c := range []struct {
+		timeout    time.Duration
+		understood bool
+	}{{testAnalysisTimeout, true}, {-time.Second, false}} {
+		s := newScan(formats.PolicyConfig{}, effectiveDisabledRules(nil), dir)
+		s.timeout = c.timeout
+		r := s.canon(dir).Canonicalize(filepath.Join(dir, "x"))
+		if r.Understood() != c.understood || !c.understood && r.Reason != paths.ReasonDeadline {
+			t.Errorf("main's resolver with the limit %v: %+v, want understood %v (else past the deadline)", c.timeout, r, c.understood)
+		}
+	}
+	// Decide gives the request's limit to the scan: spent, a removal is refused for taking too long.
+	res := Evaluate(Request{ToolName: "Bash", Command: "rm -f build/old.txt", Dialect: DialectBash, Cwd: dir, RepoRoot: dir, AnalysisTimeout: -time.Second})
+	if res.Decision != DecisionDeny || res.RuleID != ruleAnalysisBudget || !strings.Contains(res.Reason, analysisTimeReason) {
+		t.Errorf("a spent limit: want the analysis-budget refusal for taking too long, got %s %s (%s)", res.Decision, res.RuleID, res.Reason)
+	}
+	if res := Evaluate(Request{ToolName: "Bash", Command: "rm -f build/old.txt", Dialect: DialectBash, Cwd: dir, RepoRoot: dir, AnalysisTimeout: testAnalysisTimeout}); res.Decision != DecisionAllow {
+		t.Errorf("a lifted limit: want allowed, got %s %s (%s)", res.Decision, res.RuleID, res.Reason)
 	}
 }

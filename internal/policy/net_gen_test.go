@@ -34,6 +34,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hive-controls/ops-kit/internal/formats"
 	"github.com/hive-controls/ops-kit/internal/policy"
@@ -219,12 +220,19 @@ func replaceFold(s, from, to string) string {
 	return b.String()
 }
 
+// netAnalysisTimeout is the analysis budget's time limit the net reads every text with: the net records decisions,
+// not time, so a text is read the same on a fast machine, a slow one and under the race detector. No test run lasts
+// an hour (go test stops a binary after 10 minutes unless told otherwise). The limit's own refusal is tested by
+// TestDeadlineRefusalHasItsOwnReason and TestSpentAnalysisTimeRefusesOnEveryPath.
+const netAnalysisTimeout = time.Hour
+
 // netRead reads one text in one mode as main reads it, in the layout.
 func netRead(mode, text, root string) netResult {
 	filled := netFill(text, root)
 	repo, data := filepath.Join(root, "repo"), filepath.Join(root, "data")
 	req := policy.Request{Cwd: repo, RepoRoot: repo, DataDir: data, Policy: formats.PolicyConfig{ProtectedBranches: []string{"main"}},
-		LookPath: func(string) (string, error) { return "", os.ErrNotExist }} // no program on PATH changes a reading
+		LookPath:        func(string) (string, error) { return "", os.ErrNotExist }, // no program on PATH changes a reading
+		AnalysisTimeout: netAnalysisTimeout}
 	switch mode {
 	case "bash":
 		req.ToolName, req.Command, req.Dialect = "Bash", filled, policy.DialectBash
