@@ -109,6 +109,7 @@ func TestSessionStartAlwaysOnDaemonSelfHeal(t *testing.T) {
 				triggeredArgs = append(triggeredArgs, args)
 				return nil
 			},
+			AnalysisTimeout: testAnalysisTimeout,
 		}, stdin, &out, &errBuf)
 		if code != 0 {
 			t.Fatalf("hookrt.Run SessionStart exit=%d stderr=%s", code, errBuf.String())
@@ -161,13 +162,14 @@ func TestSessionStartSelfHealTestModeAndErrorSurfacing(t *testing.T) {
 		var out, errBuf bytes.Buffer
 		stdin := strings.NewReader(`{"cwd":"` + filepath.ToSlash(repoDir) + `"}`)
 		code := hookrt.Run(hookrt.Options{
-			Harness:  "claude",
-			Event:    "SessionStart",
-			Version:  "0.1.0",
-			Commit:   "be95cdd",
-			HomeDir:  homeDir,
-			DataDir:  dataDir,
-			Resolver: &res,
+			Harness:         "claude",
+			Event:           "SessionStart",
+			Version:         "0.1.0",
+			Commit:          "be95cdd",
+			HomeDir:         homeDir,
+			DataDir:         dataDir,
+			Resolver:        &res,
+			AnalysisTimeout: testAnalysisTimeout,
 		}, stdin, &out, &errBuf)
 		if code != 0 {
 			t.Fatalf("hookrt.Run exit=%d stderr=%s", code, errBuf.String())
@@ -206,6 +208,7 @@ func TestSessionStartSelfHealTestModeAndErrorSurfacing(t *testing.T) {
 			SelfHealStartFunc: func(string, []string) error {
 				return errors.New("restart-exec-failed")
 			},
+			AnalysisTimeout: testAnalysisTimeout,
 		}, stdin, &out, &errBuf)
 		if code != 0 {
 			t.Fatalf("hookrt.Run exit=%d stderr=%s", code, errBuf.String())

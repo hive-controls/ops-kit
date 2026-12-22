@@ -208,7 +208,7 @@ func runDenyCaseOn(t *testing.T, e denyEnv, c denyCase, payload, dialectGOOS str
 	var out, errBuf bytes.Buffer
 	// DataDir is given outright: a resolver that plays another OS rewrites OPSKIT_DATA_DIR in that OS's spelling,
 	// which on this host is a different, relative path.
-	code := hookrt.Run(hookrt.Options{Harness: c.harness, Event: c.event, Resolver: machineResolver(e, c.goos), OverridesDir: e.over, DataDir: e.data, DialectGOOS: dialectGOOS},
+	code := hookrt.Run(hookrt.Options{Harness: c.harness, Event: c.event, Resolver: machineResolver(e, c.goos), OverridesDir: e.over, DataDir: e.data, DialectGOOS: dialectGOOS, AnalysisTimeout: testAnalysisTimeout},
 		strings.NewReader(payload), &out, &errBuf)
 	return code, e.normalise(out.String())
 }
@@ -434,7 +434,7 @@ func TestPhoneApprovalOfferedInASessionTheDaemonLaunched(t *testing.T) {
 				return base(k)
 			}
 			var out, errBuf bytes.Buffer
-			hookrt.Run(hookrt.Options{Harness: c.harness, Event: c.event, Resolver: res, OverridesDir: e.over, DataDir: e.data, DialectGOOS: c.goos},
+			hookrt.Run(hookrt.Options{Harness: c.harness, Event: c.event, Resolver: res, OverridesDir: e.over, DataDir: e.data, DialectGOOS: c.goos, AnalysisTimeout: testAnalysisTimeout},
 				strings.NewReader(e.payload(t, c)), &out, &errBuf)
 			reason, _ := reasonOf(t, c.harness, e.normalise(out.String()))
 			if got := strings.Contains(reason, "phone approval: request "); got != tc.offered {

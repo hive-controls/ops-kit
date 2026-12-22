@@ -220,11 +220,12 @@ func replaceFold(s, from, to string) string {
 	return b.String()
 }
 
-// netAnalysisTimeout is the analysis budget's time limit the net reads every text with: the net records decisions,
-// not time, so a text is read the same on a fast machine, a slow one and under the race detector. No test run lasts
-// an hour (go test stops a binary after 10 minutes unless told otherwise). The limit's own refusal is tested by
-// TestDeadlineRefusalHasItsOwnReason and TestSpentAnalysisTimeRefusesOnEveryPath.
-const netAnalysisTimeout = time.Hour
+// testAnalysisTimeout is the analysis budget's time limit (Request.AnalysisTimeout) of every decision this package's
+// tests make: they test decisions, not time, so a call is read the same on a fast machine, a slow one and under the
+// race detector (the net, recorded once, is the largest of them). No test run lasts an hour (go test stops a binary
+// after 10 minutes unless told otherwise). TestDecisionTestsLiftTheAnalysisTime holds every test to it; the limit's
+// own refusal is tested by TestDeadlineRefusalHasItsOwnReason and TestSpentAnalysisTimeRefusesOnEveryPath.
+const testAnalysisTimeout = time.Hour
 
 // netRead reads one text in one mode as main reads it, in the layout.
 func netRead(mode, text, root string) netResult {
@@ -232,7 +233,7 @@ func netRead(mode, text, root string) netResult {
 	repo, data := filepath.Join(root, "repo"), filepath.Join(root, "data")
 	req := policy.Request{Cwd: repo, RepoRoot: repo, DataDir: data, Policy: formats.PolicyConfig{ProtectedBranches: []string{"main"}},
 		LookPath:        func(string) (string, error) { return "", os.ErrNotExist }, // no program on PATH changes a reading
-		AnalysisTimeout: netAnalysisTimeout}
+		AnalysisTimeout: testAnalysisTimeout}
 	switch mode {
 	case "bash":
 		req.ToolName, req.Command, req.Dialect = "Bash", filled, policy.DialectBash

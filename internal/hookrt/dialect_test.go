@@ -74,6 +74,7 @@ func (e dialectPayloadEnv) run(t *testing.T, harness, event, goos, payload strin
 	code := hookrt.Run(hookrt.Options{
 		Harness: harness, Event: event, Resolver: res, HomeDir: e.home, DataDir: e.data,
 		OverridesDir: e.over, LookPath: look, RTKOverride: &rtk,
+		AnalysisTimeout: testAnalysisTimeout,
 	}, strings.NewReader(payload), &out, &errb)
 	return code, out.String()
 }

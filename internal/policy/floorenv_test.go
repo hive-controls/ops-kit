@@ -34,7 +34,7 @@ func cwdDecide(d policy.Dialect, cwd, repo, data, cmd string) policy.Result {
 	if d == policy.DialectPowerShell {
 		tool = "PowerShell"
 	}
-	return policy.Evaluate(policy.Request{ToolName: tool, Command: cmd, Dialect: d, Cwd: cwd, RepoRoot: repo, DataDir: data})
+	return policy.Evaluate(policy.Request{ToolName: tool, Command: cmd, Dialect: d, Cwd: cwd, RepoRoot: repo, DataDir: data, AnalysisTimeout: testAnalysisTimeout})
 }
 
 // psSpellings is a PowerShell text as written and, when it holds a "/", with every "/" written "\": PowerShell

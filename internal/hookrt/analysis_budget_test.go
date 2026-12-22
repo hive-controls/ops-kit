@@ -15,7 +15,7 @@ import (
 // too long, made without racing the clock.
 const spentAnalysisTimeout = -time.Second
 
-// The policy floor's analysis-budget time limit decides nothing in a test about decisions (netAnalysisTimeout), so its
+// The policy floor's analysis-budget time limit decides nothing in a test about decisions (testAnalysisTimeout), so its
 // own refusal is tested here, without the clock deciding: a limit spent before the call is read refuses the call with
 // analysis-budget, never allows it, on the plain path (no trust file) and on both phone-approval paths (no rule
 // listed, armed), and the three refusals agree as the differential requires: the same refusal, its one phone-approval
@@ -58,7 +58,7 @@ func TestSpentAnalysisTimeRefusesOnEveryPath(t *testing.T) {
 		where := c.mode + " " + c.text
 
 		// Within the limit: allowed, the same answer on every machine.
-		setBudget(netAnalysisTimeout)
+		setBudget(testAnalysisTimeout)
 		code0, out0 := none.run(c.mode, c.text)
 		if d, _, _ := netReason(t, out0); d == "deny" {
 			t.Fatalf("%s: refused within the limit: %s", where, out0)
@@ -89,7 +89,7 @@ func TestSpentAnalysisTimeRefusesOnEveryPath(t *testing.T) {
 		}
 
 		// One limit per machine: a reading past it and one within it disagree on the same call.
-		noRule.budget, armed.budget = spentAnalysisTimeout, netAnalysisTimeout
+		noRule.budget, armed.budget = spentAnalysisTimeout, testAnalysisTimeout
 		_, out1 := noRule.run(c.mode, c.text)
 		_, out2 := armed.run(c.mode, c.text)
 		d1, _, _ := netReason(t, out1)
@@ -105,7 +105,7 @@ func TestSpentAnalysisTimeRefusesOnEveryPath(t *testing.T) {
 	for _, c := range []struct {
 		budget  time.Duration
 		refused bool
-	}{{spentAnalysisTimeout, true}, {netAnalysisTimeout, false}} {
+	}{{spentAnalysisTimeout, true}, {testAnalysisTimeout, false}} {
 		derive := hookrt.Rederive(hookrt.Options{Resolver: armed.res, DataDir: armed.data, HomeDir: armed.home, DialectGOOS: "windows", AnalysisTimeout: c.budget})
 		got, err := derive(call)
 		budget := false

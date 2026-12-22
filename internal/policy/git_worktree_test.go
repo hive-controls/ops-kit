@@ -15,7 +15,7 @@ func TestGitDiscardsUncommittedWork(t *testing.T) {
 		if d == policy.DialectPowerShell {
 			tool = "PowerShell"
 		}
-		return policy.Evaluate(policy.Request{ToolName: tool, Command: cmd, Dialect: d, Cwd: repo, RepoRoot: repo})
+		return policy.Evaluate(policy.Request{ToolName: tool, Command: cmd, Dialect: d, Cwd: repo, RepoRoot: repo, AnalysisTimeout: testAnalysisTimeout})
 	}
 	refused := map[string]string{
 		"git checkout -f feature":                   "git:checkout:force",

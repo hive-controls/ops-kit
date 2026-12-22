@@ -184,7 +184,7 @@ func (f *phoneFixture) handshake(at time.Time) {
 func (f *phoneFixture) hookOptions() hookrt.Options {
 	res := f.res
 	return hookrt.Options{Harness: "antigravity", Event: "PreToolUse", Resolver: &res, OverridesDir: f.over, DataDir: f.data, HomeDir: f.home,
-		Now: f.clock.now, DialectGOOS: "windows"}
+		Now: f.clock.now, DialectGOOS: "windows", AnalysisTimeout: testAnalysisTimeout}
 }
 
 func (f *phoneFixture) newDaemon() *daemon.Daemon {

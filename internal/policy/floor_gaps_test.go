@@ -26,6 +26,7 @@ func decideIn(t *testing.T, repo string, c shellCase) policy.Result {
 	return policy.Evaluate(policy.Request{
 		ToolName: tool, Command: c.cmd, Dialect: c.dialect, Cwd: repo, RepoRoot: repo,
 		DataDir: filepath.Join(t.TempDir(), "ops-kit"), Policy: formats.PolicyConfig{ProtectedBranches: []string{"main"}},
+		AnalysisTimeout: testAnalysisTimeout,
 	})
 }
 
@@ -329,7 +330,7 @@ func TestAllowingFixesNeighbours(t *testing.T) {
 		cmd := strings.ReplaceAll(macros.Replace(n.cmd), "ROOT", filepath.ToSlash(root))
 		tool := map[policy.Dialect]string{policy.DialectBash: "Bash", policy.DialectPowerShell: "PowerShell"}[n.d]
 		res := policy.Evaluate(policy.Request{ToolName: tool, Command: cmd, Dialect: n.d, Cwd: repo, RepoRoot: repo, DataDir: data,
-			Policy: formats.PolicyConfig{ProtectedBranches: []string{"main"}}})
+			Policy: formats.PolicyConfig{ProtectedBranches: []string{"main"}}, AnalysisTimeout: testAnalysisTimeout})
 		got := "allow"
 		if res.Decision != policy.DecisionAllow {
 			got = res.RuleID

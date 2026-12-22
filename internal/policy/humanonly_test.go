@@ -15,7 +15,7 @@ func TestHumanOnlyCommandsDeniedInToolCalls(t *testing.T) {
 	repo := t.TempDir()
 	pol := formats.PolicyConfig{DisabledRules: []string{"override-tamper", "unparsed-shell", "indirect-shell-exec"}}
 	eval := func(cmd string) policy.Result {
-		return policy.Evaluate(policy.Request{ToolName: "Bash", Command: cmd, Cwd: repo, RepoRoot: repo, Policy: pol})
+		return policy.Evaluate(policy.Request{ToolName: "Bash", Command: cmd, Cwd: repo, RepoRoot: repo, Policy: pol, AnalysisTimeout: testAnalysisTimeout})
 	}
 	denied := []string{
 		`opskit override --rule destructive-fs --action "rm:-rf:/" --cwd . --reason x`,
@@ -114,7 +114,7 @@ func TestApprovalsHumanOnlyVerbsInEverySpelling(t *testing.T) {
 	repo := t.TempDir()
 	pol := formats.PolicyConfig{DisabledRules: []string{"override-tamper", "unparsed-shell", "indirect-shell-exec"}}
 	eval := func(tool string, d policy.Dialect, cmd string) policy.Result {
-		return policy.Evaluate(policy.Request{ToolName: tool, Dialect: d, Command: cmd, Cwd: repo, RepoRoot: repo, Policy: pol})
+		return policy.Evaluate(policy.Request{ToolName: tool, Dialect: d, Command: cmd, Cwd: repo, RepoRoot: repo, Policy: pol, AnalysisTimeout: testAnalysisTimeout})
 	}
 	bash := []string{
 		`opskit approvals %s`,
@@ -206,7 +206,7 @@ func TestApprovalsHumanOnlyVerbsInEverySpelling(t *testing.T) {
 func TestCmdAndCommandRunTheRestAsACommand(t *testing.T) {
 	repo := t.TempDir()
 	eval := func(cmd string) policy.Result {
-		return policy.Evaluate(policy.Request{ToolName: "Bash", Command: cmd, Cwd: repo, RepoRoot: repo})
+		return policy.Evaluate(policy.Request{ToolName: "Bash", Command: cmd, Cwd: repo, RepoRoot: repo, AnalysisTimeout: testAnalysisTimeout})
 	}
 	for _, cmd := range []string{
 		`cmd /c npm run build -- --out $OUT`,
@@ -241,7 +241,7 @@ func TestRoomOwnerIsHumanOnlyInPowerShell(t *testing.T) {
 	repo := t.TempDir()
 	pol := formats.PolicyConfig{DisabledRules: []string{"override-tamper", "unparsed-shell", "indirect-shell-exec"}}
 	eval := func(cmd string) policy.Result {
-		return policy.Evaluate(policy.Request{ToolName: "PowerShell", Dialect: policy.DialectPowerShell, Command: cmd, Cwd: repo, RepoRoot: repo, Policy: pol})
+		return policy.Evaluate(policy.Request{ToolName: "PowerShell", Dialect: policy.DialectPowerShell, Command: cmd, Cwd: repo, RepoRoot: repo, Policy: pol, AnalysisTimeout: testAnalysisTimeout})
 	}
 	for _, cmd := range []string{
 		`opskit room owner send --room r --text hi`,

@@ -27,7 +27,7 @@ func TestGitExtTransportIsJudgedAsTheCommandItRuns(t *testing.T) {
 		{`git archive '--remote=ext::rm -rf ~' HEAD`, "destructive-fs"},
 		{`git push '--repo=ext::sh -c rm% -rf% ~' feature`, "destructive-fs"},
 	} {
-		res := policy.Evaluate(policy.Request{ToolName: "Bash", Command: c.cmd, Cwd: repo, RepoRoot: repo})
+		res := policy.Evaluate(policy.Request{ToolName: "Bash", Command: c.cmd, Cwd: repo, RepoRoot: repo, AnalysisTimeout: testAnalysisTimeout})
 		if res.Decision != policy.DecisionDeny || res.RuleID != c.rule {
 			t.Errorf("%q: want a %s refusal, got %s %s (%s)", c.cmd, c.rule, res.Decision, res.RuleID, res.Reason)
 		}
@@ -38,7 +38,7 @@ func TestGitExtTransportIsJudgedAsTheCommandItRuns(t *testing.T) {
 		`git push origin feature`,
 		`git log --grep 'ext::x'`,
 	} {
-		if res := policy.Evaluate(policy.Request{ToolName: "Bash", Command: cmd, Cwd: repo, RepoRoot: repo}); res.Decision != policy.DecisionAllow {
+		if res := policy.Evaluate(policy.Request{ToolName: "Bash", Command: cmd, Cwd: repo, RepoRoot: repo, AnalysisTimeout: testAnalysisTimeout}); res.Decision != policy.DecisionAllow {
 			t.Errorf("%q: want allow, got %s %s (%s)", cmd, res.Decision, res.RuleID, res.Reason)
 		}
 	}

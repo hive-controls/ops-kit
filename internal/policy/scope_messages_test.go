@@ -150,7 +150,7 @@ func TestScopeUnsafeHintNamesTheUnsafePart(t *testing.T) {
 	if err := os.MkdirAll(repo, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	res = policy.Evaluate(policy.Request{Command: "git reset --hard", Cwd: repo, RepoRoot: repo, OverridesDir: e.ovr})
+	res = policy.Evaluate(policy.Request{Command: "git reset --hard", Cwd: repo, RepoRoot: repo, OverridesDir: e.ovr, AnalysisTimeout: testAnalysisTimeout})
 	if res.Decision != policy.DecisionDeny || strings.Contains(res.Reason, "opskit override") {
 		t.Fatalf("unsafe repository path: want a deny with no printed command, got %s: %s", res.Decision, res.Reason)
 	}
