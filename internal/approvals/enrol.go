@@ -373,10 +373,21 @@ func say(w io.Writer, format string, args ...any) {
 	}
 }
 
-// maxAnswerBytes bounds one typed answer.
-const maxAnswerBytes = 256
+// maxAnswerBytes bounds one typed answer. maxDropReads bounds how many reads ReadLine spends dropping the rest of an
+// answer that is too long: 64 KiB of a line, far past anything a person types or pastes as an answer.
+const (
+	maxAnswerBytes = 256
+	maxDropReads   = 64 << 10
+)
 
-// ReadLine reads one typed line a byte at a time, so it never takes bytes that belong to the next answer.
+// ErrAnswerTooLong is ReadLine's error for a line longer than an answer may be.
+var ErrAnswerTooLong = errors.New("the answer is too long")
+
+// ReadLine reads one typed line a byte at a time, so it never takes bytes that belong to the next answer. A line
+// longer than maxAnswerBytes is refused (ErrAnswerTooLong), and the rest of it is read and dropped up to its newline
+// or the end of input, so no part of a refused answer is left for a later prompt or, after opskit exits, for the
+// shell. The drop stops after maxDropReads reads: input that has no newline by then is left where it is, and the
+// answer is refused all the same.
 func ReadLine(r io.Reader) (string, error) {
 	if r == nil {
 		return "", io.EOF
@@ -398,5 +409,11 @@ func ReadLine(r io.Reader) (string, error) {
 			return "", err
 		}
 	}
-	return "", errors.New("the answer is too long")
+	for range maxDropReads {
+		n, err := r.Read(b)
+		if n == 1 && b[0] == '\n' || err != nil {
+			break
+		}
+	}
+	return "", ErrAnswerTooLong
 }

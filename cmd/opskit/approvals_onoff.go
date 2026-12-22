@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -33,7 +34,7 @@ func runApprovalsOn(args []string, dataDir string, gate humanGate, now func() ti
 		fmt.Fprintln(stderr, "usage: opskit approvals on [--rule <id>]... [--label <name>] [--no-qr]")
 		return 2
 	}
-	picked := trimmedRules(rules)
+	picked := uniqueInOrder(trimmedRules(rules))
 	if len(rules) > 0 && len(picked) == 0 {
 		fmt.Fprintln(stderr, "opskit approvals on: --rule needs a rule's name")
 		return 2
@@ -83,6 +84,10 @@ func runApprovalsOn(args []string, dataDir string, gate humanGate, now func() ti
 	if trustOn {
 		fmt.Fprintf(stderr, "Step 1 of 2: phone approval is already switched on (rules: %s).\n", strings.Join(cur.Rules, ", "))
 	} else {
+		if len(phones) > 0 {
+			// Before the yes that switches it on: the person sees every phone that yes lets approve.
+			fmt.Fprint(stderr, enrolledPhones(phones))
+		}
 		fmt.Fprintln(stderr, "Step 1 of 2: choose the rules a phone may approve, and switch phone approval on.")
 		if len(picked) == 0 {
 			var rc int
@@ -102,7 +107,7 @@ func runApprovalsOn(args []string, dataDir string, gate humanGate, now func() ti
 	}
 
 	if len(phones) > 0 {
-		fmt.Fprintf(stderr, "Step 2 of 2: %s already enrolled (%s), so no new one is enrolled. To add another phone, run opskit approvals enroll.\n", phoneCount(len(phones)), phones[0].ShortID())
+		fmt.Fprintf(stderr, "Step 2 of 2: %s already enrolled (listed above), so no new one is enrolled. To add another phone, run opskit approvals enroll.\n", phoneCount(len(phones)))
 	} else {
 		fmt.Fprintln(stderr, "Step 2 of 2: enrol the phone that will approve.")
 		enrollArgs := []string{"--label", *label}
@@ -119,32 +124,83 @@ func runApprovalsOn(args []string, dataDir string, gate humanGate, now func() ti
 	return 0
 }
 
-// askPhoneRules asks at the terminal which rules a phone may approve, listing each with what it lets a phone
-// approve. There is no default and no "all": the answer is rule names, and an empty answer chooses nothing, which
-// stops (exit 1). A name that is not a rule a phone may approve is refused (exit 2).
+// askPhoneRules asks at the terminal which rules a phone may approve, listing each, numbered, with what it lets a
+// phone approve. There is no default and no "all": each word of the answer is a rule's number in this list or its
+// exact name (choiceOf), and an empty answer chooses nothing, which stops (exit 1). Any other word is refused
+// (exit 2). A rule chosen twice is kept once; the confirmation that follows shows the rules by name.
 func askPhoneRules(gate humanGate, cur approvals.Trust, stderr io.Writer) ([]string, int) {
+	listed := approvals.PhoneRules()
+	width := len(strconv.Itoa(len(listed)))
 	var sb strings.Builder // one write: a terminal-safe stream trims each write, which would drop the indents
 	sb.WriteString("Which rules may a phone approve? For each rule you choose, a phone may approve one exact command at a time that would:\n")
-	for _, r := range approvals.PhoneRules() {
-		fmt.Fprintf(&sb, "  %-26s %s\n", r, approvals.RuleWords(r))
+	for i, r := range listed {
+		fmt.Fprintf(&sb, "  %*d  %-26s %s\n", width, i+1, r, approvals.RuleWords(r))
 	}
 	if cur.Present && len(cur.Rules) > 0 {
 		fmt.Fprintf(&sb, "Chosen before: %s\n", strings.Join(cur.Rules, " "))
 	}
 	fmt.Fprint(stderr, sb.String())
-	answer := gate.typed("Type the names you choose, separated by spaces (there is no \"all\"; press Enter alone to stop): ", stderr)
+	answer := gate.typed("Type the numbers or names you choose, separated by spaces (there is no \"all\"; press Enter alone to stop): ", stderr)
 	words := strings.FieldsFunc(answer, func(r rune) bool { return unicode.IsSpace(r) || r == ',' })
 	if len(words) == 0 {
 		fmt.Fprintln(stderr, "opskit approvals on: no rule chosen; nothing was written")
 		return nil, 1
 	}
+	picked := make([]string, 0, len(words))
 	for _, w := range words {
-		if approvals.ValidateRules([]string{w}) != nil {
-			fmt.Fprintf(stderr, "opskit approvals on: %q is not one of the rules listed; type their names exactly. Nothing was written\n", field(w))
+		r, ok := choiceOf(w, listed)
+		if !ok {
+			fmt.Fprintf(stderr, "opskit approvals on: %q is not a number from 1 to %d or a rule's name from the list; nothing was written\n", field(w), len(listed))
 			return nil, 2
 		}
+		picked = append(picked, r)
 	}
-	return words, 0
+	return uniqueInOrder(picked), 0
+}
+
+// choiceOf is the rule that the answer's word w chooses from listed: its exact name, or its number in the list, 1 to
+// len(listed), written as plain digits with no sign and no leading zero. Anything else (0, a number past the list,
+// a range, "all", "*") chooses nothing.
+func choiceOf(w string, listed []string) (string, bool) {
+	if slices.Contains(listed, w) {
+		return w, true
+	}
+	if w == "" || w[0] == '0' || len(w) > len(strconv.Itoa(len(listed))) {
+		return "", false
+	}
+	n := 0
+	for _, c := range w {
+		if c < '0' || c > '9' {
+			return "", false
+		}
+		n = n*10 + int(c-'0')
+	}
+	if n < 1 || n > len(listed) {
+		return "", false
+	}
+	return listed[n-1], true
+}
+
+// uniqueInOrder is xs with each value kept once, where it first appears.
+func uniqueInOrder(xs []string) []string {
+	out := make([]string, 0, len(xs))
+	for _, x := range xs {
+		if !slices.Contains(out, x) {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// enrolledPhones lists the usable enrolled passkeys as status shows them, and says that each will be able to
+// approve once phone approval is on, and how one is removed.
+func enrolledPhones(phones []approvals.Credential) string {
+	var sb strings.Builder // one write: a terminal-safe stream trims each write, which would drop the indents
+	sb.WriteString("These phones are enrolled on this machine. Each one will be able to approve as soon as phone approval is on; opskit approvals revoke <phone> removes one:\n")
+	for _, c := range phones {
+		sb.WriteString(passkeyLine(c, "active") + "\n")
+	}
+	return sb.String()
 }
 
 // sameRules is true when a and b list the same rules, in any order.

@@ -27,9 +27,10 @@ person switches it on with rules and enrols a phone (on does both), and the daem
 then only on a host where a harness's shell was measured (today Antigravity's run_command on Windows); status says
 which part is missing and where it can be offered.
 
-  on [--rule <id>]...        set it up in one command: asks which rules a phone may approve (there is no default),
-     [--label <name>]        then enrols a phone; it runs trust and enroll, and each shows what it pins and needs
-     [--no-qr]               a typed yes; a step already done is skipped, and a refused step stops it
+  on [--rule <id>]...        set it up in one command: asks which rules a phone may approve (type their numbers or
+     [--label <name>]        names; there is no default), then enrols a phone; it runs trust and enroll, and each
+     [--no-qr]               shows what it pins and needs a typed yes; a step already done is skipped, and a
+                             refused step stops it
   off                        switch phone approval off (the same as trust --off); the enrolled phones stay, so a
                              later on needs no new enrolment; revoke removes a phone
   status                     the state on this machine and why, the trust file, the rules, the limits, the phones
@@ -50,8 +51,8 @@ which part is missing and where it can be offered.
   revoke <phone> | --all     revoke an enrolled passkey (its short id from status, or its full id); it can never
                              approve again, and it stays listed as revoked
 
-An agent's tool call may not run any form of "approvals on", "approvals off", "approvals trust", "approvals
-enroll" or "approvals revoke": the policy floor refuses them.`
+The policy floor refuses "approvals on", "approvals off", "approvals trust", "approvals enroll" and "approvals
+revoke" in an agent's tool call, run directly or through a wrapper it sees through.`
 
 func runApprovals(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
@@ -461,8 +462,9 @@ func runApprovalsTrustOff(cmdName, dataDir string, gate humanGate, now func() ti
 		fmt.Fprintln(stdout, "phone approval is already off: there is no trust file")
 		return 0
 	}
-	grant := []string{"phone approval switched off for this machine (" + approvals.TrustPath(dataDir) + "); the listed rules stay in the file"}
-	if !gate.confirm(cmdName, grant, stderr) {
+	// It only lowers what can happen, so it says what it will do rather than what it grants.
+	does := []string{"switch phone approval off for this machine (" + approvals.TrustPath(dataDir) + "); the listed rules and the enrolled phones stay in the file"}
+	if !gate.ask(cmdName, "will", does, "switch it off", "nothing was changed", stderr) {
 		return 1
 	}
 	if _, err := approvals.WriteTrust(dataDir, approvals.TrustEdit{Enabled: false, Rules: cur.Rules}, cur.SHA256, now()); err != nil {

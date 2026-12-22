@@ -185,16 +185,22 @@ func credentialLines(t approvals.Trust) []string {
 		if c.Revoked() {
 			st = "revoked " + field(c.RevokedAt)
 		}
-		synced := ""
-		if c.Flags.BackupEligible {
-			synced = ", synced passkey"
-		}
 		if e.Duplicate {
 			st = "duplicate id in the trust file; it approves nothing (" + st + ")"
 		} else if !c.Revoked() && !approvals.KeyReadable(c) {
 			st = "key cannot be read; approves nothing"
 		}
-		out = append(out, fmt.Sprintf("  %s  %s  %s  enrolled %s  %s%s", c.ShortID(), field(c.Label), approvals.AlgName(c.Alg), field(c.EnrolledAt), st, synced))
+		out = append(out, passkeyLine(c, st))
 	}
 	return out
+}
+
+// passkeyLine is one passkey's line in status: short id, label, algorithm, when it was enrolled, its state st,
+// and whether it is a synced passkey.
+func passkeyLine(c approvals.Credential, st string) string {
+	synced := ""
+	if c.Flags.BackupEligible {
+		synced = ", synced passkey"
+	}
+	return fmt.Sprintf("  %s  %s  %s  enrolled %s  %s%s", c.ShortID(), field(c.Label), approvals.AlgName(c.Alg), field(c.EnrolledAt), st, synced)
 }

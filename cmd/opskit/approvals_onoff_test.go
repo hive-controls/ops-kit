@@ -65,21 +65,29 @@ func pinTestPhone(t *testing.T, data string, k pk.Key, now time.Time) {
 	if _, err := approvals.WriteTrust(data, approvals.TrustEdit{Enabled: true, Rules: []string{"git-force-push"}}, "", now); err != nil {
 		t.Fatal(err)
 	}
+	pinKey(t, data, k, "test phone", now)
+}
+
+// pinKey pins the software passkey k with label into the trust file, as enroll does, and returns its short id.
+func pinKey(t *testing.T, data string, k pk.Key, label string, now time.Time) string {
+	t.Helper()
 	cur, err := approvals.LoadTrust(data)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := approvals.PinCredential(data, approvals.Credential{
-		ID: pk.B64(k.ID), Label: "test phone", Alg: k.Alg, PublicKeySPKI: pk.B64(k.SPKI), RPID: "cockpit.example.test", Origin: cliCockpitURL,
+		ID: pk.B64(k.ID), Label: label, Alg: k.Alg, PublicKeySPKI: pk.B64(k.SPKI), RPID: "cockpit.example.test", Origin: cliCockpitURL,
 		EnrolledAt: now.UTC().Format(time.RFC3339), EnrolmentID: strings.Repeat("e", 32), Transports: []string{},
 		Flags: approvals.AuthFlags{UserPresent: true, UserVerified: true},
 	}, cur.SHA256, now); err != nil {
 		t.Fatal(err)
 	}
+	return approvals.Credential{ID: pk.B64(k.ID)}.ShortID()
 }
 
-// The person chooses the rules: an empty answer trusts nothing and stops; "all", "*", an unknown rule and a rule
-// that can never be approved by phone are refused; nothing is written in any of these cases.
+// The person chooses the rules: an empty answer trusts nothing and stops; "all", "*", a range, 0, a number past the
+// list, a sign or a leading zero, an unknown rule and a rule that can never be approved by phone are refused;
+// nothing is written in any of these cases.
 func TestApprovalsOnRuleChoiceRefusals(t *testing.T) {
 	for _, c := range []struct {
 		answer string
@@ -88,10 +96,21 @@ func TestApprovalsOnRuleChoiceRefusals(t *testing.T) {
 	}{
 		{"", 1, "no rule chosen; nothing was written"},
 		{"   ", 1, "no rule chosen; nothing was written"},
-		{"all", 2, `"all" is not one of the rules listed`},
-		{"*", 2, `"*" is not one of the rules listed`},
-		{"git-force-push no-such-rule", 2, `"no-such-rule" is not one of the rules listed`},
-		{"pipe-to-shell", 2, `"pipe-to-shell" is not one of the rules listed`},
+		{"all", 2, `"all" is not a number from 1 to 5 or a rule's name from the list`},
+		{"*", 2, `"*" is not a number from 1 to 5`},
+		{"git-force-push no-such-rule", 2, `"no-such-rule" is not a number from 1 to 5`},
+		{"pipe-to-shell", 2, `"pipe-to-shell" is not a number from 1 to 5`},
+		{"1-3", 2, `"1-3" is not a number from 1 to 5`},
+		{"0", 2, `"0" is not a number from 1 to 5`},
+		{"6", 2, `"6" is not a number from 1 to 5`},
+		{"3 10", 2, `"10" is not a number from 1 to 5`},
+		{"+1", 2, `"+1" is not a number from 1 to 5`},
+		{"-1", 2, `"-1" is not a number from 1 to 5`},
+		{"01", 2, `"01" is not a number from 1 to 5`},
+		{"1.0", 2, `"1.0" is not a number from 1 to 5`},
+		{"\uff13", 2, "is not a number from 1 to 5"},
+		{"3 all", 2, `"all" is not a number from 1 to 5`},
+		{"Git-Force-Push", 2, `"Git-Force-Push" is not a number from 1 to 5`},
 	} {
 		data := t.TempDir()
 		r := runOn(t, data, personTyping(says(c.answer), says("yes")), &pageServer{key: pk.New(cockpitapi.ApprovalAlgES256)})
@@ -299,8 +318,13 @@ func TestApprovalsOffIsTrustOff(t *testing.T) {
 	if code := runApprovalsWithDeps([]string{"off", "--rule", "x"}, viaOff, personTyping(says("yes")), now, time.Millisecond, &stdout, &stderr); code != 2 {
 		t.Errorf("off with a flag: exit %d", code)
 	}
+	stderr.Reset()
 	if code := runApprovalsWithDeps([]string{"trust", "--off"}, viaTrust, personTyping(says("yes")), now, time.Millisecond, &stdout, &stderr); code != 0 {
 		t.Fatalf("trust --off: %d %s", code, stderr.String())
+	}
+	// trust --off says what it does in the same words, under its own name.
+	if !strings.Contains(stderr.String(), "opskit approvals trust will:\n  switch phone approval off") || !strings.Contains(stderr.String(), "Type yes to switch it off: ") || strings.Contains(stderr.String(), "grant") {
+		t.Errorf("trust --off output:\n%s", stderr.String())
 	}
 	stdout.Reset()
 	stderr.Reset()
@@ -316,7 +340,8 @@ func TestApprovalsOffIsTrustOff(t *testing.T) {
 	if err != nil || tr.Enabled || len(tr.UsableCredentials()) != 1 {
 		t.Fatalf("after off: %+v %v", tr, err)
 	}
-	if !strings.Contains(stderr.String(), "opskit approvals off will grant:") ||
+	if !strings.Contains(stderr.String(), "opskit approvals off will:\n  switch phone approval off for this machine (") ||
+		!strings.Contains(stderr.String(), "Type yes to switch it off: ") || strings.Contains(stderr.String(), "grant") ||
 		stdout.String() != "phone approval is off\nThe enrolled phones stay (1), so opskit approvals on switches it back on without a new enrolment. To remove a phone, run opskit approvals revoke <phone>.\n" {
 		t.Errorf("off output:\n%s\n%s", stdout.String(), stderr.String())
 	}
@@ -331,5 +356,132 @@ func TestHumanGateReadsOneAnswerAtATime(t *testing.T) {
 	}
 	if got := g.typed("second? ", &stderr); got != "second" {
 		t.Fatalf("the second answer was %q", got)
+	}
+}
+
+// Each word of the answer is a rule's number in the list shown (1 to 5, in the order shown) or its exact name, in
+// any mix; a rule chosen twice is shown once, and the confirmation shows the rules by name.
+func TestApprovalsOnRuleNumbers(t *testing.T) {
+	for _, c := range []struct {
+		answer, shown string
+	}{
+		{"1", "destructive-fs"},
+		{"3", "git-force-push"},
+		{"5", "git-protected-push"},
+		{"2 4", "git-destructive-worktree, git-no-verify"},
+		{"1, git-no-verify 5", "destructive-fs, git-no-verify, git-protected-push"},
+		{"3 git-force-push 3", "git-force-push"},
+		{"git-no-verify,4", "git-no-verify"},
+	} {
+		data := t.TempDir()
+		r := runOn(t, data, personTyping(says(c.answer), says("no")), &pageServer{key: pk.New(cockpitapi.ApprovalAlgES256)})
+		if !strings.Contains(r.stderr, "  1  destructive-fs ") || !strings.Contains(r.stderr, "  5  git-protected-push ") || !strings.Contains(r.stderr, "Type the numbers or names you choose") {
+			t.Errorf("answer %q: the question does not number the rules:\n%s", c.answer, r.stderr)
+		}
+		if r.code != 1 || !strings.Contains(r.stderr, "rules a phone may approve, each for one exact command at a time: "+c.shown+"\n") {
+			t.Errorf("answer %q: exit %d, want the confirmation to show %q:\n%s", c.answer, r.code, c.shown, r.stderr)
+		}
+		noTrustFile(t, "answer "+c.answer, data)
+	}
+	// Numbers chosen and confirmed are the rules written.
+	data := t.TempDir()
+	srv := &pageServer{key: pk.New(cockpitapi.ApprovalAlgES256)}
+	r := runOn(t, data, personTyping(says("4 3"), says("yes"), func() string { return srv.code() }, says("yes")), srv)
+	tr, err := approvals.LoadTrust(data)
+	if r.code != 0 || err != nil || !slices.Equal(tr.Rules, []string{"git-force-push", "git-no-verify"}) {
+		t.Fatalf("numbers 4 3: exit %d, rules %v, %v\n%s", r.code, tr.Rules, err, r.stderr)
+	}
+}
+
+// The only enrolled phone is revoked: on counts it as no phone, so it enrols one, and never calls the revoked one
+// enrolled.
+func TestApprovalsOnRevokedPhoneIsNoPhone(t *testing.T) {
+	now := time.Now().UTC()
+	data := t.TempDir()
+	pinTestPhone(t, data, pk.New(cockpitapi.ApprovalAlgES256), now)
+	if _, err := approvals.Revoke(data, "", true, now); err != nil {
+		t.Fatal(err)
+	}
+	cur, _ := approvals.LoadTrust(data)
+	if _, err := approvals.WriteTrust(data, approvals.TrustEdit{Enabled: false, Rules: cur.Rules}, cur.SHA256, now); err != nil {
+		t.Fatal(err)
+	}
+	srv := &pageServer{key: pk.New(cockpitapi.ApprovalAlgES256)}
+	r := runOn(t, data, personTyping(says("3"), says("yes"), func() string { return srv.code() }, says("yes")), srv)
+	tr, _ := approvals.LoadTrust(data)
+	if r.code != 0 || r.cockpitLoads != 1 || len(tr.UsableCredentials()) != 1 || tr.UsableCredentials()[0].ID != pk.B64(srv.key.ID) {
+		t.Fatalf("exit %d, cockpit loaded %d, %d usable phones\n%s", r.code, r.cockpitLoads, len(tr.UsableCredentials()), r.stderr)
+	}
+	if strings.Contains(r.stderr, "already enrolled") || strings.Contains(r.stderr, "These phones are enrolled") || !strings.Contains(r.stderr, "Step 2 of 2: enrol the phone that will approve.") {
+		t.Errorf("a revoked phone was treated as enrolled:\n%s", r.stderr)
+	}
+}
+
+// Trust off with phones kept: before the question and the confirmation whose yes lets them approve, on lists every
+// usable phone as status shows it, says they will be able to approve and how one is removed; a revoked phone is not
+// listed.
+func TestApprovalsOnListsEnrolledPhonesBeforeTheYes(t *testing.T) {
+	now := time.Now().UTC()
+	data := t.TempDir()
+	pinTestPhone(t, data, pk.New(cockpitapi.ApprovalAlgES256), now)
+	second := pinKey(t, data, pk.New(cockpitapi.ApprovalAlgEdDSA), "tablet", now)
+	gone := pinKey(t, data, pk.New(cockpitapi.ApprovalAlgES256), "old phone", now)
+	if _, err := approvals.Revoke(data, gone, false, now); err != nil {
+		t.Fatal(err)
+	}
+	cur, _ := approvals.LoadTrust(data)
+	if _, err := approvals.WriteTrust(data, approvals.TrustEdit{Enabled: false, Rules: cur.Rules}, cur.SHA256, now); err != nil {
+		t.Fatal(err)
+	}
+	cur, _ = approvals.LoadTrust(data)
+	usable := cur.UsableCredentials()
+	if len(usable) != 2 {
+		t.Fatalf("%d usable phones", len(usable))
+	}
+	for _, args := range [][]string{nil, {"--rule", "git-force-push"}} {
+		r := runOn(t, data, personTyping(says("3"), says("no")), &pageServer{key: pk.New(cockpitapi.ApprovalAlgES256)}, args...)
+		list := strings.Index(r.stderr, "These phones are enrolled on this machine. Each one will be able to approve as soon as phone approval is on; opskit approvals revoke <phone> removes one:\n")
+		grant := strings.Index(r.stderr, "opskit approvals trust will grant:")
+		question := strings.Index(r.stderr, "Which rules may a phone approve?")
+		if r.code != 1 || list < 0 || grant < 0 || list > grant || (args == nil && (question < 0 || list > question)) {
+			t.Fatalf("%q: exit %d; the list (at %d) must come before the question (at %d) and the confirmation (at %d):\n%s", args, r.code, list, question, grant, r.stderr)
+		}
+		for _, c := range usable {
+			if line := passkeyLine(c, "active") + "\n"; !strings.Contains(r.stderr[list:grant], line) {
+				t.Errorf("%q: the list does not show %q:\n%s", args, line, r.stderr)
+			}
+		}
+		if !strings.Contains(r.stderr[list:grant], second) || strings.Contains(r.stderr, gone) || strings.Contains(r.stderr, "old phone") {
+			t.Errorf("%q: the list must name every usable phone and not the revoked one:\n%s", args, r.stderr)
+		}
+	}
+}
+
+// A trust file that exists but is not valid: on and off change nothing and say so.
+func TestApprovalsOnOffInvalidTrustFile(t *testing.T) {
+	for name, body := range map[string]string{
+		"not json":           "{not json",
+		"a never-list rule":  `{"version":1,"enabled":false,"rules":["pipe-to-shell"]}`,
+		"an unknown version": `{"version":"one","enabled":true}`,
+	} {
+		data := t.TempDir()
+		if err := os.WriteFile(approvals.TrustPath(data), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := approvals.LoadTrust(data); err == nil {
+			t.Fatalf("%s: the trust file loads; the test needs one that does not", name)
+		}
+		r := runOn(t, data, personTyping(says("3"), says("yes"), says("yes")), &pageServer{key: pk.New(cockpitapi.ApprovalAlgES256)})
+		if r.code != 1 || !strings.Contains(r.stderr, "nothing was changed (fix or remove it first)") || strings.Contains(r.stderr, "Which rules") || r.cockpitLoads != 0 {
+			t.Errorf("%s: on: exit %d, cockpit loaded %d\n%s", name, r.code, r.cockpitLoads, r.stderr)
+		}
+		var stdout, stderr bytes.Buffer
+		if code := runApprovalsWithDeps([]string{"off"}, data, personTyping(says("yes")), time.Now, time.Millisecond, &stdout, &stderr); code != 1 ||
+			!strings.Contains(stderr.String(), "opskit approvals off: ") || !strings.Contains(stderr.String(), "it was not changed (fix or remove it first") {
+			t.Errorf("%s: off: exit %d\n%s", name, code, stderr.String())
+		}
+		if after, _ := os.ReadFile(approvals.TrustPath(data)); string(after) != body {
+			t.Errorf("%s: the trust file changed: %s", name, after)
+		}
 	}
 }
