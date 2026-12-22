@@ -414,19 +414,23 @@ func enrolLink(ctx context.Context, o EnrolOptions, origin, rpID string, cur Tru
 		// Past the link's end by this machine's clock, the Cockpit may still read it open, for as long as its clock is
 		// behind this one: wait for it to read expired (or completed, which CheckEnrolment refuses at or after the
 		// end), since it makes no new link while this one is open. Nothing can be pinned meanwhile.
-		if now := o.Now(); !now.Before(exp.Add(EnrolmentClockAllowance)) {
+		if !o.Now().Before(exp.Add(EnrolmentClockAllowance)) {
 			return Credential{}, linkFinished, fmt.Errorf("the link ran out on this computer more than %d minutes ago, but the Cockpit still has it open: this computer's clock and the Cockpit's differ by more than %d minutes; check this computer's clock; %w",
 				int(EnrolmentClockAllowance/time.Minute), int(EnrolmentClockAllowance/time.Minute), ErrNotPinned)
-		} else if !now.Before(exp) && !toldWaiting {
-			say(o.Out, "The link ran out on this computer. Waiting for the Cockpit to close it as well (at most %d minutes)...\n", int(EnrolmentClockAllowance/time.Minute))
-			toldWaiting = true
 		}
 		if err := o.Wait(ctx, o.Poll); err != nil {
 			return Credential{}, linkFinished, fmt.Errorf("stopped while waiting; %w", ErrNotPinned)
 		}
+		readAt := o.Now()
 		got, err = o.Server.GetEnrolment(ctx, s.Intent.EnrolmentID)
 		if err != nil {
 			return Credential{}, linkFinished, fmt.Errorf("%v; %w", err, ErrNotPinned)
+		}
+		// Said only once a read made at or after the end still finds the link open, which is when the Cockpit's
+		// clock is behind: with the clocks in step, the first read past the end finds it expired and the offer follows.
+		if got.State == cockpitapi.EnrolmentOpen && !readAt.Before(exp) && !toldWaiting {
+			say(o.Out, "The link ran out on this computer. Waiting for the Cockpit to close it as well (at most %d minutes)...\n", int(EnrolmentClockAllowance/time.Minute))
+			toldWaiting = true
 		}
 	}
 	cred, err := CheckEnrolment(s, got, cur, o.DeviceLabel, o.Now())

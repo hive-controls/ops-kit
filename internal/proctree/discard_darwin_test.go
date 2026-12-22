@@ -19,7 +19,7 @@ func openPty(t *testing.T) (ptmx, term *os.File) {
 	t.Helper()
 	ptmx, err := os.OpenFile("/dev/ptmx", os.O_RDWR|unix.O_NOCTTY, 0)
 	if err != nil {
-		t.Skipf("no pseudo-terminal: %v", err)
+		t.Fatalf("no pseudo-terminal: %v", err) // every supported macOS has one: no pty is a failure, not a pass
 	}
 	t.Cleanup(func() { ptmx.Close() })
 	fd := int(ptmx.Fd())
@@ -33,7 +33,11 @@ func openPty(t *testing.T) (ptmx, term *os.File) {
 	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), uintptr(unix.TIOCPTYGNAME), uintptr(unsafe.Pointer(&name[0]))); errno != 0 {
 		t.Fatal(errno)
 	}
-	path := string(name[:bytes.IndexByte(name[:], 0)])
+	end := bytes.IndexByte(name[:], 0)
+	if end < 0 {
+		t.Fatalf("the terminal side's name fills the buffer with no end: %q", name[:])
+	}
+	path := string(name[:end])
 	term, err = os.OpenFile(path, os.O_RDWR|unix.O_NOCTTY, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -42,11 +46,21 @@ func openPty(t *testing.T) (ptmx, term *os.File) {
 	return ptmx, term
 }
 
-// readable waits at most ms milliseconds for f to have something to read: in canonical mode, a finished line.
-func readable(f *os.File, ms int) bool {
+// readable waits at most ms milliseconds for f to have something to read: in canonical mode, a finished line. A poll
+// a signal interrupts is made again; any other poll error fails the test, so it never reads as "nothing there".
+func readable(t *testing.T, f *os.File, ms int) bool {
+	t.Helper()
 	fds := []unix.PollFd{{Fd: int32(f.Fd()), Events: unix.POLLIN}}
-	got, err := unix.Poll(fds, ms)
-	return err == nil && got == 1
+	for {
+		got, err := unix.Poll(fds, ms)
+		if err == unix.EINTR {
+			continue
+		}
+		if err != nil {
+			t.Fatalf("poll: %v", err)
+		}
+		return got == 1
+	}
 }
 
 // On a terminal, what was typed and not read yet is dropped, a finished line and an unfinished one alike, and what
@@ -57,19 +71,19 @@ func TestDiscardTypedInputEmptiesATerminal(t *testing.T) {
 	if _, err := ptmx.Write([]byte("ab12cd34\npartial")); err != nil {
 		t.Fatal(err)
 	}
-	if !readable(term, 10_000) {
+	if !readable(t, term, 10_000) {
 		t.Fatal("the line typed ahead never reached the terminal")
 	}
 	if err := proctree.DiscardTypedInput(term); err != nil {
 		t.Fatal(err)
 	}
-	if readable(term, 0) {
+	if readable(t, term, 0) {
 		t.Fatal("the line typed ahead is still there")
 	}
 	if _, err := ptmx.Write([]byte("\n")); err != nil {
 		t.Fatal(err)
 	}
-	if !readable(term, 10_000) {
+	if !readable(t, term, 10_000) {
 		t.Fatal("the Enter typed after never reached the terminal")
 	}
 	b := make([]byte, 32)
@@ -84,13 +98,13 @@ func TestDiscardTypedInputLeavesTheOutput(t *testing.T) {
 	if _, err := term.Write([]byte("shown\n")); err != nil {
 		t.Fatal(err)
 	}
-	if !readable(ptmx, 10_000) {
+	if !readable(t, ptmx, 10_000) {
 		t.Fatal("what the terminal side wrote never reached the other end")
 	}
 	if err := proctree.DiscardTypedInput(term); err != nil {
 		t.Fatal(err)
 	}
-	if !readable(ptmx, 0) {
+	if !readable(t, ptmx, 0) {
 		t.Fatal("dropping the typed-ahead input emptied the output as well")
 	}
 	b := make([]byte, 32)

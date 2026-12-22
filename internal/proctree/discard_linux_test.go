@@ -17,7 +17,7 @@ import (
 func TestDiscardTypedInputEmptiesATerminal(t *testing.T) {
 	ptmx, err := os.OpenFile("/dev/ptmx", os.O_RDWR|unix.O_NOCTTY, 0)
 	if err != nil {
-		t.Skipf("no pseudo-terminal: %v", err)
+		t.Fatalf("no pseudo-terminal: %v", err) // the supported Linux machines and CI have one: no pty is a failure, not a pass
 	}
 	defer ptmx.Close()
 	if err := unix.IoctlSetPointerInt(int(ptmx.Fd()), unix.TIOCSPTLCK, 0); err != nil {
@@ -32,10 +32,19 @@ func TestDiscardTypedInputEmptiesATerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer term.Close()
-	readable := func(ms int) bool {
+	readable := func(ms int) bool { // a poll a signal interrupts is made again; any other error fails the test
+		t.Helper()
 		fds := []unix.PollFd{{Fd: int32(term.Fd()), Events: unix.POLLIN}}
-		got, err := unix.Poll(fds, ms)
-		return err == nil && got == 1
+		for {
+			got, err := unix.Poll(fds, ms)
+			if err == unix.EINTR {
+				continue
+			}
+			if err != nil {
+				t.Fatalf("poll: %v", err)
+			}
+			return got == 1
+		}
 	}
 	if _, err := ptmx.Write([]byte("ab12cd34\n\n")); err != nil {
 		t.Fatal(err)

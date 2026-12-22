@@ -180,10 +180,17 @@ func (e *enrolRun) run(t *testing.T) (Credential, string, error) {
 	t.Helper()
 	var out bytes.Buffer
 	term := &lazyTerminal{lines: func() string { return e.answers(e.srv) }}
+	polls := 0
 	cred, err := Enrol(context.Background(), EnrolOptions{
 		DataDir: e.dataDir, MachineID: testMachineID, MachineLabel: "build box", DeviceLabel: "my phone", CockpitURL: enrolURL,
 		Server: e.srv, Terminal: term, Out: &out, Now: e.now, Poll: time.Millisecond,
-		Wait: func(context.Context, time.Duration) error { return nil },
+		Wait: func(context.Context, time.Duration) error {
+			// No case here polls more than a handful of times: one still polling at the 1000th never stops by itself.
+			if polls++; polls > 1000 {
+				t.Fatalf("still polling at %s: the run does not stop waiting for the Cockpit", e.now())
+			}
+			return nil
+		},
 	})
 	return cred, out.String(), err
 }

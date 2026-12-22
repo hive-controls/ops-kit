@@ -304,6 +304,9 @@ func TestEnrolNewLinkAfterOneRanOutWaiting(t *testing.T) {
 		}
 	}
 	ranOut := strings.Index(out, "The link ran out before a passkey was registered on it, so nothing was pinned.\nPress Enter for a new link, or type no to stop: ")
+	if strings.Contains(out, waitingLine) {
+		t.Errorf("the clocks agree, yet the terminal says it waits for the Cockpit:\n%s", out)
+	}
 	if ranOut < 0 || ranOut > strings.Index(out, links[1]) || r.term.discards != 2 {
 		t.Fatalf("the offer (at %d, %d discards) must come before the second link:\n%s", ranOut, r.term.discards, out)
 	}
@@ -532,6 +535,38 @@ func TestEnrolStopsWhenTheCockpitRefusesANewLink(t *testing.T) {
 	r.unchanged(t, "refused")
 }
 
+const waitingLine = "The link ran out on this computer. Waiting for the Cockpit to close it as well (at most 2 minutes)...\n"
+
+// On clocks in step, the read that is in flight as the link ends still finds it open and the next finds it expired:
+// the terminal does not say it waits for the Cockpit, and the offer follows.
+func TestEnrolSaysNoWaitWhenTheClocksAgree(t *testing.T) {
+	k := pk.New(cockpitapi.ApprovalAlgEdDSA)
+	r := newLinkRun(t)
+	r.wait = func() { r.clock = r.clock.Add(10 * time.Second) }
+	r.srv.on = func(n int, in cockpitapi.EnrolmentIntent) (string, *cockpitapi.EnrolmentCompletion) {
+		end := expiryOf(in)
+		switch {
+		case n > 0:
+			return completedBy(k, uvFlags)(in)
+		case !r.clock.Before(end):
+			return cockpitapi.EnrolmentExpired, nil
+		case r.clock.Add(10 * time.Second).Before(end):
+			return cockpitapi.EnrolmentOpen, nil
+		}
+		r.clock = end.Add(time.Second) // asked just before the end, answered just after it
+		return cockpitapi.EnrolmentOpen, nil
+	}
+	r.term.answers = []func() string{enter, func() string { return r.srv.code(1, k) + "\n" }, func() string { return "yes\n" }}
+	_, out, err := r.run(t)
+	if err != nil {
+		t.Fatalf("enrol: %v\n%s", err, out)
+	}
+	if strings.Contains(out, waitingLine) || !strings.Contains(out, "Press Enter for a new link") || len(r.srv.made) != 2 {
+		t.Fatalf("on clocks in step the offer follows with no word of waiting (%d enrolments):\n%s", len(r.srv.made), out)
+	}
+	pinnedOnly(t, r.dataDir, k, r.srv.made[1].EnrolmentID)
+}
+
 // When the link runs out by this machine's clock while the Cockpit still reads it open (its clock is behind), the
 // terminal says it waits, and the new link is asked for only once the Cockpit reads the old one expired; a passkey
 // registered in that wait is not pinned.
@@ -563,7 +598,7 @@ func TestEnrolWaitsForTheCockpitToCloseALinkPastItsEnd(t *testing.T) {
 		if err != nil {
 			t.Fatalf("completes %v: %v\n%s", completes, err, out)
 		}
-		if strings.Count(out, "The link ran out on this computer. Waiting for the Cockpit to close it as well (at most 2 minutes)...\n") != 1 {
+		if strings.Count(out, waitingLine) != 1 {
 			t.Errorf("completes %v: the wait is not said once:\n%s", completes, out)
 		}
 		if secondMadeAt.Before(expiryOf(r.srv.made[0]).Add(30 * time.Second)) {
@@ -580,7 +615,15 @@ func TestEnrolWaitsForTheCockpitToCloseALinkPastItsEnd(t *testing.T) {
 // says the two clocks differ, and nothing is pinned.
 func TestEnrolStopsWhenTheCockpitKeepsALinkOpenPastTheAllowance(t *testing.T) {
 	r := newLinkRun(t)
-	r.wait = func() { r.clock = r.clock.Add(10 * time.Second) }
+	polls := 0
+	r.wait = func() {
+		// The stop comes at the 60th poll (8 minutes and the 2 of the allowance, 10 seconds a poll): a run still
+		// polling at the 100th never stops by itself.
+		if polls++; polls > 100 {
+			t.Fatalf("still polling %s after the link's end: the run does not stop once the allowance has passed", r.clock.Sub(expiryOf(r.srv.made[0])))
+		}
+		r.clock = r.clock.Add(10 * time.Second)
+	}
 	r.srv.on = func(int, cockpitapi.EnrolmentIntent) (string, *cockpitapi.EnrolmentCompletion) {
 		return cockpitapi.EnrolmentOpen, nil
 	}
