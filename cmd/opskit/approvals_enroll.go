@@ -77,8 +77,7 @@ func runApprovalsEnroll(args []string, dataDir string, gate humanGate, now func(
 	if *noQR {
 		code = linkCode{}
 	}
-	if !cockpitapi.PlainASCII(*label, cockpitapi.ApprovalMaxLabelBytes) {
-		fmt.Fprintf(stderr, "opskit approvals enroll: --label must be plain text of 1 to %d characters\n", cockpitapi.ApprovalMaxLabelBytes)
+	if !enrolLabelOK("approvals enroll", *label, stderr) {
 		return 2
 	}
 	if !gate.admit("approvals enroll", stderr) {
@@ -86,18 +85,9 @@ func runApprovalsEnroll(args []string, dataDir string, gate humanGate, now func(
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	ck, err := load(ctx, dataDir)
-	if err != nil {
-		var ns *cockpit.NotServedError
-		if errors.As(err, &ns) {
-			fmt.Fprintf(stderr, "opskit approvals enroll: this Cockpit does not offer phone approval (%s)\n", ns.Reason)
-			return 1
-		}
-		fmt.Fprintf(stderr, "opskit approvals enroll: %v\n", err)
-		return 1
-	}
-	if strings.TrimSpace(ck.machineID) == "" {
-		fmt.Fprintln(stderr, "opskit approvals enroll: no machine id is configured (cockpit.machine_id in profile.yaml)")
+	ck, why := enrolTarget(ctx, dataDir, load)
+	if why != "" {
+		fmt.Fprintf(stderr, "opskit approvals enroll: %s\n", why)
 		return 1
 	}
 	cred, err := approvals.Enrol(ctx, approvals.EnrolOptions{
@@ -112,6 +102,31 @@ func runApprovalsEnroll(args []string, dataDir string, gate humanGate, now func(
 	state, why := approvals.StateOfMachine(dataDir, t, terr, runtime.GOOS, now())
 	fmt.Fprintf(stdout, "\npinned passkey %q (%s, %s); phone approval is %s%s\n", cred.Label, cred.ShortID(), approvals.AlgName(cred.Alg), state, reasonSuffix(why))
 	return 0
+}
+
+// enrolLabelOK is true for a passkey label the contract allows, and otherwise says why on stderr.
+func enrolLabelOK(cmdName, label string, stderr io.Writer) bool {
+	if cockpitapi.PlainASCII(label, cockpitapi.ApprovalMaxLabelBytes) {
+		return true
+	}
+	fmt.Fprintf(stderr, "opskit %s: --label must be plain text of 1 to %d characters\n", cmdName, cockpitapi.ApprovalMaxLabelBytes)
+	return false
+}
+
+// enrolTarget is the Cockpit an enrolment talks to, or, when there is none to enrol against, why in one line.
+func enrolTarget(ctx context.Context, dataDir string, load enrolCockpitFunc) (enrolCockpit, string) {
+	ck, err := load(ctx, dataDir)
+	if err != nil {
+		var ns *cockpit.NotServedError
+		if errors.As(err, &ns) {
+			return enrolCockpit{}, fmt.Sprintf("this Cockpit does not offer phone approval (%s)", ns.Reason)
+		}
+		return enrolCockpit{}, err.Error()
+	}
+	if strings.TrimSpace(ck.machineID) == "" {
+		return enrolCockpit{}, "no machine id is configured (cockpit.machine_id in profile.yaml)"
+	}
+	return ck, ""
 }
 
 func oneLineErr(err error) string { return field(err.Error()) }
@@ -170,16 +185,22 @@ func credentialLines(t approvals.Trust) []string {
 		if c.Revoked() {
 			st = "revoked " + field(c.RevokedAt)
 		}
-		synced := ""
-		if c.Flags.BackupEligible {
-			synced = ", synced passkey"
-		}
 		if e.Duplicate {
 			st = "duplicate id in the trust file; it approves nothing (" + st + ")"
 		} else if !c.Revoked() && !approvals.KeyReadable(c) {
 			st = "key cannot be read; approves nothing"
 		}
-		out = append(out, fmt.Sprintf("  %s  %s  %s  enrolled %s  %s%s", c.ShortID(), field(c.Label), approvals.AlgName(c.Alg), field(c.EnrolledAt), st, synced))
+		out = append(out, passkeyLine(c, st))
 	}
 	return out
+}
+
+// passkeyLine is one passkey's line in status: short id, label, algorithm, when it was enrolled, its state st,
+// and whether it is a synced passkey.
+func passkeyLine(c approvals.Credential, st string) string {
+	synced := ""
+	if c.Flags.BackupEligible {
+		synced = ", synced passkey"
+	}
+	return fmt.Sprintf("  %s  %s  %s  enrolled %s  %s%s", c.ShortID(), field(c.Label), approvals.AlgName(c.Alg), field(c.EnrolledAt), st, synced)
 }

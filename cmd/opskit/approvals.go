@@ -20,13 +20,19 @@ import (
 	"github.com/hive-controls/ops-kit/internal/shells"
 )
 
-const approvalsUsage = `usage: opskit approvals <status|list|show|deny|wait|test|trust|enroll|revoke>
+const approvalsUsage = `usage: opskit approvals <on|off|status|list|show|deny|wait|test|trust|enroll|revoke>
 
 Phone approval lets a person approve one exact refused command from a phone (ADR-0008). It is off until a
-person switches it on with trust, lists rules, enrols a phone, and the daemon reaches a Cockpit, and even then
-only on a host where a harness's shell was measured (today Antigravity's run_command on Windows); status says
+person switches it on with rules and enrols a phone (on does both), and the daemon reaches a Cockpit, and even
+then only on a host where a harness's shell was measured (today Antigravity's run_command on Windows); status says
 which part is missing and where it can be offered.
 
+  on [--rule <id>]...        set it up in one command: asks which rules a phone may approve (type their numbers or
+     [--label <name>]        names; there is no default), then enrols a phone; it runs trust and enroll, and each
+     [--no-qr]               shows what it pins and needs a typed yes; a step already done is skipped, and a
+                             refused step stops it
+  off                        switch phone approval off (the same as trust --off); the enrolled phones stay, so a
+                             later on needs no new enrolment; revoke removes a phone
   status                     the state on this machine and why, the trust file, the rules, the limits, the phones
   list                       the requests this machine has, newest first
   show <id>                  one request in full
@@ -45,8 +51,8 @@ which part is missing and where it can be offered.
   revoke <phone> | --all     revoke an enrolled passkey (its short id from status, or its full id); it can never
                              approve again, and it stays listed as revoked
 
-An agent's tool call may not run any form of "approvals trust", "approvals enroll" or "approvals revoke": the
-policy floor refuses them.`
+The policy floor refuses "approvals on", "approvals off", "approvals trust", "approvals enroll" and "approvals
+revoke" in an agent's tool call, run directly or through a wrapper it sees through.`
 
 func runApprovals(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
@@ -86,6 +92,10 @@ func runApprovalsWithDeps(args []string, dataDir string, gate humanGate, now fun
 		return runApprovalsEnroll(args[1:], dataDir, gate, now, 2*poll, loadEnrolCockpit, linkCodeOn(stderr), stdout, stderr)
 	case "revoke":
 		return runApprovalsRevoke(args[1:], dataDir, now, stdout, stderr)
+	case "on":
+		return runApprovalsOn(args[1:], dataDir, gate, now, 2*poll, loadEnrolCockpit, linkCodeOn(stderr), stdout, stderr)
+	case "off":
+		return runApprovalsOff(args[1:], dataDir, gate, now, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "opskit approvals: unknown command %q\n", args[0])
 		fmt.Fprintf(stderr, approvalsUsage+"\n", strings.Join(approvals.PhoneRules(), ", "))
@@ -118,11 +128,7 @@ func runApprovalsStatus(args []string, dataDir string, now func() time.Time, std
 		return 2
 	}
 	t, terr := approvals.LoadTrust(dataDir)
-	state, why := approvals.StateOfMachine(dataDir, t, terr, runtime.GOOS, now())
-	line := "Phone approval: " + string(state)
-	if why != "" {
-		line += " (" + why + ")"
-	}
+	state, line := stateLine(dataDir, t, terr, now())
 	// One write per line: the terminal-safe writer trims each write.
 	fmt.Fprintln(stdout, line)
 	fmt.Fprintf(stdout, "Shells: %s\n", shells.PhoneApprovalShellLine(runtime.GOOS))
@@ -160,6 +166,16 @@ func runApprovalsStatus(args []string, dataDir string, now func() time.Time, std
 		fmt.Fprintln(stdout, line)
 	}
 	return 0
+}
+
+// stateLine is the state on this machine and its line in status ("Phone approval: <state> (<why>)").
+func stateLine(dataDir string, t approvals.Trust, terr error, now time.Time) (approvals.State, string) {
+	state, why := approvals.StateOfMachine(dataDir, t, terr, runtime.GOOS, now)
+	line := "Phone approval: " + string(state)
+	if why != "" {
+		line += " (" + why + ")"
+	}
+	return state, line
 }
 
 // machineStateLines is the daemon's report on phone approval (approvals/state.json), for status and show.
@@ -367,14 +383,9 @@ func runApprovalsTrust(args []string, dataDir string, gate humanGate, now func()
 		return 2
 	}
 	if *off {
-		return runApprovalsTrustOff(dataDir, gate, now, stdout, stderr)
+		return runApprovalsTrustOff("approvals trust", dataDir, gate, now, stdout, stderr)
 	}
-	picked := make([]string, 0, len(rules))
-	for _, r := range rules {
-		if r = strings.TrimSpace(r); r != "" {
-			picked = append(picked, r)
-		}
-	}
+	picked := trimmedRules(rules)
 	if err := approvals.ValidateRules(picked); err != nil {
 		fmt.Fprintf(stderr, "opskit approvals trust: %v\n", err)
 		return 2
@@ -419,32 +430,49 @@ func runApprovalsTrust(args []string, dataDir string, gate humanGate, now func()
 	return 0
 }
 
+// trimmedRules are the --rule values given, trimmed, without the empty ones.
+func trimmedRules(rules []string) []string {
+	picked := make([]string, 0, len(rules))
+	for _, r := range rules {
+		if r = strings.TrimSpace(r); r != "" {
+			picked = append(picked, r)
+		}
+	}
+	return picked
+}
+
 // runApprovalsTrustOff switches phone approval off and keeps the listed rules. It only lowers what can happen, but
-// it is the same human-only command as switching it on (the floor refuses every form of "approvals trust" from an
-// agent), so it passes the same gate.
-func runApprovalsTrustOff(dataDir string, gate humanGate, now func() time.Time, stdout, stderr io.Writer) int {
-	if !gate.admit("approvals trust", stderr) {
+// it is the same human-only command as switching it on (the floor refuses every form of "approvals trust" and
+// "approvals off" from an agent), so it passes the same gate. cmdName is the command the person typed ("approvals
+// trust" for trust --off, "approvals off"), which its messages name.
+func runApprovalsTrustOff(cmdName, dataDir string, gate humanGate, now func() time.Time, stdout, stderr io.Writer) int {
+	if !gate.admit(cmdName, stderr) {
 		return 1
+	}
+	msgName := cmdName
+	if cmdName == "approvals trust" {
+		msgName += " --off"
 	}
 	cur, err := approvals.LoadTrust(dataDir)
 	if err != nil {
-		fmt.Fprintf(stderr, "opskit approvals trust --off: %v; it was not changed (fix or remove it first; removing it also switches phone approval off)\n", err)
+		fmt.Fprintf(stderr, "opskit %s: %v; it was not changed (fix or remove it first; removing it also switches phone approval off)\n", msgName, err)
 		return 1
 	}
 	if !cur.Present {
 		fmt.Fprintln(stdout, "phone approval is already off: there is no trust file")
 		return 0
 	}
-	grant := []string{"phone approval switched off for this machine (" + approvals.TrustPath(dataDir) + "); the listed rules stay in the file"}
-	if !gate.confirm("approvals trust", grant, stderr) {
+	// It only lowers what can happen, so it says what it will do rather than what it grants.
+	does := []string{"switch phone approval off for this machine (" + approvals.TrustPath(dataDir) + "); the listed rules and the enrolled phones stay in the file"}
+	if !gate.ask(cmdName, "will", does, "switch it off", "nothing was changed", stderr) {
 		return 1
 	}
 	if _, err := approvals.WriteTrust(dataDir, approvals.TrustEdit{Enabled: false, Rules: cur.Rules}, cur.SHA256, now()); err != nil {
 		if errors.Is(err, atomicfile.ErrConcurrentModification) {
-			fmt.Fprintln(stderr, "opskit approvals trust --off: the trust file changed while you were confirming; nothing was written, run it again")
+			fmt.Fprintf(stderr, "opskit %s: the trust file changed while you were confirming; nothing was written, run it again\n", msgName)
 			return 1
 		}
-		fmt.Fprintf(stderr, "opskit approvals trust --off: %v\n", err)
+		fmt.Fprintf(stderr, "opskit %s: %v\n", msgName, err)
 		return 1
 	}
 	fmt.Fprintln(stdout, "phone approval is off")
