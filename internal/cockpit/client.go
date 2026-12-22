@@ -953,13 +953,37 @@ func (c *Client) doIngestJSON(ctx context.Context, method, route string, body an
 }
 
 func (c *Client) doJSON(ctx context.Context, writeTier bool, baseURL, method, route string, body any, out any) error {
-	tier := "read"
-	if writeTier {
-		tier = "ingest"
+	if !writeTier {
+		return c.doJSONAuth(ctx, "read", func(force bool) (string, error) {
+			return c.readTierToken(ctx, force)
+		}, baseURL, method, route, body, out)
 	}
-	return c.doJSONAuth(ctx, tier, func(force bool) (string, error) {
-		return c.getToken(ctx, writeTier, force)
+	return c.doJSONAuth(ctx, "ingest", func(force bool) (string, error) {
+		return c.getToken(ctx, true, force)
 	}, baseURL, method, route, body, out)
+}
+
+// readTierToken is the credential every read carries (doAPIJSON and the
+// handshake): the read token; when none resolves, the machine token, but only
+// when the ingest base URL, where the machine token is configured to go, is the
+// same origin (scheme and host) as the API base URL. A configured read token is
+// always tried first, so the higher tier never replaces a lower one that
+// resolves, and the machine token never reaches a host or a scheme its writes do
+// not already use. With neither it returns the read token's error.
+func (c *Client) readTierToken(ctx context.Context, force bool) (string, error) {
+	tok, err := c.getToken(ctx, false, force)
+	if err == nil && tok != "" {
+		return tok, nil
+	}
+	if sameOrigin(c.cfg.APIURL, c.cfg.IngestURL) {
+		if mtok, merr := c.getToken(ctx, true, force); merr == nil && mtok != "" {
+			return mtok, nil
+		}
+	}
+	if err == nil {
+		err = ErrNoToken
+	}
+	return "", err
 }
 
 // doJSONAuth is doJSON with the bearer supplied by tokenFn (force=true asks for a

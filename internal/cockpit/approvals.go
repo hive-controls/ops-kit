@@ -21,7 +21,7 @@ func (c *Client) CreateEnrolment(ctx context.Context, in cockpitapi.EnrolmentInt
 	return out, err
 }
 
-// GetEnrolment reads one enrolment (GET RouteApprovalEnrolments/{id}) with the read token at the API base URL,
+// GetEnrolment reads one enrolment (GET RouteApprovalEnrolments/{id}) with the read credential (readTierToken) at the API base URL,
 // with its completion once a person sent it.
 func (c *Client) GetEnrolment(ctx context.Context, id string) (cockpitapi.Enrolment, error) {
 	id = strings.TrimSpace(id)
@@ -44,7 +44,7 @@ func (c *Client) UploadApproval(ctx context.Context, body json.RawMessage) (cock
 	return out, err
 }
 
-// ListApprovals reads one machine's requests (GET RouteApprovals) with the read token at the API base URL: state is
+// ListApprovals reads one machine's requests (GET RouteApprovals) with the read credential (readTierToken) at the API base URL: state is
 // cockpitapi.ApprovalListPending, ApprovalListDecided or ApprovalListAll, limit 1 to ApprovalListMaxLimit.
 func (c *Client) ListApprovals(ctx context.Context, machineID, state string, limit int) (cockpitapi.ApprovalListResponse, error) {
 	q := url.Values{}
