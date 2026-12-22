@@ -229,7 +229,7 @@ opskit equip check
 
 ## Cockpit (optional)
 
-A Cockpit server gives a fleet one bus, shared memory search and a machine board; without it everything stays local. The Cockpit server lives in a separate repository, [`ops-cockpit`](https://github.com/hive-controls/ops-cockpit); this repository holds the client, the wire contract (`cockpitapi/`) and the conformance suite. A workstation needs the server's address, its own machine id on the server, and **this machine's own** token, issued for that id. The read token is optional: without one, `opskit` reads with the machine token, but only when reads and writes go to the same address (scheme and host), as they do after `opskit cockpit connect`. No admin token on a workstation.
+A Cockpit server gives a fleet one bus, shared memory search and a machine board; without it everything stays local. The Cockpit server lives in a separate repository, [`ops-cockpit`](https://github.com/hive-controls/ops-cockpit); this repository holds the client, the wire contract (`cockpitapi/`), the conformance suite, and `webauthn/`, the standard-library passkey parsing and signature check that the approval verifier uses. A workstation needs the server's address, its own machine id on the server, and **this machine's own** token, issued for that id. The read token is optional: without one, `opskit` reads with the machine token, but only when reads and writes go to the same address (scheme and host), as they do after `opskit cockpit connect`. No admin token on a workstation.
 
 `opskit cockpit connect` writes these into `profile.yaml`. It takes a *reference* to each token (`env.NAME`, `file:PATH#KEY`, `keychain:NAME`, `credman:NAME` or `bws:ID`), never the token itself, and refuses a value that is not one:
 

@@ -1,0 +1,44 @@
+[
+  {
+    "name": "ES256",
+    "alg": -7,
+    "rp_id": "passkey.example.test",
+    "origin": "https://passkey.example.test",
+    "challenge": "wQksrpC7l4s229iE7Hby4fiz7ZKet4cnVjzc4RiV_Tc",
+    "flags": 5,
+    "sign_count": 7,
+    "public_key_spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEWC2sLdU0GZi2UERD1sJ94FE1qODIsWSCJc_ctKZ9qpUNlU4DBqsgUEPovy9hPvzCzDtISS3Tky0EPE3oyme58Q",
+    "authenticator_data": "97OLjJtHFNe1fMsf3-RmNcJGvo71HAeI_uBwyCwK2IsFAAAABw",
+    "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoid1Frc3JwQzdsNHMyMjlpRTdIYnk0Zml6N1pLZXQ0Y25WanpjNFJpVl9UYyIsIm9yaWdpbiI6Imh0dHBzOi8vcGFzc2tleS5leGFtcGxlLnRlc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+    "signature": "MEYCIQDOErt-A3nJlGq9LTcCfyq_a584l5mllZ_1G9nCGg-Z9QIhAKHceI4pmvSJ_7iMTokbXBhMaBv-CyfJ0QA-iV333ZJX",
+    "made_by": "OpenSSL 3.5.5 27 Jan 2026 (Library: OpenSSL 3.5.5 27 Jan 2026)"
+  },
+  {
+    "name": "EdDSA",
+    "alg": -8,
+    "rp_id": "passkey.example.test",
+    "origin": "https://passkey.example.test",
+    "challenge": "GTK46XJB0WGt6J2Fwezg-8QJP9dQI5ZsW-C0ZIFZbKsM9GsNn-uEqgM",
+    "flags": 5,
+    "sign_count": 7,
+    "public_key_spki": "MCowBQYDK2VwAyEAmnvWCGG3ri76fP43eboBjfNQ9s-BAI67JcesRfQqdY0",
+    "authenticator_data": "97OLjJtHFNe1fMsf3-RmNcJGvo71HAeI_uBwyCwK2IsFAAAABw",
+    "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiR1RLNDZYSkIwV0d0NkoyRndlemctOFFKUDlkUUk1WnNXLUMwWklGWmJLc005R3NObi11RXFnTSIsIm9yaWdpbiI6Imh0dHBzOi8vcGFzc2tleS5leGFtcGxlLnRlc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+    "signature": "1w8IoMQ6ngsKhAZdUNa4ngm2ScH0WccEEd3kmkDi15zCLCME0LhjWenXzQuJf4DROmHG0KyYEXfSmZNVd--JCg",
+    "made_by": "OpenSSL 3.5.5 27 Jan 2026 (Library: OpenSSL 3.5.5 27 Jan 2026)"
+  },
+  {
+    "name": "RS256",
+    "alg": -257,
+    "rp_id": "passkey.example.test",
+    "origin": "https://passkey.example.test",
+    "challenge": "RA_gGgNiG-oY8NcO3mdMMw",
+    "flags": 5,
+    "sign_count": 7,
+    "public_key_spki": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA250DE9-5CkjxWx4FBZocaA3VbetwXWeQO3o9prZZ_KMc4WNjft2G5639LkaRCv6IN50apIZlxAn7OFVkqsslbq3_f1anboBfczWidUEpQYX85ugf3uF5ru-D6G2MRwfaTosdurxldAlBdHH88vURaucVpTBaK_tu8jnnZW_LeO7Zrbe7cx8NBtIiZ1QlM8Jt7A1XX_5nbuL8oFmzRNaIwAPT3OOraaNh7aye56s7Yt2bEMrc4ghKyjNS2Jb4NayODFvPLYa6x5k-iW8V1AmyokzYeF1-EfjVvu3tcqdgW6CqinI7DGVxgBRWP00X8ijqsARJyEx_bd9R9LJ2k_jYQQIDAQAB",
+    "authenticator_data": "97OLjJtHFNe1fMsf3-RmNcJGvo71HAeI_uBwyCwK2IsFAAAABw",
+    "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiUkFfZ0dnTmlHLW9ZOE5jTzNtZE1NdyIsIm9yaWdpbiI6Imh0dHBzOi8vcGFzc2tleS5leGFtcGxlLnRlc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+    "signature": "uoFpPhfQSVJhe_QkI122WSYEsQad_5LIk_ny0834MoRo9aTzhMf91JmnfV3ydp_4pE_-8vl1jz5o5u8lafPCyuOnE30HS6YjiANtYz4IeGExsXjsjJrNtLQ7APTm44RaTvl-7Zg_9rMp97Y7afmS4Kj17KjeDHn1oVo6Nu_OhCqL8BpTTXNlT020jcu52Bh6sPF63L-3Ib3qG0xOEmudOIdJKbu8QnG4XAXIX35ElPogHhWHyssBlSX44IHdAQbck6AkkO95se5mYI7zpGjsDRYthQKXNkB8YApMVcpGfeul1iVagqEFqxPR_yL8ZNphOKmZCwPJ03xURh4NrKf_Fw",
+    "made_by": "OpenSSL 3.5.5 27 Jan 2026 (Library: OpenSSL 3.5.5 27 Jan 2026)"
+  }
+]
