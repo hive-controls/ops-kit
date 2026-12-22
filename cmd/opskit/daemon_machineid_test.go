@@ -25,6 +25,9 @@ import (
 // profile.yaml while it runs is therefore not used until a restart, and doctor
 // says exactly that, from the delivery record, at every stage.
 func TestMachineIDAddedToTheProfileWhileTheDaemonRunsNeedsARestart(t *testing.T) {
+	if testing.Short() {
+		t.Skip("slow, left to make check and CI: a machine id added while the daemon runs needs a restart, at every stage")
+	}
 	var mu sync.Mutex
 	var sent []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

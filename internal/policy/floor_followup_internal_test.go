@@ -31,6 +31,9 @@ func fill(t *testing.T, dir, format string, n int) {
 // A removal of two full glob listings in one call is judged in full: a glob word whose whole listing is judged as
 // writes is not counted again as a guard-named read. Three full listings pass the cap and are refused.
 func TestTwoFullListingsAreJudged(t *testing.T) {
+	if testing.Short() {
+		t.Skip("slow, left to make check and CI: two full glob listings in one removal are judged, three are refused at the cap")
+	}
 	was := addedTimeout
 	addedTimeout = time.Hour // counted, not timed
 	t.Cleanup(func() { addedTimeout = was })
@@ -208,6 +211,9 @@ func TestDestinationOnTheNetworkIsNotLookedAt(t *testing.T) {
 // file, removed in one call, are allowed with no finding (main refused them at the cap); 17,000 pass the lookup limit
 // and are refused as too large. Counted, not timed: the deadline is lifted.
 func TestManyGlobWordsListingTheSameNameAreReadNotCounted(t *testing.T) {
+	if testing.Short() {
+		t.Skip("slow, left to make check and CI: many glob words that list one name are read, not counted, up to the lookup limit")
+	}
 	was := addedTimeout
 	addedTimeout = time.Hour
 	t.Cleanup(func() { addedTimeout = was })

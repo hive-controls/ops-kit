@@ -45,6 +45,9 @@ func loadLimitsForTest(t *testing.T, dir string) Limits {
 // the 256 KiB the old code read back) neither bring the refused command back inside its cooldown nor drop the
 // request made before them from the hourly count.
 func TestLimitsSurviveAFloodOfRefusedCalls(t *testing.T) {
+	if testing.Short() {
+		t.Skip("slow, left to make check and CI: 5,000 refused calls keep the cooldown and the hourly count")
+	}
 	dir := armedDir(t)
 	in := armedInput()
 	out := Offer(dir, in)

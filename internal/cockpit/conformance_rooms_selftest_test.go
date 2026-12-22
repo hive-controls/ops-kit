@@ -102,6 +102,9 @@ var allRoomsCaps = append(slices.Clone(rooms17Caps),
 	cockpitapi.CapabilityRoomsDiscussion, cockpitapi.CapabilityRoomsAlias, cockpitapi.CapabilityRoomsAll)
 
 func TestConformanceRoomsCasesPassAgainstACorrectServer(t *testing.T) {
+	if testing.Short() {
+		t.Skip("slow, left to make check and CI: every rooms conformance case passes against a correct fake server")
+	}
 	f := newRoomsFake()
 	s := fakeSuite(t, f, allRoomsCaps...)
 	for _, c := range allRoomCases(s) {
@@ -320,6 +323,9 @@ var brokenRules = []struct{ rule, caseName string }{
 }
 
 func TestConformanceRoomsCasesFailWhenTheirRuleIsBroken(t *testing.T) {
+	if testing.Short() {
+		t.Skip("slow, left to make check and CI: every rooms conformance case fails against a fake that breaks its rule")
+	}
 	for _, b := range brokenRules {
 		t.Run(b.rule, func(t *testing.T) {
 			f := newRoomsFake(b.rule)
@@ -411,6 +417,9 @@ func TestConformanceARoomsOnlyServerRunsGreenAndNamesWhatItSkipped(t *testing.T)
 }
 
 func TestConformanceAFullRoomsServerRunsGreenAndCleansUp(t *testing.T) {
+	if testing.Short() {
+		t.Skip("slow, left to make check and CI: a full rooms server runs green and is cleaned up")
+	}
 	f := newRoomsFake()
 	s := fakeSuite(t, f, allRoomsCaps...)
 	s.runFamilies(t, familiesNamed("tiers", "rooms", "rooms-owner", "rooms-invites", "rooms-discussion", "rooms-alias", "rooms-all"))

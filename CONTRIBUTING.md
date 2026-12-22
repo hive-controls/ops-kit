@@ -4,7 +4,7 @@ Thanks for helping. Small, focused pull requests are easiest to review.
 
 ## Before you open a pull request
 
-- Use Go `1.26.12` or newer and run `make check` (a `gofmt` check, `go vet ./...` and `go test -race -count=1 ./...`). It must pass.
+- Use Go `1.26.12` or newer and run `make check` (a `gofmt` check, `go vet ./...` and `go test -race ./...`; CI adds `-count=1`). It must pass. While you work, `make check-fast` is quicker: no race detector, and `-short` skips the slow tests.
 - `make check` needs `make`. The `-race` flag needs cgo, so it also needs a C compiler on your `PATH`: the Xcode command-line tools on macOS, `gcc` on Linux, and `gcc` on Windows (for example MinGW-w64 from MSYS2, or `scoop install gcc make`). Without `make` or a compiler you can run the three steps by hand (`gofmt -l .`, `go vet ./...`, `go test -count=1 ./...`), but the race run is part of the check, so CI will still run it.
 - If your change touches `go.mod` or `go.sum` (a new, removed or upgraded module), regenerate the notices file and commit it with the change: `go run ./internal/noticegen -o THIRD_PARTY_NOTICES`. `go test ./internal/noticegen` fails when the file is out of date.
 - Read the invariants in [AGENTS.md](AGENTS.md) and the [Review Charter](docs/north-star/review-charter.md). Every change is reviewed against them: no Bash in runtime hot paths, no committed symlinks, no plaintext secrets written to config files, no personal data, and the rule and skill size budgets.
