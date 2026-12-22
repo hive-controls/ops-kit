@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	pk "github.com/hive-controls/ops-kit/internal/approvals/passkeytest"
 	"github.com/hive-controls/ops-kit/internal/cockpit"
 	"github.com/hive-controls/ops-kit/internal/proctree"
+	"github.com/hive-controls/ops-kit/internal/shells"
 )
 
 const cliCockpitURL = "https://cockpit.example.test"
@@ -124,8 +126,8 @@ func TestApprovalsEnrollNotServed(t *testing.T) {
 	}
 }
 
-// A person enrols a passkey at the terminal; status lists it; revoke marks it revoked; status says so. Phone
-// approval is still never armed, and the shipped hook still writes no request.
+// A person enrols a passkey at the terminal; status lists it; revoke marks it revoked; status says so. Without a
+// report from the daemon the machine is not armed, and the shipped hook writes no request.
 func TestApprovalsEnrollStatusRevoke(t *testing.T) {
 	home := t.TempDir()
 	cfg, data, repo := filepath.Join(home, "cfg"), filepath.Join(home, "data"), filepath.Join(home, "repo")
@@ -168,16 +170,26 @@ func TestApprovalsEnrollStatusRevoke(t *testing.T) {
 		t.Fatalf("status after enroll:\n%s", s)
 	}
 
-	// Phone approval switched on with a rule and a real enrolled passkey: still not armed, and the hook writes no
-	// request.
+	// Phone approval switched on with a rule and a real enrolled passkey: not armed until the daemon reaches the
+	// Cockpit, and the hook writes no request meanwhile.
 	gate.answers = strings.NewReader("yes\n")
+	stderr.Reset()
 	if code := runApprovalsWithDeps([]string{"trust", "--rule", "git-force-push"}, data, gate, now, time.Millisecond, &stdout, &stderr); code != 0 {
 		t.Fatalf("trust: %s", stderr.String())
+	}
+	// What the person said yes to names where phone approval can be offered (review S2).
+	if !strings.Contains(stderr.String(), "where: "+shells.PhoneApprovalShellLine(runtime.GOOS)) {
+		t.Fatalf("the consent text does not say where it can be offered:\n%s", stderr.String())
+	}
+	// On a host where no harness's shell is measured, that is the reason (review M1).
+	noReport := "the daemon has not reached the Cockpit for phone approval yet"
+	if runtime.GOOS != "windows" {
+		noReport = shells.PhoneApprovalShellLine(runtime.GOOS)
 	}
 	var hookOut, hookErr bytes.Buffer
 	payload := `{"hook_event_name":"PreToolUse","session_id":"s-1","tool_name":"Bash","tool_input":{"command":"git push --force origin feature"},"cwd":` + mustJSONString(t, repo) + `}`
 	runWithStdin([]string{"hook", "claude", "PreToolUse"}, strings.NewReader(payload), &hookOut, &hookErr)
-	if !strings.Contains(hookOut.String(), `"deny"`) || !strings.Contains(hookOut.String(), "phone approval: not offered (this opskit cannot check a phone's answer yet)") {
+	if !strings.Contains(hookOut.String(), `"deny"`) || !strings.Contains(hookOut.String(), "phone approval: not offered ("+noReport+")") {
 		t.Fatalf("hook: %s", hookOut.String())
 	}
 	if _, err := os.Stat(approvals.InboxDir(data)); !os.IsNotExist(err) {
@@ -186,7 +198,7 @@ func TestApprovalsEnrollStatusRevoke(t *testing.T) {
 	if matches, _ := filepath.Glob(filepath.Join(home, "*", "override-remote.*")); len(matches) != 0 {
 		t.Fatalf("an override-remote file exists: %v", matches)
 	}
-	if s := status(); !strings.Contains(s, "Phone approval: present-inert (this opskit cannot check a phone's answer yet)") || !strings.Contains(s, "Enrolled phones: 1") {
+	if s := status(); !strings.Contains(s, "Phone approval: present-inert ("+noReport+")") || !strings.Contains(s, "Enrolled phones: 1") {
 		t.Fatalf("status:\n%s", s)
 	}
 
@@ -210,5 +222,15 @@ func TestApprovalsEnrollStatusRevoke(t *testing.T) {
 		if code := runApprovalsWithDeps(args, data, humanGate{}, now, time.Millisecond, &stdout, &stderr); code != 2 {
 			t.Errorf("%v: exit %d, want 2", args, code)
 		}
+	}
+
+	// An entry whose key this opskit cannot read (review M3) approves nothing, and status says so in all three
+	// places: the state's reason, the count and the entry.
+	if err := os.WriteFile(approvals.TrustPath(data), []byte(`{"version":1,"enabled":true,"rules":["git-force-push"],"credentials":[{"id":"cGhvbmUtMQ","alg":-7,"label":"phone"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if s := status(); !strings.Contains(s, "Phone approval: present-inert (no enrolled phone has a key this opskit can check)") ||
+		!strings.Contains(s, "Enrolled phones: 0\n") || !strings.Contains(s, "  phone  ES256  enrolled   key cannot be read; approves nothing") || strings.Contains(s, "active") {
+		t.Fatalf("status with a key that cannot be read:\n%s", s)
 	}
 }

@@ -144,7 +144,18 @@ type RemoteChecker struct {
 	// OverridesDir is the folder the token is read from: Lookup names no request while it is not a plain folder.
 	OverridesDir string
 	Call         CommandInput
-	State        StateFunc
+	// Now is the clock of the hook this check runs in. When set, Lookup, Check and Spend read it in place of the
+	// time the policy floor passes, so one hook run judges the offer, the token and its spend by one clock. Nil
+	// keeps the time passed in.
+	Now func() time.Time
+}
+
+// at is the time a check reads: the hook's clock when the checker has one, else now as passed.
+func (c RemoteChecker) at(now time.Time) time.Time {
+	if c.Now != nil {
+		return c.Now().UTC()
+	}
+	return now
 }
 
 // Lookup names this call's own approval from the machine's records (review S6): the applied, unexpired record of
@@ -158,6 +169,7 @@ type RemoteChecker struct {
 // folder. Trying each would let every copy be tried in turn; naming none denies the call (the approval waits, unspent)
 // and says why in the audit log.
 func (c RemoteChecker) Lookup(now time.Time) (string, bool) {
+	now = c.at(now)
 	if c.OverridesDir != "" && checkOverrides(c.OverridesDir) != nil {
 		return "", false
 	}
@@ -196,6 +208,7 @@ func errRemote(why string) error {
 // Check reports whether the token bytes raw allow this call, whose findings are findings, at now: the request id
 // it names on success.
 func (c RemoteChecker) Check(raw []byte, findings []policy.Finding, now time.Time) (string, error) {
+	now = c.at(now)
 	var tok RemoteToken
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -234,7 +247,7 @@ func (c RemoteChecker) Check(raw []byte, findings []policy.Finding, now time.Tim
 		return "", errRemote("the record holds no checked answer")
 	}
 	t, terr := LoadTrust(c.DataDir)
-	if ce := trustV2(rec.Request, t, terr, stateFn(c.State)); ce != nil {
+	if ce := trustV2(rec.Request, t, terr); ce != nil {
 		return "", errRemote(ce.Reason)
 	}
 	prior := *rec.PriorSignCount
@@ -247,6 +260,7 @@ func (c RemoteChecker) Check(raw []byte, findings []policy.Finding, now time.Tim
 // Spend uses the approval of request id once: applied to consumed, by the one state machine. A second use, by
 // this or any other process, finds it consumed and is refused.
 func (c RemoteChecker) Spend(id string, now time.Time) error {
+	now = c.at(now)
 	if _, err := transitionWait(c.DataDir, HookLockWait, id, StateApplied, StateConsumed, now, nil); err != nil {
 		if errors.Is(err, ErrMoved) {
 			return errors.New("the phone approval was already used")

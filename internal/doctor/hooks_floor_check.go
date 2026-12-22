@@ -12,8 +12,8 @@ import (
 
 	"github.com/hive-controls/ops-kit/internal/formats"
 	"github.com/hive-controls/ops-kit/internal/harness"
-	"github.com/hive-controls/ops-kit/internal/hookrt"
 	"github.com/hive-controls/ops-kit/internal/policy"
+	"github.com/hive-controls/ops-kit/internal/shells"
 )
 
 // hookFloorStaleHint is the fix for a projection that lacks the harness's fail-closed setting, whether
@@ -209,7 +209,7 @@ func describeHookFloor(f harness.HookFloor, goos string, failsClosed bool) strin
 // table (the same rows the hook uses): a PowerShell row gets the full rules only on the PowerShell it parses and
 // `literal-only` outside it. It returns the sentence (with a leading "; ") and the rows for the details.
 func describeShellFrontEnds(harnessName, goos string) (string, []map[string]string) {
-	rows := hookrt.ShellDialects(harnessName, goos)
+	rows := shells.ShellDialects(harnessName, goos)
 	if len(rows) == 0 {
 		return "; command text is read as bash", nil
 	}

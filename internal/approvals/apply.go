@@ -15,17 +15,6 @@ import (
 // every rule still listed); then CheckApproval (V1's time part and V3 to V10). Nothing the server sent but the
 // assertion is used, and the assertion only as the thing checked.
 
-// StateFunc is how a caller reads the state a trust file gives: StateOf in the shipped binary; a test passes its
-// own to arm the switch (the test seam of ADR-0008 slice S6).
-type StateFunc func(Trust, error) (State, string)
-
-func stateFn(f StateFunc) StateFunc {
-	if f == nil {
-		return StateOf
-	}
-	return f
-}
-
 // ApplyOptions is what ApplyApproval needs.
 type ApplyOptions struct {
 	DataDir      string
@@ -33,7 +22,6 @@ type ApplyOptions struct {
 	OverridesDir string // where the remote token is written, beside the terminal's override tokens
 	Assertion    cockpitapi.ApprovalAssertion
 	Now          func() time.Time
-	State        StateFunc
 	// BeforeCounter, a test seam, runs after the answer passed and the record moved to approved, before the trust
 	// file's lock is taken for the counter write-back.
 	BeforeCounter func()
@@ -77,14 +65,14 @@ func recordV1(r Request, machineID string, now time.Time) *CheckError {
 
 // trustV2 is V2: the trust file, read just now, loads; phone approval is on and the state is armed or live; every
 // rule the record covers is still listed (and none is on the never list). A test record covers the test rule only.
-func trustV2(r Request, t Trust, terr error, state StateFunc) *CheckError {
+func trustV2(r Request, t Trust, terr error) *CheckError {
 	if terr != nil {
 		return fail(CheckV2, "the trust file cannot be used")
 	}
 	if !t.Present || !t.Enabled {
 		return fail(CheckV2, "phone approval is off on this machine")
 	}
-	if st, _ := state(t, nil); st != StateArmed && st != StateLive {
+	if st, _ := StateOf(t, nil); st != StateArmed && st != StateLive {
 		return fail(CheckV2, "phone approval is not armed on this machine")
 	}
 	for _, c := range r.Covers {
@@ -113,7 +101,6 @@ func asCheckError(err error) *CheckError {
 // daemon, does each step at most once: a record found approved (a crash after the first check) continues from the
 // counter write-back, never from the start.
 func ApplyApproval(o ApplyOptions, id string) (ApplyResult, error) {
-	state := stateFn(o.State)
 	rec, err := LoadRequest(o.DataDir, id)
 	if err != nil {
 		return ApplyResult{}, ErrNotPending
@@ -140,7 +127,7 @@ func ApplyApproval(o ApplyOptions, id string) (ApplyResult, error) {
 			return reject(StatePending, ce)
 		}
 		t, terr := LoadTrust(o.DataDir)
-		if ce := trustV2(rec.Request, t, terr, state); ce != nil {
+		if ce := trustV2(rec.Request, t, terr); ce != nil {
 			return reject(StatePending, ce)
 		}
 		v, cerr := CheckApproval(ApprovalCheck{Record: rec.Request, MachineID: o.MachineID, Trust: t, Assertion: o.Assertion, Now: now})
@@ -166,12 +153,12 @@ func ApplyApproval(o ApplyOptions, id string) (ApplyResult, error) {
 	if o.BeforeCounter != nil {
 		o.BeforeCounter()
 	}
-	return continueApproved(o, rec, state)
+	return continueApproved(o, rec)
 }
 
 // continueApproved is the step from approved: the check again under the trust file's lock, the counter
 // write-back, the move to applied and then the token, written from the applied record.
-func continueApproved(o ApplyOptions, rec Record, state StateFunc) (ApplyResult, error) {
+func continueApproved(o ApplyOptions, rec Record) (ApplyResult, error) {
 	id := rec.RequestID
 	now := o.now()
 	stamp := now.UTC().Format(time.RFC3339)
@@ -196,7 +183,7 @@ func continueApproved(o ApplyOptions, rec Record, state StateFunc) (ApplyResult,
 	if err != nil {
 		return ApplyResult{}, err
 	}
-	ce := counterWriteBack(o.DataDir, rec, o.MachineID, now, state)
+	ce := counterWriteBack(o.DataDir, rec, o.MachineID, now)
 	release()
 	if ce != nil {
 		return reject(ce)
@@ -250,9 +237,9 @@ func tokenTTL(t Trust) time.Duration {
 // as it is now, and writes the passkey's counter back. The counter in the file must be the one the first check saw
 // (prior) or the one this answer carried (written by an earlier run of this step); anything else means another
 // answer moved it, and this one fails V9. A revoke that came first fails V3 here, so it wins.
-func counterWriteBack(dataDir string, rec Record, machineID string, now time.Time, state StateFunc) *CheckError {
+func counterWriteBack(dataDir string, rec Record, machineID string, now time.Time) *CheckError {
 	t, terr := LoadTrust(dataDir)
-	if ce := trustV2(rec.Request, t, terr, state); ce != nil {
+	if ce := trustV2(rec.Request, t, terr); ce != nil {
 		return ce
 	}
 	id, ok := decodeB64(rec.Assertion.CredentialID)

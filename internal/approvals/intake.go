@@ -371,15 +371,28 @@ func BuildUpload(r Request, t Trust) (json.RawMessage, error) {
 	return json.Marshal(u)
 }
 
-// UsableCredentials are the passkeys that count for phone approval: readable, not revoked and not duplicated,
-// newest enrolment first.
+// UsableCredentials are the passkeys that count for phone approval: readable, not revoked, not duplicated and with
+// a public key this opskit can check an answer against (its algorithm's key, as the check reads it), newest
+// enrolment first. An entry whose key cannot be read could never pass the check, so it neither arms the machine
+// nor is offered to a phone.
 func (t Trust) UsableCredentials() []Credential {
 	var out []Credential
 	for _, e := range t.CredentialEntries() {
-		if e.Err == nil && !e.Duplicate && !e.Credential.Revoked() {
+		if e.Err == nil && !e.Duplicate && !e.Credential.Revoked() && KeyReadable(e.Credential) {
 			out = append(out, e.Credential)
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].EnrolledAt > out[j].EnrolledAt })
 	return out
+}
+
+// KeyReadable reports whether c's public key is one the answer check reads for c's algorithm (parsePublicKey). An
+// entry whose key is not approves nothing: it is not usable (UsableCredentials), and doctor and status say why.
+func KeyReadable(c Credential) bool {
+	spki, ok := decodeB64(c.PublicKeySPKI)
+	if !ok {
+		return false
+	}
+	_, err := parsePublicKey(spki, c.Alg)
+	return err == nil
 }

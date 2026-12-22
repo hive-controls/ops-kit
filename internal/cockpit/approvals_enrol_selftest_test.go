@@ -204,8 +204,13 @@ func TestEnrolAgainstTheApprovalsFake(t *testing.T) {
 	if len(entries) != 1 || entries[0].Credential.ID != pk.B64(f.key.ID) || entries[0].Credential.ShortID() != cred.ShortID() || entries[0].Credential.Origin != enrolPageURL {
 		t.Fatalf("trust after enrolment: %+v", entries)
 	}
-	if st, why := approvals.StateOf(tr, nil); st != approvals.StatePresentInert || why != "this opskit cannot check a phone's answer yet" {
+	// The pinned passkey and the listed rule arm the trust file; the machine is armed only once the daemon has
+	// reached the Cockpit, which no daemon has done here.
+	if st, why := approvals.StateOf(tr, nil); st != approvals.StateArmed || why != "" {
 		t.Fatalf("state %s (%s)", st, why)
+	}
+	if st, why := approvals.StateOfMachine(f.dataDir, tr, nil, "windows", time.Now()); st != approvals.StatePresentInert || why == "" {
+		t.Fatalf("the machine's state %s (%s)", st, why)
 	}
 
 	// A second completion of the same enrolment: 409 from the server, and the machine's file stays as it is.

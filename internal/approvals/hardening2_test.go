@@ -74,7 +74,7 @@ func TestALinkedOverridesFolderIsNeverUsed(t *testing.T) {
 	if why := FolderProblem(dir, over); !strings.Contains(why, overridesFolderName) || strings.Contains(why, target) || strings.Contains(why, over) {
 		t.Errorf("the folder check: %q", why)
 	}
-	if st, why := StateOfMachineWith(dir, over, armedInput().Trust, nil, testNow, func(Trust, error) (State, string) { return StateArmed, "" }); st != StatePresentInert || !strings.Contains(why, overridesFolderName) {
+	if st, why := StateOfMachineWith(dir, over, armedTrust(t), nil, "windows", testNow); st != StatePresentInert || !strings.Contains(why, overridesFolderName) {
 		t.Errorf("the hook's state with a linked overrides folder: %s (%s)", st, why)
 	}
 }
@@ -220,7 +220,7 @@ func TestLimitsEntriesFromTheFutureAreUnusable(t *testing.T) {
 			if o := Offer(dir, in); o.Offered {
 				t.Fatalf("offered with a limits file from the future: %+v", o)
 			}
-			if st, why := StateOfMachine(dir, in.Trust, nil, testNow, func(Trust, error) (State, string) { return StateArmed, "" }); st != StatePresentInert || !strings.Contains(why, LimitsClear) {
+			if st, why := StateOfMachine(dir, armedTrust(t), nil, "windows", testNow); st != StatePresentInert || !strings.Contains(why, LimitsClear) {
 				t.Fatalf("the state: %s (%s)", st, why)
 			}
 		})

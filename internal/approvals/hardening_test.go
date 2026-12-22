@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -350,9 +351,13 @@ func linkFolder(t *testing.T, target, at string) {
 	}
 }
 
-// M6: on the hook's path the records lock is waited for at most HookLockWait. With the lock held by another
-// holder, the spend of an approval is denied in well under 500 ms and the record stays applied; once the lock is
-// free the next retry spends it.
+// M6: on the hook's path the records lock is waited for at most HookLockWait, once. With the lock held by another
+// holder, the spend of an approval and an offer are each refused after waiting HookLockWait for it, and the record
+// stays applied; once the lock is free the next retry spends it without waiting. (A hook call reaches one of the
+// two, never both: a spend that fails denies at once, with no offer after it.) The waiting is added up on the
+// lock's own clock (recordsLockClock), so the test reads what the code decides. It does not time the path on the
+// wall clock, which a slow runner decides: an offer refused after 883 ms under -race on a CI runner, of which 250 ms
+// were the lock's wait, failed the wall-clock version of this test.
 func TestHookLockWaitIsShort(t *testing.T) {
 	if HookLockWait > 250*time.Millisecond {
 		t.Fatalf("the hook waits %s for the records lock, more than 250 ms", HookLockWait)
@@ -369,30 +374,49 @@ func TestHookLockWaitIsShort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	released := false
+	t.Cleanup(func() {
+		if !released {
+			_ = held.Release()
+		}
+	})
+	// The lock's clock moves only by the pauses the lock asks for; waited adds them up.
+	var waited time.Duration
+	at := testNow
+	recordsLockClock.now = func() time.Time { return at }
+	recordsLockClock.sleep = func(d time.Duration) { waited += d; at = at.Add(d) }
+	t.Cleanup(func() { recordsLockClock.now, recordsLockClock.sleep = time.Now, time.Sleep })
+	refusedAfter := func(what string, refused func() (bool, string)) {
+		t.Helper()
+		waited = 0
+		if ok, got := refused(); !ok {
+			t.Fatalf("%s with the lock held: %s, want a refusal", what, got)
+		}
+		if waited < HookLockWait || waited >= HookLockWait+recordsLockPoll {
+			t.Fatalf("%s with the lock held waited %s for it, want %s, once", what, waited, HookLockWait)
+		}
+		t.Logf("%s with the records lock held: refused after waiting %s for it", what, waited)
+	}
 	c := RemoteChecker{DataDir: dir}
-	start := time.Now()
-	err = c.Spend(rec.RequestID, testNow)
-	took := time.Since(start)
-	if err == nil || took > 500*time.Millisecond {
-		t.Fatalf("the spend with the lock held: %v after %s, want a refusal within 500 ms", err, took)
-	}
-	t.Logf("spend with the records lock held: refused after %s", took)
-	start = time.Now()
-	o := Offer(dir, armedInput())
-	if took := time.Since(start); o.Offered || took > 500*time.Millisecond {
-		t.Fatalf("an offer with the lock held: %+v after %s", o, took)
-	}
+	refusedAfter("the spend", func() (bool, string) {
+		err := c.Spend(rec.RequestID, testNow)
+		return err != nil, fmt.Sprint(err)
+	})
+	refusedAfter("an offer", func() (bool, string) {
+		o := Offer(dir, armedInput())
+		return !o.Offered && strings.Contains(o.Reason, ErrRecordsBusy.Error()), fmt.Sprintf("%+v", o)
+	})
 	if r, _ := LoadRequest(dir, rec.RequestID); r.State != StateApplied {
 		t.Fatalf("the record after a refused spend: %s", r.State)
 	}
 	if err := held.Release(); err != nil {
 		t.Fatal(err)
 	}
-	start = time.Now()
-	if err := c.Spend(rec.RequestID, testNow); err != nil {
-		t.Fatalf("the spend with the lock free: %v", err)
+	released = true
+	waited = 0
+	if err := c.Spend(rec.RequestID, testNow); err != nil || waited != 0 {
+		t.Fatalf("the spend with the lock free: %v, after waiting %s", err, waited)
 	}
-	t.Logf("spend with the records lock free: %s", time.Since(start))
 }
 
 // S2 and ruling 9: what the records functions return to the daemon's log names files by name only.

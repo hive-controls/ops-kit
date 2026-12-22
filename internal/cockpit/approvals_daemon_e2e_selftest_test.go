@@ -4,7 +4,8 @@ package cockpit_test
 // hook (hookrt.Run) refuses a command and writes the request, the real daemon pass (daemon.RunApprovalsPass) takes
 // it in, uploads it with the machine token, pulls the person's answer, checks it, writes the remote token and
 // reports, and the identical retry is allowed once. A software passkey (passkeytest) signs as the person's phone
-// would. The switch (verifierBuilt) stays off: the hook and the daemon are armed through their test seam only.
+// would. Nothing is forced: the hook and the daemon read the state as the binary does (approvals.StateOf and the
+// daemon's report), so the machine is armed only by a real trust file, a pinned passkey and a daemon pass.
 
 import (
 	"bytes"
@@ -38,16 +39,6 @@ const (
 	e2eCommand = "git push --force origin feature"
 	e2eSession = "conversation-e2e-1"
 )
-
-// armedState is the test seam: the state the trust file gives, with the one reason the switch adds (no verifier in
-// this build) turned into armed. Everything else (no file, off, no rule, no usable passkey) stays as StateOf says.
-func armedState(t approvals.Trust, err error) (approvals.State, string) {
-	st, why := approvals.StateOf(t, err)
-	if st == approvals.StatePresentInert && strings.Contains(why, "cannot check a phone's answer yet") {
-		return approvals.StateArmed, ""
-	}
-	return st, why
-}
 
 // e2eClock is the machine's clock: the real time moved on by an offset the test sets.
 type e2eClock struct{ off atomic.Int64 }
@@ -193,7 +184,7 @@ func (f *phoneFixture) handshake(at time.Time) {
 func (f *phoneFixture) hookOptions() hookrt.Options {
 	res := f.res
 	return hookrt.Options{Harness: "antigravity", Event: "PreToolUse", Resolver: &res, OverridesDir: f.over, DataDir: f.data, HomeDir: f.home,
-		ApprovalsState: armedState, Now: f.clock.now, DialectGOOS: "windows"}
+		Now: f.clock.now, DialectGOOS: "windows"}
 }
 
 func (f *phoneFixture) newDaemon() *daemon.Daemon {
@@ -201,7 +192,7 @@ func (f *phoneFixture) newDaemon() *daemon.Daemon {
 	d, err := daemon.New(daemon.Options{
 		DataDir: f.data, HomeDir: f.home, ConfigDir: f.cfg, MachineID: fkMachineID, Cockpit: f.client, DisableWakeHub: true,
 		UpdateCheckDisabled: true, PollSeconds: 1, Now: f.clock.now, OverridesDir: f.over,
-		ApprovalsDerive: hookrt.Rederive(f.hookOptions()), ApprovalsState: armedState,
+		ApprovalsDerive: hookrt.Rederive(f.hookOptions()),
 		ApprovalsBeforeCounter: func() {
 			if f.beforeCounter != nil {
 				f.beforeCounter()
@@ -415,7 +406,7 @@ func TestPhoneApprovalEndToEnd(t *testing.T) {
 			if ms.VerifiedAt == "" {
 				t.Error("the daemon's report has no verified time")
 			}
-			if st, _ := approvals.StateOfMachine(f.data, tr, nil, f.clock.now(), armedState); st != approvals.StateLive {
+			if st, _ := approvals.StateOfMachine(f.data, tr, nil, "windows", f.clock.now()); st != approvals.StateLive {
 				t.Errorf("the state after a verified answer is %s, want live", st)
 			}
 		})
@@ -477,6 +468,40 @@ func TestPhoneApprovalRevokedBeforeTheRetry(t *testing.T) {
 	f.wantState(id, approvals.StateApplied)
 }
 
+// The phone that signed is revoked before the retry while a second phone stays enrolled (review M2): the trust file
+// still arms the machine, so only the answer's own check again (V3, against the trust file as it is now) refuses the
+// retry, and nothing is spent.
+func TestPhoneApprovalRevokedOneOfTwoPhonesBeforeTheRetry(t *testing.T) {
+	f := newPhoneFixture(t)
+	other := f.cred
+	k2 := pk.New(cockpitapi.ApprovalAlgES256)
+	other.ID, other.PublicKeySPKI, other.Label = pk.B64(k2.ID), pk.B64(k2.SPKI), "second phone"
+	other.EnrolledAt = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	cur, err := approvals.LoadTrust(f.data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := approvals.PinCredential(f.data, other, cur.SHA256, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	f.pass()
+	id := f.approvedAndApplied()
+	if _, err := approvals.Revoke(f.data, f.cred.ShortID(), false, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	tr, err := approvals.LoadTrust(f.data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, why := approvals.StateOf(tr, nil); st != approvals.StateArmed {
+		t.Fatalf("with the second phone the trust file must still arm: %s (%s)", st, why)
+	}
+	if a := f.hook(); a.Decision != "deny" {
+		t.Fatalf("the retry after revoking the phone that signed, another still enrolled: %+v", a)
+	}
+	f.wantState(id, approvals.StateApplied)
+}
+
 // The first pass after a token's expiry ends the record expired and removes the token, and the retry is refused
 // (N4, the token part; the hook's own reading of the expiry is TestRemoteTokenExpiresInTheHook).
 func TestPhoneApprovalTokenExpires(t *testing.T) {
@@ -492,6 +517,32 @@ func TestPhoneApprovalTokenExpires(t *testing.T) {
 	if a := f.hook(); a.Decision != "deny" {
 		t.Fatalf("the retry after the token's expiry: %+v", a)
 	}
+}
+
+// The hook judges the token by its own clock, the one its phone line uses (S6a, the open choice on clocks): past the
+// token's expiry by the hook's clock, before any daemon pass, the token is still on disk and the record still applied,
+// and the identical retry is refused. Before, the token check read the wall clock while the rest of the hook read its
+// own, so this retry was allowed.
+func TestPhoneApprovalTokenExpiresByTheHooksClock(t *testing.T) {
+	f := newPhoneFixture(t)
+	f.pass()
+	id := f.approvedAndApplied()
+	f.clock.advance(approvals.DefaultTokenTTL + time.Second)
+	if !exists(f.tokenPath(id)) {
+		t.Fatal("the token is gone before any pass")
+	}
+	if a := f.hook(); a.Decision != "deny" {
+		t.Fatalf("the retry after the token's expiry by the hook's clock: %+v", a)
+	}
+	if r := f.record(id); r.State != approvals.StateApplied {
+		t.Fatalf("the record is %s; only the daemon's sweep moves it", r.State)
+	}
+	// Within the expiry by the hook's clock, the same approval is allowed once (the clock is the only change).
+	f.clock.advance(-(approvals.DefaultTokenTTL + time.Second))
+	if a := f.hook(); a.Decision != "allow" {
+		t.Fatalf("the retry within the expiry: %+v", a)
+	}
+	f.wantState(id, approvals.StateConsumed)
 }
 
 // A rule taken off the trust file between the request and the answer rejects the answer with V2 (N5).

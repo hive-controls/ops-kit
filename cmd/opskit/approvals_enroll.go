@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -103,8 +104,8 @@ func runApprovalsEnroll(args []string, dataDir string, gate humanGate, now func(
 		return 1
 	}
 	t, terr := approvals.LoadTrust(dataDir)
-	state, why := approvals.StateOf(t, terr)
-	fmt.Fprintf(stdout, "\npinned passkey %q (%s, %s); phone approval is %s (%s)\n", cred.Label, cred.ShortID(), approvals.AlgName(cred.Alg), state, why)
+	state, why := approvals.StateOfMachine(dataDir, t, terr, runtime.GOOS, now())
+	fmt.Fprintf(stdout, "\npinned passkey %q (%s, %s); phone approval is %s%s\n", cred.Label, cred.ShortID(), approvals.AlgName(cred.Alg), state, reasonSuffix(why))
 	return 0
 }
 
@@ -170,6 +171,8 @@ func credentialLines(t approvals.Trust) []string {
 		}
 		if e.Duplicate {
 			st = "duplicate id in the trust file; it approves nothing (" + st + ")"
+		} else if !c.Revoked() && !approvals.KeyReadable(c) {
+			st = "key cannot be read; approves nothing"
 		}
 		out = append(out, fmt.Sprintf("  %s  %s  %s  enrolled %s  %s%s", c.ShortID(), field(c.Label), approvals.AlgName(c.Alg), field(c.EnrolledAt), st, synced))
 	}

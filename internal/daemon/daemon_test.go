@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/hive-controls/ops-kit/cockpitapi"
+	"github.com/hive-controls/ops-kit/internal/approvals"
 	"github.com/hive-controls/ops-kit/internal/cockpit"
 	"github.com/hive-controls/ops-kit/internal/harness"
 	"github.com/hive-controls/ops-kit/internal/store"
@@ -1615,5 +1616,24 @@ func TestParseRelayTurnIDValidation(t *testing.T) {
 		if got, err := parseRelayTurnID(in); err == nil {
 			t.Fatalf("parseRelayTurnID(%#v) = %d, want error", in, got)
 		}
+	}
+}
+
+// The daemon refuses a poll interval longer than its report may name (approvals.MaxReportPollSeconds): with one,
+// a healthy daemon would read "has not reached the Cockpit" for part of every interval. The longest allowed one is
+// accepted.
+func TestNewRefusesAPollLongerThanTheReportAllows(t *testing.T) {
+	bound := approvals.MaxReportPollSeconds
+	if _, err := New(Options{DataDir: t.TempDir(), HomeDir: t.TempDir(), MachineID: "m-1", DisableWakeHub: true, UpdateCheckDisabled: true,
+		PollSeconds: bound + 1}); err == nil || !strings.Contains(err.Error(), "300 seconds") {
+		t.Fatalf("a poll of %d s: %v, want a refusal naming the bound", bound+1, err)
+	}
+	d, err := New(Options{DataDir: t.TempDir(), HomeDir: t.TempDir(), MachineID: "m-1", DisableWakeHub: true, UpdateCheckDisabled: true,
+		PollSeconds: bound})
+	if err != nil {
+		t.Fatalf("a poll of %d s: %v", bound, err)
+	}
+	if d.pollSeconds != bound {
+		t.Fatalf("the daemon polls every %d s, want %d", d.pollSeconds, bound)
 	}
 }

@@ -1,9 +1,9 @@
 // Package approvals is the machine side of phone approval (ADR-0008 and its 2026-12-20 amendment): the trust
 // file, the plain-text eligibility of a refused command, the local request inbox and its records.
 //
-// In this version nothing can approve anything. The state is never armed (StateOf), so the hook never writes a
-// request; no code here talks to a network, verifies a passkey or writes an override token. Later slices add the
-// verifier and the daemon that uploads requests.
+// The state (StateOf, StateOfMachine) is armed only with a trust file that is on, lists a rule and names a usable
+// passkey, and a recent report from the daemon; only then does the hook write a request. The daemon uploads
+// requests, verifies a phone's answer and writes the token the hook spends once.
 package approvals
 
 import (

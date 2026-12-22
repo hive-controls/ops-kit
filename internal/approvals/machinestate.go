@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/hive-controls/ops-kit/internal/shells"
 )
 
 // The daemon's report of phone approval on this machine (ADR-0008 Decision 11): approvals/state.json, written by
@@ -23,6 +25,11 @@ const LiveWindow = 30 * 24 * time.Hour
 
 // minStale is the shortest time after which a daemon that has not pulled counts as not reaching the Cockpit.
 const minStale = 10 * time.Second
+
+// MaxReportPollSeconds is the longest poll interval a report's staleness is judged by: the most profile.yaml's
+// daemon.poll_seconds may be (schema/profile.schema.json, pinned by a test). A report that names a longer one is
+// judged by this, so a forged or odd PollSeconds never keeps a report fresh for longer.
+const MaxReportPollSeconds = 300
 
 // Disagreement is the last status the Cockpit refused (a 409 or 403 on a status report).
 type Disagreement struct {
@@ -100,21 +107,30 @@ func MarkVerified(dataDir string, now time.Time) error {
 	return UpdateMachineState(dataDir, now, func(ms *MachineState) { ms.VerifiedAt = now.UTC().Format(time.RFC3339) })
 }
 
-// StateOfMachine is the honest state: base (StateOf in the shipped binary) for the trust file, then, when that is
-// armed, the daemon's report: present-inert while there is none, while it is stale or while the Cockpit dropped the
-// 1.10 fields; live when an answer was verified within LiveWindow. It checks the approvals folders only; the hook,
-// which also reads the overrides folder, uses StateOfMachineWith.
-func StateOfMachine(dataDir string, t Trust, loadErr error, now time.Time, base StateFunc) (State, string) {
-	return StateOfMachineWith(dataDir, "", t, loadErr, now, base)
+// StateOfMachine is the honest state: StateOf for the trust file, then, when that is armed, the host goos (on a
+// host where no harness's shell is measured nothing can ever be offered, so it is present-inert, review M1), the
+// approvals folders, the limits file and the daemon's report: present-inert while a folder is not a plain folder,
+// while the limits file is missing or unusable, while there is no report, while it is stale, dated later than this
+// machine's clock, or the Cockpit dropped the 1.10 fields; live when the report says an answer was verified within
+// LiveWindow and not later than now. It checks the approvals folders only; the hook, which also reads the
+// overrides folder, uses StateOfMachineWith.
+//
+// The host is the state's only: StateOf, which the daemon pass, the answer check and the retry read, never looks
+// at it.
+func StateOfMachine(dataDir string, t Trust, loadErr error, goos string, now time.Time) (State, string) {
+	return StateOfMachineWith(dataDir, "", t, loadErr, goos, now)
 }
 
 // StateOfMachineWith is StateOfMachine that also checks the overrides folder overridesDir ("" for none) with
 // FolderProblem (review S-5): while it is not a plain folder the state is present-inert, as the daemon's pass will
 // make it, so the hook prints no offer in the meantime.
-func StateOfMachineWith(dataDir, overridesDir string, t Trust, loadErr error, now time.Time, base StateFunc) (State, string) {
-	st, why := stateFn(base)(t, loadErr)
+func StateOfMachineWith(dataDir, overridesDir string, t Trust, loadErr error, goos string, now time.Time) (State, string) {
+	st, why := StateOf(t, loadErr)
 	if st != StateArmed && st != StateLive {
 		return st, why
+	}
+	if len(shells.MeasuredShells(goos)) == 0 {
+		return StatePresentInert, shells.PhoneApprovalShellLine(goos)
 	}
 	if why := FolderProblem(dataDir, overridesDir); why != "" {
 		return StatePresentInert, why
@@ -132,14 +148,21 @@ func StateOfMachineWith(dataDir, overridesDir string, t Trust, loadErr error, no
 		return StatePresentInert, ms.Inert
 	}
 	pulled, perr := time.Parse(time.RFC3339, ms.PulledAt)
-	stale := 2 * time.Duration(ms.PollSeconds) * time.Second
+	if perr == nil && pulled.After(now.Add(maxCreatedSkew)) {
+		return StatePresentInert, "the daemon's report is dated later than this machine's clock"
+	}
+	poll := ms.PollSeconds
+	if poll > MaxReportPollSeconds {
+		poll = MaxReportPollSeconds
+	}
+	stale := 2 * time.Duration(poll) * time.Second
 	if stale < minStale {
 		stale = minStale
 	}
 	if perr != nil || now.Sub(pulled) > stale {
 		return StatePresentInert, "the daemon has not reached the Cockpit since " + strings.TrimSpace(ms.PulledAt)
 	}
-	if v, verr := time.Parse(time.RFC3339, ms.VerifiedAt); verr == nil && now.Sub(v) < LiveWindow {
+	if v, verr := time.Parse(time.RFC3339, ms.VerifiedAt); verr == nil && !v.After(now) && now.Sub(v) < LiveWindow {
 		return StateLive, ""
 	}
 	return StateArmed, ""

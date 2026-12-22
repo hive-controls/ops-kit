@@ -15,16 +15,17 @@ import (
 
 	"github.com/hive-controls/ops-kit/internal/approvals"
 	"github.com/hive-controls/ops-kit/internal/atomicfile"
-	"github.com/hive-controls/ops-kit/internal/hookrt"
 	"github.com/hive-controls/ops-kit/internal/paths"
 	"github.com/hive-controls/ops-kit/internal/redact"
+	"github.com/hive-controls/ops-kit/internal/shells"
 )
 
 const approvalsUsage = `usage: opskit approvals <status|list|show|deny|wait|test|trust|enroll|revoke>
 
-Phone approval lets a person approve one exact refused command from a phone (ADR-0008). In this version
-nothing can approve anything yet: the daemon's side is built, but the switch that arms it is off, so the
-state is never armed.
+Phone approval lets a person approve one exact refused command from a phone (ADR-0008). It is off until a
+person switches it on with trust, lists rules, enrols a phone, and the daemon reaches a Cockpit, and even then
+only on a host where a harness's shell was measured (today Antigravity's run_command on Windows); status says
+which part is missing and where it can be offered.
 
   status                     the state on this machine and why, the trust file, the rules, the limits, the phones
   list                       the requests this machine has, newest first
@@ -77,7 +78,7 @@ func runApprovalsWithDeps(args []string, dataDir string, gate humanGate, now fun
 	case "wait":
 		return runApprovalsWait(args[1:], dataDir, now, poll, stdout, stderr)
 	case "test":
-		return runApprovalsTest(args[1:], dataDir, now, poll, loadApprovalsMachineID, stdout, stderr)
+		return runApprovalsTest(args[1:], dataDir, runtime.GOOS, now, poll, loadApprovalsMachineID, stdout, stderr)
 	case "trust":
 		return runApprovalsTrust(args[1:], dataDir, gate, now, stdout, stderr)
 	case "enroll":
@@ -95,6 +96,14 @@ func runApprovalsWithDeps(args []string, dataDir string, gate humanGate, now fun
 // hold any text, so no control character or line break in it reaches the terminal.
 func field(s string) string { return redact.OneLine(s) }
 
+// reasonSuffix is " (<why>)" for a state's reason, or "" when there is none (armed and live give none).
+func reasonSuffix(why string) string {
+	if why == "" {
+		return ""
+	}
+	return " (" + field(why) + ")"
+}
+
 func approvalsFlags(name string, stderr io.Writer) *flag.FlagSet {
 	fs := flag.NewFlagSet("approvals "+name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -108,14 +117,17 @@ func runApprovalsStatus(args []string, dataDir string, now func() time.Time, std
 		return 2
 	}
 	t, terr := approvals.LoadTrust(dataDir)
-	state, why := approvals.StateOfMachine(dataDir, t, terr, now(), nil)
+	state, why := approvals.StateOfMachine(dataDir, t, terr, runtime.GOOS, now())
 	line := "Phone approval: " + string(state)
 	if why != "" {
 		line += " (" + why + ")"
 	}
 	// One write per line: the terminal-safe writer trims each write.
 	fmt.Fprintln(stdout, line)
-	fmt.Fprintf(stdout, "Shells: %s\n", hookrt.PhoneApprovalShellLine(runtime.GOOS))
+	fmt.Fprintf(stdout, "Shells: %s\n", shells.PhoneApprovalShellLine(runtime.GOOS))
+	if state == approvals.StateArmed || state == approvals.StateLive {
+		fmt.Fprintf(stdout, "Note: %s\n", approvals.WeakerThanTerminal)
+	}
 	fmt.Fprintf(stdout, "Trust file: %s\n", approvals.TrustPath(dataDir))
 	if t.Present && terr == nil {
 		rules := "none"
@@ -381,7 +393,8 @@ func runApprovalsTrust(args []string, dataDir string, gate humanGate, now func()
 	grant := []string{
 		"phone approval switched on for this machine (" + approvals.TrustPath(dataDir) + ")",
 		"rules a phone may approve, each for one exact command at a time: " + listed,
-		"this opskit cannot check a phone's answer yet, so nothing can be approved by phone until a later version",
+		"once a phone is enrolled and the daemon reaches the Cockpit, a refused command of a listed rule may be sent to the phone; a phone's signed approval lets that one command run once",
+		"where: " + shells.PhoneApprovalShellLine(runtime.GOOS),
 	}
 	if !gate.confirm("approvals trust", grant, stderr) {
 		return 1
@@ -396,8 +409,8 @@ func runApprovalsTrust(args []string, dataDir string, gate humanGate, now func()
 		fmt.Fprintf(stderr, "opskit approvals trust: %v\n", err)
 		return 1
 	}
-	state, why := approvals.StateOf(t, nil)
-	fmt.Fprintf(stdout, "phone approval is on; rules: %s; state: %s (%s)\n", listed, state, why)
+	state, why := approvals.StateOfMachine(dataDir, t, nil, runtime.GOOS, now())
+	fmt.Fprintf(stdout, "phone approval is on; rules: %s; state: %s%s\n", listed, state, reasonSuffix(why))
 	if limitsWas != "" && approvals.LimitsProblem(dataDir, now()) == "" {
 		// The person is told when the limits start again (the hourly count and every cooldown), never silently.
 		fmt.Fprintf(stdout, "limits: a fresh limits file was written (%s); the hourly count and every cooldown start again\n", limitsWas)

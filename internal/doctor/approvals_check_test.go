@@ -70,9 +70,14 @@ func TestApprovalsCheckStatesAndHarnesses(t *testing.T) {
 	}
 }
 
-// The row lists the enrolled passkeys (label, short id, algorithm, when, revoked or not) and stays present-inert.
+// The row lists the enrolled passkeys (label, short id, algorithm, when, revoked or not). On a host where no
+// harness's shell is measured (the target linux) it is present-inert with the shell line; on Windows it is
+// present-inert until the daemon reports a pull from the Cockpit, then armed. It always says on which shells a call
+// can be offered.
 func TestApprovalsCheckListsEnrolledPhones(t *testing.T) {
 	e := newFloorEnv(t, "linux")
+	win := e.target
+	win.Paths.GOOS = "windows"
 	data := filepath.Join(filepath.Dir(e.home), "data")
 	k := pk.New(cockpitapi.ApprovalAlgES256)
 	c := approvals.Credential{ID: pk.B64(k.ID), Label: "work phone", Alg: k.Alg, PublicKeySPKI: pk.B64(k.SPKI), RPID: "cockpit.example.test",
@@ -84,9 +89,25 @@ func TestApprovalsCheckListsEnrolledPhones(t *testing.T) {
 	if _, err := approvals.PinCredential(data, c, tr.SHA256, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	r := doctor.NewApprovalsCheck(e.adapters, e.target, data).Run(context.Background())
-	if r.Mechanism != doctor.MechPresentInert || !strings.Contains(r.Message, "this opskit cannot check a phone's answer yet; 1 phone(s) enrolled") {
+	r := doctor.NewApprovalsCheck(e.adapters, win, data).Run(context.Background())
+	if r.Mechanism != doctor.MechPresentInert || !strings.Contains(r.Message, "the daemon has not reached the Cockpit for phone approval yet; 1 phone(s) enrolled") {
 		t.Fatalf("row: %+v", r)
+	}
+	if err := approvals.UpdateMachineState(data, time.Now(), func(ms *approvals.MachineState) {
+		ms.PulledAt, ms.PollSeconds = time.Now().UTC().Format(time.RFC3339), 300
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r = doctor.NewApprovalsCheck(e.adapters, win, data).Run(context.Background())
+	if r.Mechanism != doctor.MechArmed || !strings.HasPrefix(r.Message, "phone approval is armed; 1 phone(s) enrolled; offered only for antigravity run_command on windows") ||
+		!strings.Contains(r.Message, "; "+approvals.WeakerThanTerminal) {
+		t.Fatalf("armed row: %+v", r)
+	}
+	// The same files on a host where no harness's shell is measured: nothing can be offered, so not armed (M1).
+	r = doctor.NewApprovalsCheck(e.adapters, e.target, data).Run(context.Background())
+	if r.Mechanism != doctor.MechPresentInert || !strings.HasPrefix(r.Message, "phone approval is present-inert: not offered on this host: no harness's shell is measured on linux") ||
+		!strings.Contains(r.Message, "; 1 phone(s) enrolled;") || strings.Contains(r.Message, approvals.WeakerThanTerminal) {
+		t.Fatalf("linux row: %+v", r)
 	}
 	list, _ := r.Details["credentials"].([]map[string]any)
 	if len(list) != 1 || list[0]["label"] != "work phone" || list[0]["id"] != c.ShortID() || list[0]["algorithm"] != "ES256" ||
@@ -112,5 +133,17 @@ func TestApprovalsCheckListsEnrolledPhones(t *testing.T) {
 	list, _ = r.Details["credentials"].([]map[string]any)
 	if !strings.Contains(r.Message, "0 phone(s) enrolled, 2 duplicate") || len(list) != 2 || list[0]["duplicate"] != true {
 		t.Fatalf("duplicate id: %q %#v", r.Message, list)
+	}
+
+	// An entry whose key cannot be read (review M3) approves nothing: the count is the state's own, the entry is named
+	// for why, and the state says no enrolled phone has a key this opskit can check.
+	if err := os.WriteFile(approvals.TrustPath(data), []byte(`{"version":1,"enabled":true,"rules":["git-force-push"],"credentials":[{"id":"cGhvbmUtMQ","alg":-7,"label":"phone"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r = doctor.NewApprovalsCheck(e.adapters, win, data).Run(context.Background())
+	list, _ = r.Details["credentials"].([]map[string]any)
+	if r.Mechanism != doctor.MechPresentInert || !strings.Contains(r.Message, "no enrolled phone has a key this opskit can check; 0 phone(s) enrolled, 1 key unreadable") ||
+		len(list) != 1 || list[0]["key_readable"] != false {
+		t.Fatalf("a key that cannot be read: %q %#v", r.Message, list)
 	}
 }

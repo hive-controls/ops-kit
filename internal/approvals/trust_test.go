@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hive-controls/ops-kit/cockpitapi"
+	pk "github.com/hive-controls/ops-kit/internal/approvals/passkeytest"
 	"github.com/hive-controls/ops-kit/internal/atomicfile"
 )
 
@@ -34,20 +36,55 @@ func TestTrustMissingIsAbsent(t *testing.T) {
 	}
 }
 
-// The state is never armed in this version, even with a trust file that is on, lists a rule and names a phone.
-func TestStateNeverArmedInThisVersion(t *testing.T) {
-	dir := t.TempDir()
-	writeTrustFile(t, dir, `{"version":1,"enabled":true,"rules":["git-force-push"],"credentials":[{"id":"eA","alg":-7}]}`)
-	tr, err := LoadTrust(dir)
+// credentialJSON is c as one entry of the trust file's credentials list.
+func credentialJSON(t *testing.T, c Credential) string {
+	t.Helper()
+	b, err := json.Marshal(c)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tr.ActiveCredentials() != 1 {
-		t.Fatalf("credentials = %d", tr.ActiveCredentials())
-	}
-	st, why := StateOf(tr, err)
-	if st != StatePresentInert || !strings.Contains(why, "cannot check") {
-		t.Fatalf("state = %s (%s), want present-inert because no verifier exists", st, why)
+	return string(b)
+}
+
+// The state is armed only with every part in place: a trust file that loads, is on, lists a rule and names a
+// passkey this opskit can check an answer against. Each part missing gives present-inert with its own reason, and
+// no trust file gives absent. Every row is the shipped StateOf: there is no other state function.
+func TestStateArmedOnlyWithEveryPart(t *testing.T) {
+	phone := credentialJSON(t, credentialFor(pk.New(cockpitapi.ApprovalAlgES256), "phone"))
+	revoked := credentialFor(pk.New(cockpitapi.ApprovalAlgES256), "old phone")
+	revoked.RevokedAt = "2026-12-01T00:00:00Z"
+	wrongAlg := credentialFor(pk.New(cockpitapi.ApprovalAlgES256), "phone")
+	wrongAlg.Alg = cockpitapi.ApprovalAlgEdDSA
+	noKey := credentialFor(pk.New(cockpitapi.ApprovalAlgES256), "phone")
+	noKey.PublicKeySPKI = ""
+	for _, c := range []struct {
+		name, body string // body "" writes no trust file
+		want       State
+		why        string
+	}{
+		{"no trust file", "", StateAbsent, "no trust file"},
+		{"a trust file that does not parse", `{"version":1,`, StatePresentInert, "cannot be used"},
+		{"off", `{"version":1,"rules":["git-force-push"],"credentials":[` + phone + `]}`, StatePresentInert, "off"},
+		{"on, no rule listed", `{"version":1,"enabled":true,"credentials":[` + phone + `]}`, StatePresentInert, "no rule is listed"},
+		{"on, a rule, no phone", `{"version":1,"enabled":true,"rules":["git-force-push"]}`, StatePresentInert, "no phone is enrolled"},
+		{"on, a rule, the phone revoked", `{"version":1,"enabled":true,"rules":["git-force-push"],"credentials":[` + credentialJSON(t, revoked) + `]}`, StatePresentInert, "no phone is enrolled"},
+		{"on, a rule, the phone twice", `{"version":1,"enabled":true,"rules":["git-force-push"],"credentials":[` + phone + `,` + phone + `]}`, StatePresentInert, "no phone is enrolled"},
+		{"on, a rule, a phone without a key", `{"version":1,"enabled":true,"rules":["git-force-push"],"credentials":[` + credentialJSON(t, noKey) + `]}`, StatePresentInert, "no enrolled phone has a key this opskit can check"},
+		{"on, a rule, a phone whose key is not its algorithm's", `{"version":1,"enabled":true,"rules":["git-force-push"],"credentials":[` + credentialJSON(t, wrongAlg) + `]}`, StatePresentInert, "no enrolled phone has a key this opskit can check"},
+		{"on, a rule, an id and an algorithm only", `{"version":1,"enabled":true,"rules":["git-force-push"],"credentials":[{"id":"eA","alg":-7}]}`, StatePresentInert, "no enrolled phone has a key this opskit can check"},
+		{"on, a rule, a phone", `{"version":1,"enabled":true,"rules":["git-force-push"],"credentials":[` + phone + `]}`, StateArmed, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if c.body != "" {
+				writeTrustFile(t, dir, c.body)
+			}
+			tr, err := LoadTrust(dir)
+			st, why := StateOf(tr, err)
+			if st != c.want || (c.why == "" && why != "") || !strings.Contains(why, c.why) {
+				t.Fatalf("%s (%s), want %s with %q", st, why, c.want, c.why)
+			}
+		})
 	}
 }
 

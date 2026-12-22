@@ -21,12 +21,9 @@ const (
 	StateLive         State = "live"
 )
 
-// verifierBuilt is false in this version: no code verifies a phone's answer or uploads a request yet, so the state
-// is never armed and the hook never writes a request. The slice that adds the verifier and the daemon side replaces
-// it with the daemon's own report.
-const verifierBuilt = false
-
-// StateOf is the state a trust file (as LoadTrust returned it) gives, and the reason when it is not armed.
+// StateOf is the state a trust file (as LoadTrust returned it) gives, and the reason when it is not armed: armed
+// needs a trust file that loads, is switched on, lists at least one rule and names at least one usable passkey.
+// StateOfMachine adds what the daemon reports (it reached the Cockpit lately; a verified answer makes it live).
 func StateOf(t Trust, loadErr error) (State, string) {
 	switch {
 	case loadErr != nil:
@@ -39,12 +36,29 @@ func StateOf(t Trust, loadErr error) (State, string) {
 		return StatePresentInert, "no rule is listed for phone approval"
 	case len(t.UsableCredentials()) == 0:
 		// Only a readable, unrevoked passkey whose id is in the file once counts (ruling 11).
+		if t.onlyUnreadableKeys() {
+			return StatePresentInert, "no enrolled phone has a key this opskit can check"
+		}
 		return StatePresentInert, "no phone is enrolled on this machine"
-	case !verifierBuilt:
-		return StatePresentInert, "this opskit cannot check a phone's answer yet"
 	}
 	return StateArmed, ""
 }
+
+// onlyUnreadableKeys reports whether the trust file holds an unrevoked entry, listed once, that would be usable but
+// for its key (KeyReadable): the state then says that, not that no phone is enrolled.
+func (t Trust) onlyUnreadableKeys() bool {
+	for _, e := range t.CredentialEntries() {
+		if e.Err == nil && !e.Duplicate && !e.Credential.Revoked() && !KeyReadable(e.Credential) {
+			return true
+		}
+	}
+	return false
+}
+
+// WeakerThanTerminal is said wherever phone approval is armed or live, by doctor and by `opskit approvals status`
+// (ADR-0008, threat model): a Cockpit that is taken over can show a person false text for a pending request, which a
+// terminal override cannot.
+const WeakerThanTerminal = "a phone approval is weaker than a terminal override: a Cockpit that is taken over can show false text for a pending request (SECURITY.md)"
 
 // DaemonSessionEnv marks a harness session the opskit daemon launched (a session start or a relay turn): the
 // daemon sets it in its own environment, which every process it starts inherits. It is a fact about the session,
@@ -61,7 +75,7 @@ type Input struct {
 	Findings []policy.Finding
 	Dialect  policy.Dialect
 	// ShellMeasured is set when the shell that runs the text is known for certain: a measured row of the hook's
-	// dialect table (hookrt.ShellMeasured). A text read under a documented, assumed or default dialect may run
+	// dialect table (shells.ShellMeasured). A text read under a documented, assumed or default dialect may run
 	// differently from how the gate read it, so it is never offered.
 	ShellMeasured bool
 	Tool          string

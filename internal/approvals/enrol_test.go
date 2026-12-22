@@ -233,8 +233,14 @@ func TestEnrolPinsAfterBothConfirmations(t *testing.T) {
 			if _, ok := tr.Raw["x_later"]; !ok || !tr.Enabled || !tr.HasRule("git-force-push") {
 				t.Fatalf("other keys were not kept: %s", trustBytes(t, e.dataDir))
 			}
-			if st, why := StateOf(tr, nil); st != StatePresentInert || why != "this opskit cannot check a phone's answer yet" {
+			// The trust file now arms the machine (a rule and a phone); the machine itself is not armed by an
+			// enrolment alone (here the limits file `opskit approvals trust` writes and the daemon's report are both
+			// missing).
+			if st, why := StateOf(tr, nil); st != StateArmed || why != "" {
 				t.Fatalf("state after enrolment: %s (%s)", st, why)
+			}
+			if st, why := StateOfMachine(e.dataDir, tr, nil, "windows", vNow); st != StatePresentInert || why == "" {
+				t.Fatalf("the machine's state after enrolment: %s (%s)", st, why)
 			}
 			backups, _ := filepath.Glob(filepath.Join(Dir(e.dataDir), backupsDirName, "*approvals-trust.json.bak-*"))
 			if len(backups) != 1 {
