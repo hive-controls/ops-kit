@@ -36,7 +36,7 @@ func TestEventClockDeadlinePerConfiguredTimeout(t *testing.T) {
 			res := paths.Default()
 			res.LookupEnv = func(k string) (string, bool) { return dir, k == "OPSKIT_CONFIG_DIR" }
 			started := time.Now()
-			clock, cancel := newEventClock(Options{}, res, &hookConfigCache{}, started)
+			clock, cancel := newEventClock(Options{AnalysisTimeout: testAnalysisTimeout}, res, &hookConfigCache{}, started)
 			defer cancel()
 			deadline, ok := clock.ctx.Deadline()
 			if got := deadline.Sub(started); !ok || got != c.want {

@@ -86,7 +86,7 @@ func TestApprovalsGuardFilesAreProtected(t *testing.T) {
 				d, texts = policy.DialectPowerShell, psSpellings(c.cmd)
 			}
 			for _, cmd := range texts {
-				res := policy.Evaluate(policy.Request{ToolName: c.tool, Command: cmd, Paths: c.paths, Cwd: c.cwd, RepoRoot: repo, DataDir: dataDir, Dialect: d})
+				res := policy.Evaluate(policy.Request{ToolName: c.tool, Command: cmd, Paths: c.paths, Cwd: c.cwd, RepoRoot: repo, DataDir: dataDir, Dialect: d, AnalysisTimeout: testAnalysisTimeout})
 				if res.Decision != policy.DecisionDeny || res.RuleID != "override-tamper" {
 					t.Fatalf("%q: want override-tamper deny, got %+v", cmd, res)
 				}
@@ -130,7 +130,7 @@ func TestApprovalsGuardFilesAreProtected(t *testing.T) {
 func TestApprovalsFolderInUnparsedPowerShell(t *testing.T) {
 	_, dataDir, repo, _ := guardEnv(t)
 	target := strings.ReplaceAll(filepath.Join(dataDir, "approvals", "inbox", "x.json"), `\`, `/`)
-	res := policy.Evaluate(policy.Request{ToolName: "PowerShell", Dialect: policy.DialectPowerShell, Command: "[IO.File]::WriteAllText('" + target + "', 'x')", Cwd: repo, RepoRoot: repo, DataDir: dataDir})
+	res := policy.Evaluate(policy.Request{ToolName: "PowerShell", Dialect: policy.DialectPowerShell, Command: "[IO.File]::WriteAllText('" + target + "', 'x')", Cwd: repo, RepoRoot: repo, DataDir: dataDir, AnalysisTimeout: testAnalysisTimeout})
 	if res.Decision != policy.DecisionDeny || res.RuleID != "override-tamper" {
 		t.Fatalf("want override-tamper deny, got %+v", res)
 	}

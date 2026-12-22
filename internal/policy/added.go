@@ -26,7 +26,7 @@ import (
 // one glob lists at most (globOne): a call that removes two full listings is judged (each listed name is one write,
 // and a glob word whose listed names are all judged as writes is read but not counted again: inFull); three are
 // refused, and so is a copy, move or link of two, which writes each listed name and a name for it at the destination.
-// Glob words not counted again are bounded by addedMaxLookups and addedTimeout instead.
+// Glob words not counted again are bounded by addedMaxLookups and the phase's deadline instead.
 const addedMaxPaths = 8192
 
 // addedMaxLookups caps the file-system lookups of one added Canonicalizer: two for each path the phase may count, so
@@ -34,12 +34,6 @@ const addedMaxPaths = 8192
 // past it is refused as too large to read. A lookup costs about 45 µs on Windows (measured: 4,096 existing
 // names in 0.17–0.19 s) and less elsewhere. A variable only so that a test can make a resolution stop part way.
 var addedMaxLookups = 2 * addedMaxPaths
-
-// addedTimeout is the added phase's deadline: past it, the same rule as past the caps, with its own reason
-// (analysisTimeReason). It is the deadline main's own resolver has (paths.DefaultTimeout): the full cap of paths
-// takes about 0.4 s on an idle Windows machine, so the margin covers a disk or machine a few times slower. A variable
-// only so that a test can count judged paths without the clock deciding.
-var addedTimeout = paths.DefaultTimeout
 
 // analysisTimeReason is the reason of an analysis-budget refusal the added phase's deadline caused: the command may
 // be small, so the count refusals' text would mislead.
@@ -116,7 +110,10 @@ func (s *scan) runAdded() {
 		return // a call over the analysis budget is refused already
 	}
 	x := s.x
-	x.canons, x.memo, x.deadline = map[string]*paths.Canonicalizer{}, paths.NewMemo(), time.Now().Add(addedTimeout)
+	// The phase's deadline: past it, the same rule as past the caps, with its own reason (analysisTimeReason). It
+	// is the time limit main's own resolver has (s.timeout, paths.DefaultTimeout in the opskit binary): the full cap
+	// of paths takes about 0.4 s on an idle Windows machine, so the margin covers a disk or machine a few times slower.
+	x.canons, x.memo, x.deadline = map[string]*paths.Canonicalizer{}, paths.NewMemo(), time.Now().Add(s.timeout)
 	x.judged, x.ovFolder = map[judgedKey]judgedResult{}, map[string][]string{}
 	s.extra = true
 	after := s.walkState()

@@ -52,6 +52,14 @@ import (
 // netSampleEvery picks the texts the CI run reads.
 const netSampleEvery = 97
 
+// testAnalysisTimeout is the policy floor's analysis-budget time limit (hookrt.Options.AnalysisTimeout) of every call
+// this package's tests make, and of every machine of the differential: one limit for all of them, which no test run
+// reaches (go test stops a binary after 10 minutes unless told otherwise). They test decisions, not time: with the
+// production limit of 1 second each reading of a large text raced the clock on its own, and on a loaded machine one
+// machine's reading could be refused for taking too long while another's was not. The limit's own refusal, on every
+// machine, is tested by TestSpentAnalysisTimeRefusesOnEveryPath.
+const testAnalysisTimeout = time.Hour
+
 // netApprovalsNames are the names of the files the no-rule machine holds and the no-trust-file machine does not: the
 // trust file and the approvals folder. A text that names one may be answered differently when the file exists (a
 // path guard reads what is there), so between those two machines its difference is the one exception.
@@ -114,6 +122,7 @@ type netMachine struct {
 	name                              string
 	root, home, cfg, data, repo, over string
 	res                               *paths.Resolver
+	budget                            time.Duration // the analysis budget's time limit (testAnalysisTimeout)
 }
 
 func newNetMachine(t *testing.T, base, name string) netMachine {
@@ -122,7 +131,7 @@ func newNetMachine(t *testing.T, base, name string) netMachine {
 	// compared byte for byte only when their roots are equally long.
 	root := filepath.Join(base, map[string]string{"none": "m0", "no-rule": "m1", "armed": "m2"}[name])
 	m := netMachine{name: name, root: root, home: filepath.Join(root, "home"), cfg: filepath.Join(root, "cfg"), data: filepath.Join(root, "data"),
-		repo: filepath.Join(root, "repo"), over: filepath.Join(root, "over")}
+		repo: filepath.Join(root, "repo"), over: filepath.Join(root, "over"), budget: testAnalysisTimeout}
 	for _, d := range []string{m.home, m.cfg, m.data, filepath.Join(m.repo, ".git"), filepath.Join(m.repo, "src"), filepath.Join(m.repo, "build"), m.over} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
@@ -196,7 +205,8 @@ func (m netMachine) payload(mode, text string) (harness, goos, body string) {
 func (m netMachine) run(mode, text string) (int, string) {
 	harness, goos, body := m.payload(mode, strings.NewReplacer("<MROOT>", netMsysPath(m.root), "<ROOT>", filepath.ToSlash(m.root)).Replace(text))
 	var out, errBuf bytes.Buffer
-	code := hookrt.Run(hookrt.Options{Harness: harness, Event: "PreToolUse", Resolver: m.res, DataDir: m.data, OverridesDir: m.over, HomeDir: m.home, DialectGOOS: goos},
+	code := hookrt.Run(hookrt.Options{Harness: harness, Event: "PreToolUse", Resolver: m.res, DataDir: m.data, OverridesDir: m.over, HomeDir: m.home, DialectGOOS: goos,
+		AnalysisTimeout: m.budget},
 		strings.NewReader(body), &out, &errBuf)
 	return code, m.normalise(out.String())
 }

@@ -53,6 +53,12 @@ type Request struct {
 	// Remote, when set, lets a phone-approval token (override-remote.*, ADR-0008) cover a call that no terminal
 	// override token covers. Nil means no such file is read: the decision is what it was without phone approval.
 	Remote RemoteTokens
+	// AnalysisTimeout is the analysis budget's time limit (ADR-0009 Decision 6): how long main's resolver for each
+	// working folder, and the added phase, may take from when each starts. Past it the call is refused with
+	// analysis-budget, never allowed. Zero is the limit every caller in the opskit binary uses, paths.DefaultTimeout
+	// (1 second). A test sets it so that its outcome does not depend on how fast the machine is: a limit no test run
+	// reaches for a test about decisions, and one spent before the call is read for a test of the refusal itself.
+	AnalysisTimeout time.Duration
 }
 
 // Result reports the deterministic outcome of Evaluate. When a call raises several findings, RuleID, Reason and
@@ -160,6 +166,9 @@ func Decide(req Request) Decision {
 	sc := newScan(req.Policy, disabled, scopeRoot)
 	sc.dataDir = strings.TrimSpace(req.DataDir)
 	sc.overrides = strings.TrimSpace(req.OverridesDir)
+	if req.AnalysisTimeout != 0 {
+		sc.timeout = req.AnalysisTimeout
+	}
 	sc.toolPaths(req.ToolName, req.Paths, baseDir)
 	for _, cmd := range append([]string{req.Command}, req.Commands...) {
 		if strings.TrimSpace(cmd) != "" {

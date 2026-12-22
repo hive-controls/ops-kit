@@ -43,7 +43,8 @@ func newGuardLinkEnv(t *testing.T) guardLinkEnv {
 func (e guardLinkEnv) run(t *testing.T, form, text string) (allowed bool, out string) {
 	t.Helper()
 	var payload string
-	opts := hookrt.Options{Harness: "claude", Event: "PreToolUse", HomeDir: e.home, DataDir: e.data, Resolver: isolatedResolver(e.home, e.cfg, e.data)}
+	opts := hookrt.Options{Harness: "claude", Event: "PreToolUse", HomeDir: e.home, DataDir: e.data, Resolver: isolatedResolver(e.home, e.cfg, e.data),
+		AnalysisTimeout: testAnalysisTimeout} // a refusal here is the guard's, never the clock's
 	switch form {
 	case "antigravity":
 		opts.Harness, opts.DialectGOOS = "antigravity", "windows"

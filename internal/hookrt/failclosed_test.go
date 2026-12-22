@@ -90,6 +90,7 @@ func (e failClosedEnv) run(t *testing.T, harnessName, stdin string, mutate func(
 		Harness: harnessName, Event: eventFor(harnessName),
 		HomeDir: e.home, DataDir: e.data, EquipPath: filepath.Join(e.cfg, "equip.yaml"),
 		Resolver: e.res, OverridesDir: e.over,
+		AnalysisTimeout: testAnalysisTimeout,
 	}
 	if mutate != nil {
 		mutate(&opts)
@@ -402,6 +403,7 @@ func TestPanicBetweenDecideAndCommitBlocksAndSpendsNoOverride(t *testing.T) {
 		var out, errBuf bytes.Buffer
 		code := hookrt.Run(hookrt.Options{
 			Harness: "claude", Event: "PreToolUse", HomeDir: e.home, DataDir: e.data, Resolver: &counting, OverridesDir: e.over,
+			AnalysisTimeout: testAnalysisTimeout,
 		}, strings.NewReader(`{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git push --force origin feat/x"},"cwd":`+mustJSON(t, e.repo)+`}`), &out, &errBuf)
 		return code, out.String(), errBuf.String()
 	}

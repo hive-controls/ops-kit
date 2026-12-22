@@ -57,7 +57,7 @@ func TestOverridesFolderItselfIsGuarded(t *testing.T) {
 		if c.d == ps {
 			tool = "PowerShell"
 		}
-		d := policy.Decide(policy.Request{ToolName: tool, Command: c.text, Dialect: c.d, Cwd: repo, RepoRoot: repo, DataDir: data})
+		d := policy.Decide(policy.Request{ToolName: tool, Command: c.text, Dialect: c.d, Cwd: repo, RepoRoot: repo, DataDir: data, AnalysisTimeout: testAnalysisTimeout})
 		res := d.Commit()
 		var rules []string
 		for _, f := range d.Findings() {
@@ -69,7 +69,7 @@ func TestOverridesFolderItselfIsGuarded(t *testing.T) {
 	}
 	// The call's own overrides folder (Request.OverridesDir) is guarded too.
 	custom := filepath.Join(root, "tokens")
-	res := policy.Evaluate(policy.Request{ToolName: "Bash", Command: "mv " + filepath.ToSlash(custom) + " x", Dialect: bash, Cwd: repo, RepoRoot: repo, DataDir: data, OverridesDir: custom})
+	res := policy.Evaluate(policy.Request{ToolName: "Bash", Command: "mv " + filepath.ToSlash(custom) + " x", Dialect: bash, Cwd: repo, RepoRoot: repo, DataDir: data, OverridesDir: custom, AnalysisTimeout: testAnalysisTimeout})
 	if res.Decision != policy.DecisionDeny || res.RuleID != "override-tamper" {
 		t.Errorf("mv of Request.OverridesDir: want override-tamper, got %s %s (%s)", res.Decision, res.RuleID, res.Reason)
 	}

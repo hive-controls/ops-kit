@@ -18,7 +18,7 @@ func TestGitPushForceEveryForm(t *testing.T) {
 			tool = "PowerShell"
 		}
 		return policy.Evaluate(policy.Request{ToolName: tool, Command: cmd, Dialect: d, Cwd: repo, RepoRoot: repo,
-			Policy: formats.PolicyConfig{ProtectedBranches: []string{"main"}}})
+			Policy: formats.PolicyConfig{ProtectedBranches: []string{"main"}}, AnalysisTimeout: testAnalysisTimeout})
 	}
 	force := []string{
 		"git push --force origin feature",
@@ -115,7 +115,7 @@ func TestGitPushForceTextUnchanged(t *testing.T) {
 		"git push origin +feature":                   `[git-force-push] forced refspec "+feature" can overwrite remote history`,
 		"git push --mirror origin":                   `[git-force-push] force/mirror git push (--mirror) can overwrite shared history`,
 	} {
-		res := policy.Evaluate(policy.Request{ToolName: "Bash", Command: cmd, Cwd: repo, RepoRoot: repo})
+		res := policy.Evaluate(policy.Request{ToolName: "Bash", Command: cmd, Cwd: repo, RepoRoot: repo, AnalysisTimeout: testAnalysisTimeout})
 		wantFull := want + ` (To allow once from an interactive terminal: opskit override --rule git-force-push --action "git:push:force" --cwd "` + repo + `" --reason "<why>")`
 		if res.Reason != wantFull {
 			t.Errorf("%q:\n got %s\nwant %s", cmd, res.Reason, wantFull)

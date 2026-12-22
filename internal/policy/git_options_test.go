@@ -11,7 +11,7 @@ import (
 
 func gitFindings(repo, cmd string) []string {
 	d := policy.Decide(policy.Request{ToolName: "Bash", Command: cmd, Cwd: repo, RepoRoot: repo,
-		Policy: formats.PolicyConfig{ProtectedBranches: []string{"main"}}})
+		Policy: formats.PolicyConfig{ProtectedBranches: []string{"main"}}, AnalysisTimeout: testAnalysisTimeout})
 	var out []string
 	for _, f := range d.Findings() {
 		out = append(out, f.RuleID+"|"+f.ActionKey)

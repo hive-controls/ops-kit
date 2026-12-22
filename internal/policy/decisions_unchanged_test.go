@@ -55,7 +55,7 @@ func TestAnalyserDecisionsUnchangedByOverrideScope(t *testing.T) {
 		{"HUSKY=0 git commit -m x", "deny", "git-no-verify", "git:env-bypass"},
 		{"bash <<'EOF'\nrm -rf /\nEOF", "deny", "destructive-fs", "rm-rf:/"},
 	} {
-		r := policy.Evaluate(policy.Request{ToolName: "Bash", Command: tc.cmd, Cwd: repo, RepoRoot: repo})
+		r := policy.Evaluate(policy.Request{ToolName: "Bash", Command: tc.cmd, Cwd: repo, RepoRoot: repo, AnalysisTimeout: testAnalysisTimeout})
 		if r.Decision != tc.decision || r.RuleID != tc.rule || r.ActionKey != tc.actionKey {
 			t.Errorf("%q: got %s [%s] %q, want %s [%s] %q", tc.cmd, r.Decision, r.RuleID, r.ActionKey, tc.decision, tc.rule, tc.actionKey)
 		}

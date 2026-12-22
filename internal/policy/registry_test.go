@@ -79,13 +79,13 @@ func TestEvaluatePermanentFloorSurvivesDisabledRules(t *testing.T) {
 		req  Request
 		rule string
 	}{
-		{"secret tool path", Request{Paths: []string{".env"}}, "secret-file-access"},
-		{"secret command arg", Request{Command: "cat .env"}, "secret-file-access"},
-		{"secret redirection", Request{Command: "echo x > .env"}, "secret-file-access"},
-		{"secret inline script", Request{Command: `python3 -c "print(open('.env').read())"`}, "secret-file-access"},
-		{"override-tamper tool path", Request{Paths: []string{".opskit/override.abc.json"}}, "override-tamper"},
-		{"override-tamper command arg", Request{Command: "rm .opskit/override.abc.json"}, "override-tamper"},
-		{"override-tamper redirection", Request{Command: "echo {} > .opskit/override.abc.json"}, "override-tamper"},
+		{"secret tool path", Request{Paths: []string{".env"}, AnalysisTimeout: testAnalysisTimeout}, "secret-file-access"},
+		{"secret command arg", Request{Command: "cat .env", AnalysisTimeout: testAnalysisTimeout}, "secret-file-access"},
+		{"secret redirection", Request{Command: "echo x > .env", AnalysisTimeout: testAnalysisTimeout}, "secret-file-access"},
+		{"secret inline script", Request{Command: `python3 -c "print(open('.env').read())"`, AnalysisTimeout: testAnalysisTimeout}, "secret-file-access"},
+		{"override-tamper tool path", Request{Paths: []string{".opskit/override.abc.json"}, AnalysisTimeout: testAnalysisTimeout}, "override-tamper"},
+		{"override-tamper command arg", Request{Command: "rm .opskit/override.abc.json", AnalysisTimeout: testAnalysisTimeout}, "override-tamper"},
+		{"override-tamper redirection", Request{Command: "echo {} > .opskit/override.abc.json", AnalysisTimeout: testAnalysisTimeout}, "override-tamper"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -103,7 +103,7 @@ func TestEvaluatePermanentFloorSurvivesDisabledRules(t *testing.T) {
 	}
 
 	// Positive control: the same mechanism still disables rules that are meant to be disableable.
-	allowed := Evaluate(Request{Command: "git push -f origin feat/x", Cwd: cwd, RepoRoot: cwd, Policy: formats.PolicyConfig{DisabledRules: []string{"git-force-push"}}})
+	allowed := Evaluate(Request{Command: "git push -f origin feat/x", Cwd: cwd, RepoRoot: cwd, Policy: formats.PolicyConfig{DisabledRules: []string{"git-force-push"}}, AnalysisTimeout: testAnalysisTimeout})
 	if allowed.Decision != DecisionAllow {
 		t.Fatalf("disableable rule git-force-push should be switchable off, got %+v", allowed)
 	}

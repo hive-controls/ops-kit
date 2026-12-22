@@ -303,7 +303,7 @@ func (s *scan) canon(baseDir string) *paths.Canonicalizer {
 		cwd = abs
 	}
 	home, _ := os.UserHomeDir()
-	c := paths.NewCanonicalizer(paths.Options{Cwd: cwd, Home: home, Deadline: time.Now().Add(paths.DefaultTimeout), Memo: s.lookups()})
+	c := paths.NewCanonicalizer(paths.Options{Cwd: cwd, Home: home, Deadline: time.Now().Add(s.timeout), Memo: s.lookups()})
 	s.canons[baseDir] = c
 	return c
 }
