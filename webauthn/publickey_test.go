@@ -69,36 +69,36 @@ func TestParsePublicKeyRefusesEachRule(t *testing.T) {
 	}
 	es := spkiOf(t, p256.Public())
 	odd, usual := unusedBitSPKI(t)
-	if _, err := ParsePublicKey(usual, algEdDSA); err != nil {
+	if _, err := ParsePublicKey(usual, AlgEdDSA); err != nil {
 		t.Fatalf("the usual encoding of the same key: %v", err)
 	}
-	notSPKI := "the public key is not a SubjectPublicKeyInfo this opskit reads"
+	notSPKI := "the public key is not a SubjectPublicKeyInfo this package reads"
 	for _, c := range []struct {
 		name string
 		spki []byte
 		alg  int
 		want string
 	}{
-		{"empty", nil, algES256, notSPKI},
-		{"garbage", []byte("not a key"), algES256, notSPKI},
-		{"truncated", es[:len(es)-1], algES256, notSPKI},
-		{"one trailing byte", append(append([]byte{}, es...), 0), algES256, notSPKI},
-		{"a long-form outer length", append([]byte{0x30, 0x81, es[1]}, es[2:]...), algES256, notSPKI}, // the standard library refuses it
-		{"a BIT STRING with an unused bit", odd, algEdDSA, "the public key is not in its canonical DER encoding"},
-		{"a P-384 key for ES256", spkiOf(t, p384.Public()), algES256, "the public key is not a key for ES256"},
-		{"an Ed25519 key for ES256", spkiOf(t, edPub), algES256, "the public key is not a key for ES256"},
-		{"a P-256 key for EdDSA", es, algEdDSA, "the public key is not a key for EdDSA"},
-		{"a P-256 key for RS256", es, algRS256, "the public key is not a key for RS256"},
-		{"an RSA key for ES256", spkiOf(t, rsa1024.Public()), algES256, "the public key is not a key for ES256"},
-		{"a 1024-bit RSA key", spkiOf(t, rsa1024.Public()), algRS256, "the RSA key is shorter than 2048 bits"},
-		{"a 2047-bit RSA key", spkiOf(t, rsa2047.Public()), algRS256, "the RSA key is shorter than 2048 bits"},
-		{"ES384", spkiOf(t, p384.Public()), -35, "algorithm -35 is not an algorithm this opskit accepts (ES256, EdDSA, RS256)"},
+		{"empty", nil, AlgES256, notSPKI},
+		{"garbage", []byte("not a key"), AlgES256, notSPKI},
+		{"truncated", es[:len(es)-1], AlgES256, notSPKI},
+		{"one trailing byte", append(append([]byte{}, es...), 0), AlgES256, notSPKI},
+		{"a long-form outer length", append([]byte{0x30, 0x81, es[1]}, es[2:]...), AlgES256, notSPKI}, // the standard library refuses it
+		{"a BIT STRING with an unused bit", odd, AlgEdDSA, "the public key is not in its canonical DER encoding"},
+		{"a P-384 key for ES256", spkiOf(t, p384.Public()), AlgES256, "the public key is not a key for ES256"},
+		{"an Ed25519 key for ES256", spkiOf(t, edPub), AlgES256, "the public key is not a key for ES256"},
+		{"a P-256 key for EdDSA", es, AlgEdDSA, "the public key is not a key for EdDSA"},
+		{"a P-256 key for RS256", es, AlgRS256, "the public key is not a key for RS256"},
+		{"an RSA key for ES256", spkiOf(t, rsa1024.Public()), AlgES256, "the public key is not a key for ES256"},
+		{"a 1024-bit RSA key", spkiOf(t, rsa1024.Public()), AlgRS256, "the RSA key is shorter than 2048 bits"},
+		{"a 2047-bit RSA key", spkiOf(t, rsa2047.Public()), AlgRS256, "the RSA key is shorter than 2048 bits"},
+		{"ES384", spkiOf(t, p384.Public()), -35, "algorithm -35 is not an algorithm this package accepts (ES256, EdDSA, RS256)"},
 	} {
 		if _, err := ParsePublicKey(c.spki, c.alg); err == nil || err.Error() != c.want {
 			t.Errorf("%s: %v, want %q", c.name, err, c.want)
 		}
 	}
-	for alg, spki := range map[int][]byte{algES256: es, algEdDSA: spkiOf(t, edPub)} {
+	for alg, spki := range map[int][]byte{AlgES256: es, AlgEdDSA: spkiOf(t, edPub)} {
 		if _, err := ParsePublicKey(spki, alg); err != nil {
 			t.Errorf("%s: %v", AlgName(alg), err)
 		}
@@ -110,7 +110,7 @@ func TestParsePublicKeyRefusesEachRule(t *testing.T) {
 // r‖s form, a BER long-form length, a trailing byte and a zero-padded integer.
 func TestES256SignatureForms(t *testing.T) {
 	priv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	key, err := ParsePublicKey(spkiOf(t, priv.Public()), algES256)
+	key, err := ParsePublicKey(spkiOf(t, priv.Public()), AlgES256)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func TestSignatureSchemes(t *testing.T) {
 	digest := sha256.Sum256(msg)
 
 	edPub, edPriv, _ := ed25519.GenerateKey(rand.Reader)
-	ed, err := ParsePublicKey(spkiOf(t, edPub), algEdDSA)
+	ed, err := ParsePublicKey(spkiOf(t, edPub), AlgEdDSA)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +172,7 @@ func TestSignatureSchemes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rs, err := ParsePublicKey(spkiOf(t, rk.Public()), algRS256)
+	rs, err := ParsePublicKey(spkiOf(t, rk.Public()), AlgRS256)
 	if err != nil {
 		t.Fatal(err)
 	}

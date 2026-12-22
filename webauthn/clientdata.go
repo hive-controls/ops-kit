@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -26,9 +27,18 @@ type ClientData struct {
 	challenge    string
 }
 
-// Challenge decodes the challenge member: unpadded base64url with zero padding bits. The caller compares the
-// result with the challenge it issued, at its own length.
+// Challenge decodes the challenge member: unpadded base64url with zero padding bits, and nothing else (no padding,
+// no other alphabet, and no CR or LF, which the standard library's decoder would skip). It refuses an empty
+// challenge, so the zero ClientData has none to give. It sets no other length rule: compare the result in constant
+// time with the challenge you issued, at your own fixed length; this package only refuses an empty one. The error
+// texts are for people and logs: do not compare them.
 func (c ClientData) Challenge() ([]byte, error) {
+	if c.challenge == "" {
+		return nil, errors.New("the challenge is empty")
+	}
+	if strings.ContainsAny(c.challenge, "\r\n") {
+		return nil, errors.New("the challenge is not unpadded base64url")
+	}
 	b, err := base64.RawURLEncoding.Strict().DecodeString(c.challenge)
 	if err != nil {
 		return nil, errors.New("the challenge is not unpadded base64url")
@@ -41,7 +51,8 @@ const maxJSONDepth = 16
 
 // ParseClientData reads clientDataJSON strictly: valid UTF-8 holding exactly one JSON object, with no key twice in
 // any object and nothing after it. type, challenge and origin are strings, crossOrigin is a boolean when present.
-// Other keys are allowed and not read. It sets no size limit: the caller bounds b first.
+// Other keys are allowed and not read. It sets no size limit: the caller bounds b first. The error texts are for
+// people and logs: do not compare them.
 func ParseClientData(b []byte) (ClientData, error) {
 	if !utf8.Valid(b) {
 		return ClientData{}, errors.New("the client data is not valid UTF-8")

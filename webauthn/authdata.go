@@ -32,9 +32,13 @@ type AuthenticatorData struct {
 	SignCount uint32
 }
 
-// ParseAuthenticatorData reads an assertion's authenticator data. It is exactly 37 bytes, unless the extension
-// flag (ED) is set: then the bytes after the 37 are the extensions, which are not read. The attested-data flag
-// (AT) belongs to a registration and is refused. It sets no size limit: the caller bounds b first.
+// ParseAuthenticatorData reads the authenticator data of an assertion only, and refuses a registration's (the
+// attested-data flag AT set: this package reads no attested credential data). It is exactly 37 bytes, unless the
+// extension flag (ED) is set: then the bytes after the 37 are the extensions, which are not read. It sets no size
+// limit: the caller bounds b first. The error texts are for people and logs: do not compare them.
+//
+// A SignCount of 0 means the authenticator keeps no counter (synced passkeys report 0): a caller that stored 0 and
+// reads 0 must not refuse, and must not require the counter to grow.
 func ParseAuthenticatorData(b []byte) (AuthenticatorData, error) {
 	if len(b) < authDataLen {
 		return AuthenticatorData{}, fmt.Errorf("the authenticator data is shorter than %d bytes", authDataLen)

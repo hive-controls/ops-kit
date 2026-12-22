@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"fmt"
+	"strings"
 
 	"github.com/hive-controls/ops-kit/cockpitapi"
 	"github.com/hive-controls/ops-kit/webauthn"
@@ -102,8 +103,12 @@ func parseClientData(b []byte) (webauthn.ClientData, *CheckError) {
 	return cd, nil
 }
 
-// decodeB64 decodes unpadded base64url with zero padding bits, the encoding of every assertion field.
+// decodeB64 decodes unpadded base64url with zero padding bits, the encoding of every assertion field, and nothing
+// else: no CR or LF either, which the standard library's decoder would skip, so one value has one spelling.
 func decodeB64(s string) ([]byte, bool) {
+	if strings.ContainsAny(s, "\r\n") {
+		return nil, false
+	}
 	b, err := base64.RawURLEncoding.Strict().DecodeString(s)
 	return b, err == nil
 }

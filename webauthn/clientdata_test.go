@@ -2,6 +2,7 @@ package webauthn
 
 import (
 	"bytes"
+	"crypto/subtle"
 	"strings"
 	"testing"
 )
@@ -26,8 +27,9 @@ func TestParseClientDataReadsTheFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ch, err := cd.Challenge(); err != nil || len(ch) != 0 {
-		t.Fatalf("an empty challenge: %x, %v", ch, err)
+	// The empty challenge member parses (it is a string); Challenge refuses it (TestClientDataEmptyChallengeRefused).
+	if ch, err := cd.Challenge(); err == nil {
+		t.Fatalf("an empty challenge: %x", ch)
 	}
 	if cd.Type != TypeCreate || cd.Origin != "" || !cd.CrossOrigin || !cd.HasTopOrigin {
 		t.Fatalf("%+v", cd)
@@ -117,10 +119,49 @@ func TestClientDataChallengeIsStrictBase64URL(t *testing.T) {
 			t.Errorf("%s: decoded to %x", name, b)
 		}
 	}
-	// The standard library's decoder skips CR and LF, so a challenge written with a JSON \n escape inside decodes
-	// to the same bytes. Recorded, not changed: no browser writes one, and the caller still compares the bytes
-	// it issued, which the signature covers.
-	if b, err := with(`AAEC\nAw`).Challenge(); err != nil || !bytes.Equal(b, []byte{0, 1, 2, 3}) {
-		t.Errorf("a newline inside: %x, %v", b, err)
+	// The standard library's decoder skips CR and LF; Challenge does not, so one challenge has one spelling. Each
+	// of these would decode to 00010203 if they were skipped.
+	for name, ch := range map[string]string{
+		"LF inside":     `AAEC\nAw`,
+		"CR inside":     `AAEC\rAw`,
+		"CRLF inside":   `AAEC\r\nAw`,
+		"LF at the end": `AAECAw\n`,
+		"LF first":      `\nAAECAw`,
+		"only LF":       `\n`,
+	} {
+		if b, err := with(ch).Challenge(); err == nil || err.Error() != "the challenge is not unpadded base64url" {
+			t.Errorf("%s: %x, %v", name, b, err)
+		}
+	}
+}
+
+// An empty challenge member, and the zero ClientData, give no challenge: so a caller whose own expected
+// challenge is missing (nil or empty) can never get a match from them.
+func TestClientDataEmptyChallengeRefused(t *testing.T) {
+	// The hazard is real: an empty result compares equal to a missing expectation.
+	if subtle.ConstantTimeCompare([]byte{}, nil) != 1 || !bytes.Equal([]byte{}, nil) {
+		t.Fatal("the standard library no longer treats an empty and a nil slice as equal")
+	}
+	cd, err := ParseClientData([]byte(`{"type":"webauthn.get","challenge":"","origin":"o"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]ClientData{"an empty member": cd, "the zero ClientData": {}} {
+		got, err := c.Challenge()
+		if err == nil || err.Error() != "the challenge is empty" || got != nil {
+			t.Errorf("%s: %x, %v", name, got, err)
+		}
+		// The way a caller goes wrong: it compares without looking at the error, against an expected challenge it
+		// failed to find. Both compares of an empty result with an empty expectation would say "equal"; the nil
+		// result with the error is what the caller must stop at, and the error is always there.
+		for _, want := range [][]byte{nil, {}} {
+			if err == nil && subtle.ConstantTimeCompare(got, want) == 1 {
+				t.Errorf("%s: matched an expected challenge of %d bytes", name, len(want))
+			}
+		}
+	}
+	// One byte is the shortest challenge the package gives; any longer rule is the caller's.
+	if b, err := (ClientData{challenge: "AA"}).Challenge(); err != nil || !bytes.Equal(b, []byte{0}) {
+		t.Fatalf("one byte: %x, %v", b, err)
 	}
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/hive-controls/ops-kit/cockpitapi"
 	pk "github.com/hive-controls/ops-kit/internal/approvals/passkeytest"
+	"github.com/hive-controls/ops-kit/webauthn"
 )
 
 // V5 holds the approval challenge to exactly 32 bytes after the parsing moved to the webauthn package, which
@@ -82,6 +83,9 @@ func TestMovedRulesKeepTheirReasons(t *testing.T) {
 			p.client = jsonClient(ch, `,"pad":"`+strings.Repeat("a", cockpitapi.ApprovalMaxClientDataBytes)+`"`)
 		}},
 		{"type", "V4: the client data is not of type webauthn.get", func(p *part) { p.typ = ClientDataCreate }},
+		{"empty challenge", "V5: the signed challenge is not this request's own", func(p *part) {
+			p.client = []byte(`{"type":"webauthn.get","challenge":"","origin":"` + testOrigin + `"}`)
+		}},
 		{"challenge not base64url", "V5: the signed challenge is not this request's own", func(p *part) {
 			p.client = []byte(`{"type":"webauthn.get","challenge":"AA==","origin":"` + testOrigin + `"}`)
 		}},
@@ -176,10 +180,10 @@ func TestPinnedKeyReasons(t *testing.T) {
 	}{
 		{"empty", nil, cockpitapi.ApprovalAlgES256, "the public key is not 1 to 1024 bytes"},
 		{"oversized", bytes.Repeat([]byte{0x30}, cockpitapi.ApprovalMaxPublicKeyBytes+1), cockpitapi.ApprovalAlgES256, "the public key is not 1 to 1024 bytes"},
-		{"not DER", []byte("not a key"), cockpitapi.ApprovalAlgES256, "the public key is not a SubjectPublicKeyInfo this opskit reads"},
+		{"not DER", []byte("not a key"), cockpitapi.ApprovalAlgES256, "the public key is not a SubjectPublicKeyInfo this package reads"},
 		{"not canonical", unusedBitEd25519(t), cockpitapi.ApprovalAlgEdDSA, "the public key is not in its canonical DER encoding"},
 		{"another algorithm's key", pk.New(cockpitapi.ApprovalAlgEdDSA).SPKI, cockpitapi.ApprovalAlgES256, "the public key is not a key for ES256"},
-		{"an algorithm not accepted", pk.New(cockpitapi.ApprovalAlgES256).SPKI, -35, "algorithm -35 is not an algorithm this opskit accepts (ES256, EdDSA, RS256)"},
+		{"an algorithm not accepted", pk.New(cockpitapi.ApprovalAlgES256).SPKI, -35, "algorithm -35 is not an algorithm this package accepts (ES256, EdDSA, RS256)"},
 	} {
 		if _, err := parsePublicKey(c.spki, c.alg); err == nil || err.Error() != c.want {
 			t.Errorf("%s: %v, want %q", c.name, err, c.want)
@@ -192,6 +196,23 @@ func TestPinnedKeyReasons(t *testing.T) {
 		}
 		if _, err := parsePublicKey(pk.New(alg).SPKI, alg); err != nil {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// The package's algorithm identifiers are the wire contract's, one for one. The package imports nothing outside
+// the standard library, so the pin is here.
+func TestPackageAlgorithmsAreTheContracts(t *testing.T) {
+	for _, c := range []struct {
+		name          string
+		pkg, contract int
+	}{
+		{"ES256", webauthn.AlgES256, cockpitapi.ApprovalAlgES256},
+		{"EdDSA", webauthn.AlgEdDSA, cockpitapi.ApprovalAlgEdDSA},
+		{"RS256", webauthn.AlgRS256, cockpitapi.ApprovalAlgRS256},
+	} {
+		if c.pkg != c.contract || webauthn.AlgName(c.pkg) != c.name {
+			t.Errorf("%s: webauthn %d (%s), cockpitapi %d", c.name, c.pkg, webauthn.AlgName(c.pkg), c.contract)
 		}
 	}
 }

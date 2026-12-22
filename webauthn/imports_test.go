@@ -10,7 +10,7 @@ import (
 )
 
 // nonStandardImports lists the imports of the Go files that are not the standard library's: an import path whose
-// first element has a dot (a module host) or that names this module.
+// first element has a dot (a module host) or that names this module, and cgo's "C", which brings C code in.
 func nonStandardImports(fset *token.FileSet, name string, src any) ([]string, error) {
 	f, err := parser.ParseFile(fset, name, src, parser.ImportsOnly)
 	if err != nil {
@@ -23,7 +23,7 @@ func nonStandardImports(fset *token.FileSet, name string, src any) ([]string, er
 			return nil, err
 		}
 		first, _, _ := strings.Cut(p, "/")
-		if strings.Contains(first, ".") || strings.Contains(p, "ops-kit") {
+		if p == "C" || strings.Contains(first, ".") || strings.Contains(p, "ops-kit") {
 			out = append(out, p)
 		}
 	}
@@ -59,6 +59,7 @@ func TestStandardLibraryOnly(t *testing.T) {
 		"package webauthn\nimport \"github.com/hive-controls/ops-kit/cockpitapi\"\n",
 		"package webauthn\nimport x \"github.com/hive-controls/ops-kit/internal/approvals\"\n",
 		"package webauthn\nimport \"golang.org/x/crypto/cryptobyte\"\n",
+		"package webauthn\n// #include <stdlib.h>\nimport \"C\"\n",
 	} {
 		if bad, err := nonStandardImports(fset, "control.go", src); err != nil || len(bad) != 1 {
 			t.Errorf("the check let through %q: %v %v", src, bad, err)
