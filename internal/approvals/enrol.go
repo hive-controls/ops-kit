@@ -197,11 +197,11 @@ func CheckEnrolment(s EnrolmentSecrets, got cockpitapi.Enrolment, trust Trust, d
 	if cdErr != nil {
 		return Credential{}, fmt.Errorf("the registration's client data: %s", cdErr.Reason)
 	}
-	gotReg, ok := decodeB64(cd.Challenge)
+	gotReg, regErr := cd.Challenge()
 	switch {
 	case cd.Type != ClientDataCreate:
 		return Credential{}, errors.New("the registration's client data is not of type " + ClientDataCreate)
-	case !ok || len(gotReg) != len(s.RegChallenge) || subtle.ConstantTimeCompare(gotReg, s.RegChallenge[:]) != 1:
+	case regErr != nil || len(gotReg) != len(s.RegChallenge) || subtle.ConstantTimeCompare(gotReg, s.RegChallenge[:]) != 1:
 		return Credential{}, errors.New("the registration is not for this enrollment's challenge")
 	case cd.Origin != s.Origin:
 		return Credential{}, errors.New("the registration was made on another origin than the pinned one")
