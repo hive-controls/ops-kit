@@ -300,13 +300,13 @@ func TestEnrolRefusalsLeaveTheTrustFileUnchanged(t *testing.T) {
 				return cockpitapi.EnrolmentExpired, nil
 			}
 		}, "expired before a passkey was registered"},
-		{"expired by this machine's clock while open", func(e *enrolRun) {
+		{"still open on the Cockpit long past this machine's expiry", func(e *enrolRun) {
 			e.srv.complete = func(cockpitapi.EnrolmentIntent) (string, *cockpitapi.EnrolmentCompletion) {
 				return cockpitapi.EnrolmentOpen, nil
 			}
 			n := 0
 			e.now = func() time.Time { n++; return vNow.Add(time.Duration(n) * time.Minute) }
-		}, "expired"},
+		}, "the Cockpit's differ by more than 2 minutes"},
 		{"completed after this machine's expiry", func(e *enrolRun) {
 			e.srv.complete = completedBy(k, uvFlags)
 			n := 0

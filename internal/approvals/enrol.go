@@ -29,14 +29,21 @@ const (
 	EnrolPopChallengeDomain = "opskit-approval-enrol-pop/v1"
 )
 
-// EnrolmentTTL is how long an enrolment stays open: the longest the contract allows (cockpitapi.EnrolmentMaxTTLSeconds),
-// so a person who reads the terminal before reaching for the phone still has the time. NewEnrolment's Validate holds
-// it to that maximum.
-const EnrolmentTTL = cockpitapi.EnrolmentMaxTTLSeconds * time.Second
+// EnrolmentClockAllowance is how far this machine's clock may run ahead of the Cockpit's. A Cockpit refuses an intent
+// whose expiry is more than cockpitapi.EnrolmentMaxTTLSeconds after its own clock, so a link of exactly that length
+// would fail on every machine whose clock runs ahead; and after a link runs out here, Enrol waits up to this long for
+// the Cockpit to close it too, before it makes a new one (the Cockpit keeps one open enrolment per machine).
+const EnrolmentClockAllowance = 2 * time.Minute
+
+// EnrolmentTTL is how long an enrolment stays open: the longest the contract allows (cockpitapi.EnrolmentMaxTTLSeconds)
+// less EnrolmentClockAllowance, so a person who reads the terminal before reaching for the phone still has the time.
+// NewEnrolment's Validate holds it to the contract's maximum.
+const EnrolmentTTL = cockpitapi.EnrolmentMaxTTLSeconds*time.Second - EnrolmentClockAllowance
 
 // EnrolmentLinksPerRun is the most enrolment links one Enrol makes: the first, and each new one a person asks for at
 // the terminal after one ran out. It is the number of enrolments of one machine a Cockpit accepts in an hour
-// (cockpitapi.EnrolmentMaxPerHour), so a run never asks for one the Cockpit would refuse for its own count.
+// (cockpitapi.EnrolmentMaxPerHour), so a run asks for no more than the Cockpit accepts in an hour; when other runs
+// made enrolments in that hour, the Cockpit refuses one sooner, and the run stops with its reason.
 const EnrolmentLinksPerRun = cockpitapi.EnrolmentMaxPerHour
 
 // ErrEnrolmentExpired wraps the refusals of an enrolment whose link ran out, by the Cockpit's state or by this
@@ -301,8 +308,9 @@ const (
 // person typed the page's code and then "yes" to the key's fingerprint.
 //
 // A link that runs out before its passkey is pinned does not end the run: the terminal says so and offers a new
-// link, made only when the person then presses Enter alone (Enter is read after what was typed ahead is dropped:
-// DiscardTypedAhead). A new link is a new enrolment in every respect, with a new id and new challenges, and the
+// link, made only when the person then presses Enter alone (what was typed ahead is dropped before and after the
+// question is shown: DiscardTypedAhead). When the link runs out by this machine's clock while the Cockpit still reads
+// it open, Enrol first waits up to EnrolmentClockAllowance for the Cockpit to close it. A new link is a new enrolment in every respect, with a new id and new challenges, and the
 // secrets of the one that ran out are dropped, so nothing of it is ever accepted again. A run makes at most
 // EnrolmentLinksPerRun links, each after a key press at the terminal: an unattended terminal makes no enrolment.
 //
@@ -352,13 +360,19 @@ func Enrol(ctx context.Context, o EnrolOptions) (Credential, error) {
 			say(o.Out, "\nThe link ran out before a passkey was registered on it, so nothing was pinned.\n")
 		}
 		if links >= EnrolmentLinksPerRun {
-			return Credential{}, fmt.Errorf("%w, and this run already made %d links, the most it makes; run the command again for a new link; %w", err, links, ErrNotPinned)
+			return Credential{}, fmt.Errorf("%w, and this run made %d links, the most one run makes; the Cockpit allows %d links an hour, so run the command again later; %w",
+				err, links, cockpitapi.EnrolmentMaxPerHour, ErrNotPinned)
 		}
+		// What was typed before the question is on screen is dropped twice: before it is shown (when that is not
+		// possible, an Enter read now might not answer it, so it is not asked) and right after, so only what is typed
+		// once the question is on screen can be the answer.
 		if o.DiscardTypedAhead == nil || o.DiscardTypedAhead() != nil {
-			// What was typed ahead cannot be set aside here, so an Enter read now might not answer this question.
 			return Credential{}, fmt.Errorf("%w; run the command again for a new link; %w", err, ErrNotPinned)
 		}
 		say(o.Out, "Press Enter for a new link, or type no to stop: ")
+		if o.DiscardTypedAhead() != nil {
+			return Credential{}, fmt.Errorf("%w, and what was typed could not be set aside, so no new link was made; %w", err, ErrNotPinned)
+		}
 		answer, rerr := ReadLine(o.Terminal)
 		if rerr != nil || answer != "" || ctx.Err() != nil {
 			return Credential{}, fmt.Errorf("%w, and no new link was made; %w", err, ErrNotPinned)
@@ -371,6 +385,9 @@ func Enrol(ctx context.Context, o EnrolOptions) (Credential, error) {
 func enrolLink(ctx context.Context, o EnrolOptions, origin, rpID string, cur Trust, links int) (Credential, linkEnd, error) {
 	s, err := NewEnrolment(o.MachineID, o.MachineLabel, origin, rpID, o.Now())
 	if err != nil {
+		if links > 1 {
+			return Credential{}, linkFinished, fmt.Errorf("%v; %w", err, ErrNotPinned)
+		}
 		return Credential{}, linkFinished, err
 	}
 	created, err := o.Server.CreateEnrolment(ctx, s.Intent)
@@ -392,9 +409,17 @@ func enrolLink(ctx context.Context, o EnrolOptions, origin, rpID string, cur Tru
 	say(o.Out, "%s Waiting for it to be completed...\n", LinkTimeLine(EnrolmentTTL, exp, o.Location))
 
 	got := created
+	toldWaiting := false
 	for got.State == cockpitapi.EnrolmentOpen {
-		if !o.Now().Before(exp) {
-			return Credential{}, linkRanOutWaiting, fmt.Errorf("%w before a passkey was registered", ErrEnrolmentExpired)
+		// Past the link's end by this machine's clock, the Cockpit may still read it open, for as long as its clock is
+		// behind this one: wait for it to read expired (or completed, which CheckEnrolment refuses at or after the
+		// end), since it makes no new link while this one is open. Nothing can be pinned meanwhile.
+		if now := o.Now(); !now.Before(exp.Add(EnrolmentClockAllowance)) {
+			return Credential{}, linkFinished, fmt.Errorf("the link ran out on this computer more than %d minutes ago, but the Cockpit still has it open: this computer's clock and the Cockpit's differ by more than %d minutes; check this computer's clock; %w",
+				int(EnrolmentClockAllowance/time.Minute), int(EnrolmentClockAllowance/time.Minute), ErrNotPinned)
+		} else if !now.Before(exp) && !toldWaiting {
+			say(o.Out, "The link ran out on this computer. Waiting for the Cockpit to close it as well (at most %d minutes)...\n", int(EnrolmentClockAllowance/time.Minute))
+			toldWaiting = true
 		}
 		if err := o.Wait(ctx, o.Poll); err != nil {
 			return Credential{}, linkFinished, fmt.Errorf("stopped while waiting; %w", ErrNotPinned)

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,8 +16,9 @@ import (
 	pk "github.com/hive-controls/ops-kit/internal/approvals/passkeytest"
 )
 
-// renewPageServer is a Cockpit in memory whose first runOut enrolments nobody completes: a read of one moves the
-// test's clock to its end. Every later one is completed by the person's passkey, as the enrolment page would.
+// renewPageServer is a Cockpit in memory whose first runOut enrolments nobody completes: the first read of one moves
+// the test's clock to its end, and a read from then on finds it expired. Every later one is completed by the
+// person's passkey, as the enrolment page would.
 type renewPageServer struct {
 	made   []cockpitapi.EnrolmentIntent
 	key    pk.Key
@@ -36,7 +38,11 @@ func (p *renewPageServer) GetEnrolment(_ context.Context, id string) (cockpitapi
 		return cockpitapi.Enrolment{}, os.ErrNotExist
 	}
 	if n < p.runOut {
-		*p.clock, _ = time.Parse(time.RFC3339, in.ExpiresAt)
+		exp, _ := time.Parse(time.RFC3339, in.ExpiresAt)
+		if !p.clock.Before(exp) {
+			return cockpitapi.Enrolment{EnrolmentIntent: in, State: cockpitapi.EnrolmentExpired}, nil
+		}
+		*p.clock = exp
 		return cockpitapi.Enrolment{EnrolmentIntent: in, State: cockpitapi.EnrolmentOpen}, nil
 	}
 	reg, _ := base64.RawURLEncoding.DecodeString(in.RegChallenge)
@@ -94,7 +100,7 @@ func TestApprovalsOnLinkRunsOut(t *testing.T) {
 			if err != nil || !tr.Enabled || !tr.HasRule("git-force-push") {
 				t.Fatalf("trust %+v %v", tr, err)
 			}
-			if *discards != 1 || !strings.Contains(stderr.String(), "The link ran out before a passkey was registered on it, so nothing was pinned.\nPress Enter for a new link, or type no to stop: ") {
+			if *discards != 2 || !strings.Contains(stderr.String(), "The link ran out before a passkey was registered on it, so nothing was pinned.\nPress Enter for a new link, or type no to stop: ") {
 				t.Fatalf("%d discards; no offer:\n%s", *discards, stderr.String())
 			}
 			if !c.ok {
@@ -119,7 +125,7 @@ func TestApprovalsOnLinkRunsOut(t *testing.T) {
 				t.Fatalf("on's report after a renewal:\n%s\n%s", stdout.String(), stderr.String())
 			}
 			// The time the line names is this computer's (time.Local), which a test does not assume.
-			if strings.Count(stderr.String(), "This link works for 10 minutes, until ") != 2 || strings.Count(stderr.String(), "register a passkey:\n  "+cliCockpitURL+"/approvals/enrol/") != 2 {
+			if strings.Count(stderr.String(), "This link works for 8 minutes, until ") != 2 || strings.Count(stderr.String(), "register a passkey:\n  "+cliCockpitURL+"/approvals/enrol/") != 2 {
 				t.Fatalf("both links are not shown:\n%s", stderr.String())
 			}
 		})
@@ -143,5 +149,13 @@ func TestStdinGateDiscard(t *testing.T) {
 	}
 	if err := g.discard(); err == nil {
 		t.Fatal("a file is not a terminal, and dropping its typed-ahead input must fail")
+	}
+}
+
+// The help says how long a link works, from the same constant the flow uses.
+func TestApprovalsUsageSaysTheLinkLength(t *testing.T) {
+	want := "works for " + strconv.Itoa(int(approvals.EnrolmentTTL/time.Minute)) + " minutes, and when it runs out"
+	if text := approvalsUsageText(); !strings.Contains(text, want) || strings.Contains(text, "%!") || approvals.EnrolmentTTL != 8*time.Minute {
+		t.Fatalf("the usage text does not hold %q:\n%s", want, text)
 	}
 }

@@ -48,21 +48,26 @@ which part is missing and where it can be offered.
   enroll [--label <name>]    a person at the terminal registers a passkey on the Cockpit's page and pins it here,
          [--no-qr]           after typing the page's code and confirming the key's fingerprint; on a terminal
                              the page's link is also shown as a QR code for the phone's camera; the link
-                             works for 10 minutes, and when it runs out, Enter at the terminal makes a new one
+                             works for %d minutes, and when it runs out, Enter at the terminal makes a new one
   revoke <phone> | --all     revoke an enrolled passkey (its short id from status, or its full id); it can never
                              approve again, and it stays listed as revoked
 
 The policy floor refuses "approvals on", "approvals off", "approvals trust", "approvals enroll" and "approvals
 revoke" in an agent's tool call, run directly or through a wrapper it sees through.`
 
+// approvalsUsageText is approvalsUsage with the rules a phone may approve and the length of an enrollment link.
+func approvalsUsageText() string {
+	return fmt.Sprintf(approvalsUsage, strings.Join(approvals.PhoneRules(), ", "), int(approvals.EnrolmentTTL/time.Minute))
+}
+
 func runApprovals(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintf(stderr, approvalsUsage+"\n", strings.Join(approvals.PhoneRules(), ", "))
+		fmt.Fprint(stderr, approvalsUsageText()+"\n")
 		return 2
 	}
 	switch args[0] {
 	case "help", "--help", "-h":
-		fmt.Fprintf(stdout, approvalsUsage+"\n", strings.Join(approvals.PhoneRules(), ", "))
+		fmt.Fprint(stdout, approvalsUsageText()+"\n")
 		return 0
 	}
 	dataDir, err := paths.Default().DataDir()
@@ -99,7 +104,7 @@ func runApprovalsWithDeps(args []string, dataDir string, gate humanGate, now fun
 		return runApprovalsOff(args[1:], dataDir, gate, now, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "opskit approvals: unknown command %q\n", args[0])
-		fmt.Fprintf(stderr, approvalsUsage+"\n", strings.Join(approvals.PhoneRules(), ", "))
+		fmt.Fprint(stderr, approvalsUsageText()+"\n")
 		return 2
 	}
 }
