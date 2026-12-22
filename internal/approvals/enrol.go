@@ -246,6 +246,10 @@ type EnrolOptions struct {
 	Now          func() time.Time
 	Poll         time.Duration
 	Wait         func(ctx context.Context, d time.Duration) error // nil: a timer
+	// ShowLink, when set, is called right after the enrolment link is printed on Out, with that link, to show it
+	// another way as well (the terminal's QR code). What protects the enrolment is unchanged: the code typed back
+	// here and the fingerprint comparison.
+	ShowLink func(link string)
 }
 
 // EnrolmentLink is the page where a person completes enrolment id on the Cockpit at origin.
@@ -307,7 +311,11 @@ func Enrol(ctx context.Context, o EnrolOptions) (Credential, error) {
 		return Credential{}, fmt.Errorf("the Cockpit stored an enrolment that differs from the one this machine sent; %w", ErrNotPinned)
 	}
 	exp, _ := time.Parse(time.RFC3339, s.Intent.ExpiresAt)
-	say(o.Out, "Open this page on the phone or browser that holds the passkey, sign in, and register a passkey:\n  %s\n", EnrolmentLink(origin, s.Intent.EnrolmentID))
+	link := EnrolmentLink(origin, s.Intent.EnrolmentID)
+	say(o.Out, "Open this page on the phone or browser that holds the passkey, sign in, and register a passkey:\n  %s\n", link)
+	if o.ShowLink != nil {
+		o.ShowLink(link)
+	}
 	say(o.Out, "The enrolment expires at %s. Waiting for it to be completed...\n", s.Intent.ExpiresAt)
 
 	got := created

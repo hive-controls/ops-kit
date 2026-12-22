@@ -234,7 +234,6 @@ func countJSONFiles(dir string) (int, error) {
 	return count, nil
 }
 
-// New constructs a Daemon from opts with profile.yaml fallbacks and canonical defaults.
 // CheckPollSeconds refuses a poll interval longer than approvals.MaxReportPollSeconds, the longest poll the
 // daemon's report may name (daemon.poll_seconds in the profile schema has the same maximum). With a longer one a
 // healthy daemon's report would read stale for part of every interval, and phone approval would say the daemon has
@@ -246,6 +245,7 @@ func CheckPollSeconds(n int) error {
 	return nil
 }
 
+// New constructs a Daemon from opts with profile.yaml fallbacks and canonical defaults.
 func New(opts Options) (*Daemon, error) {
 	if strings.TrimSpace(opts.DataDir) == "" {
 		return nil, errors.New("daemon: DataDir must not be empty")
