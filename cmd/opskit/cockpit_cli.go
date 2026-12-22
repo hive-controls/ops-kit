@@ -102,11 +102,11 @@ func classifyCockpitError(err error) (code, hint string) {
 	case errors.Is(err, store.ErrNotFound):
 		return errCodeNotFound, ""
 	case errors.Is(err, cockpit.ErrNoToken):
-		return errCodeCockpitAuth, "set the Cockpit read token (cockpit.read_token_ref in profile.yaml) and check `opskit equip check`"
+		return errCodeCockpitAuth, "no token is available for reads: this machine's token also reads only when reads and writes use the same address, which `opskit cockpit connect` sets up, or set a read token (cockpit.read_token_ref); `opskit cockpit status` says what reads use"
 	case errors.As(err, &apiErr):
 		switch {
 		case apiErr.StatusCode == http.StatusUnauthorized || apiErr.StatusCode == http.StatusForbidden:
-			return errCodeCockpitAuth, "the Cockpit refused the read token; check cockpit.read_token_ref in profile.yaml"
+			return errCodeCockpitAuth, "the Cockpit refused the token sent for reads; the `reads use:` line of `opskit cockpit status` says which one that is"
 		case apiErr.StatusCode >= 500 || apiErr.StatusCode == http.StatusRequestTimeout || apiErr.StatusCode == http.StatusTooManyRequests:
 			return errCodeCockpitUnreachable, "the Cockpit did not answer usefully; retry, or check it with `opskit doctor`"
 		}
@@ -130,7 +130,7 @@ func cockpitSaid(err error) string {
 	var apiErr *cockpit.APIError
 	switch {
 	case errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusUnauthorized || apiErr.StatusCode == http.StatusForbidden):
-		return fmt.Sprintf("refused the read token (HTTP %d)", apiErr.StatusCode)
+		return fmt.Sprintf("refused the token (HTTP %d)", apiErr.StatusCode)
 	case errors.As(err, &apiErr):
 		return fmt.Sprintf("answered HTTP %d", apiErr.StatusCode)
 	}

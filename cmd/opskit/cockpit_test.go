@@ -567,3 +567,52 @@ func TestCockpitConnectReportsAStoredProbe(t *testing.T) {
 		}
 	})
 }
+
+// TestCockpitStatusSaysWhatReadsUse: status names the credential reads carry,
+// from the rule reads use: the read token when one resolves, the machine token
+// when none does and reads and writes go to the same address, and nothing, with
+// the reason, when the addresses differ. No token value is printed.
+func TestCockpitStatusSaysWhatReadsUse(t *testing.T) {
+	srv := httptest.NewServer(&fakeCockpit{contract: cockpitapi.ContractVersion})
+	defer srv.Close()
+	other := httptest.NewServer(&fakeCockpit{contract: cockpitapi.ContractVersion})
+	defer other.Close()
+	connect := []string{"connect", "--url", srv.URL, "--machine-id", "workstation", "--machine-token-ref", "env.TEST_COCKPIT_MACHINE", "--no-check"}
+
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, profilePath string)
+		want  string
+	}{
+		{"read-token", func(t *testing.T, _ string) {
+			if code, out, errOut := runCockpitCLI(t, append(connect, "--read-token-ref", "env.TEST_COCKPIT_READ")...); code != 0 {
+				t.Fatalf("connect: exit %d\n%s%s", code, out, errOut)
+			}
+		}, "reads use:     the read token\n"},
+		{"machine-token", func(t *testing.T, _ string) {
+			if code, out, errOut := runCockpitCLI(t, connect...); code != 0 {
+				t.Fatalf("connect: exit %d\n%s%s", code, out, errOut)
+			}
+		}, "reads use:     the machine token (no read token resolves here, and reads and writes go to the same address)\n"},
+		{"different-addresses", func(t *testing.T, profilePath string) {
+			doc := "version: 1\ncockpit:\n  api_url: " + other.URL + "\n  ingest_url: " + srv.URL + "\n  machine_id: workstation\n  ingest_token_ref: env.TEST_COCKPIT_MACHINE\n"
+			if err := os.WriteFile(profilePath, []byte(doc), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, "reads use:     nothing: no read token resolves, and reads go to a different address than writes, so the machine token is not sent there\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			profilePath := cockpitTestEnv(t)
+			tc.setup(t, profilePath)
+			code, out, errOut := runCockpitCLI(t, "status")
+			if code != 0 || !strings.Contains(out, tc.want) {
+				t.Fatalf("status (exit %d) lacks %q\n%s%s", code, tc.want, out, errOut)
+			}
+			for _, tok := range []string{testMachineToken, testReadToken} {
+				if strings.Contains(out+errOut, tok) {
+					t.Fatalf("status printed a token value\n%s%s", out, errOut)
+				}
+			}
+		})
+	}
+}

@@ -1034,8 +1034,8 @@ func TestEnvelopeWarningsGetTheFilterErrorMessageGets(t *testing.T) {
 
 func TestBusGetLocalCopyNoticeSaysWhatTheCockpitDid(t *testing.T) {
 	cases := map[int]string{
-		http.StatusUnauthorized:        "refused the read token (HTTP 401)",
-		http.StatusForbidden:           "refused the read token (HTTP 403)",
+		http.StatusUnauthorized:        "refused the token (HTTP 401)",
+		http.StatusForbidden:           "refused the token (HTTP 403)",
 		http.StatusNotFound:            "answered HTTP 404",
 		http.StatusInternalServerError: "answered HTTP 500",
 	}

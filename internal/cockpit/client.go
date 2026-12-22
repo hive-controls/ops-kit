@@ -953,13 +953,91 @@ func (c *Client) doIngestJSON(ctx context.Context, method, route string, body an
 }
 
 func (c *Client) doJSON(ctx context.Context, writeTier bool, baseURL, method, route string, body any, out any) error {
-	tier := "read"
-	if writeTier {
-		tier = "ingest"
+	if !writeTier {
+		return c.doJSONAuth(ctx, "read", c.readTokenFn(ctx), baseURL, method, route, body, out)
 	}
-	return c.doJSONAuth(ctx, tier, func(force bool) (string, error) {
-		return c.getToken(ctx, writeTier, force)
+	return c.doJSONAuth(ctx, "ingest", func(force bool) (string, error) {
+		return c.getToken(ctx, true, force)
 	}, baseURL, method, route, body, out)
+}
+
+// Read credential kinds (ReadCredential.Kind): what a read carries.
+const (
+	ReadsUseReadToken    = "read_token"
+	ReadsUseMachineToken = "machine_token"
+	ReadsUseNone         = "none"
+)
+
+// ReadCredential says which credential reads carry and, for ReadsUseNone, why
+// none, in plain words. It never holds a token.
+type ReadCredential struct {
+	Kind   string
+	Reason string
+}
+
+// ReadsCredential reports which credential a read would carry now, by the rule
+// every read uses (readTierToken). It resolves the references as a read would,
+// sends nothing and never returns a token.
+func (c *Client) ReadsCredential(ctx context.Context) ReadCredential {
+	if c == nil {
+		return ReadCredential{Kind: ReadsUseNone, Reason: "no Cockpit is configured"}
+	}
+	_, rc, _ := c.readTierToken(ctx, false, "")
+	return rc
+}
+
+// readTokenFn is the tokenFn of one read request (doJSONAuth). It remembers the
+// kind of credential the first send carried, so the forced refresh after a 401
+// stays on that tier: a request never changes tier.
+func (c *Client) readTokenFn(ctx context.Context) func(force bool) (string, error) {
+	sent := ""
+	return func(force bool) (string, error) {
+		tok, rc, err := c.readTierToken(ctx, force, sent)
+		if !force {
+			sent = rc.Kind
+		}
+		return tok, err
+	}
+}
+
+// readTierToken is the credential every read carries (doAPIJSON and the
+// handshake): the read token; when none resolves, the machine token, but only
+// when the ingest base URL, where the machine token is configured to go, is the
+// same address (scheme, host and port) as the API base URL. A configured read
+// token is always tried first, so the higher tier never replaces a lower one
+// that resolves, and the machine token never reaches an address its writes do
+// not already use. sent is the kind the request's first send carried ("" before
+// it): a forced refresh re-resolves only that tier, and fails with that tier's
+// error when it no longer resolves. With neither it returns the read token's
+// error.
+func (c *Client) readTierToken(ctx context.Context, force bool, sent string) (string, ReadCredential, error) {
+	if force && sent == ReadsUseMachineToken {
+		tok, err := c.getToken(ctx, true, true)
+		if err == nil && tok != "" {
+			return tok, ReadCredential{Kind: ReadsUseMachineToken}, nil
+		}
+		if err == nil {
+			err = ErrNoToken
+		}
+		return "", ReadCredential{Kind: ReadsUseNone, Reason: "the machine token no longer resolves"}, err
+	}
+	tok, err := c.getToken(ctx, false, force)
+	if err == nil && tok != "" {
+		return tok, ReadCredential{Kind: ReadsUseReadToken}, nil
+	}
+	if err == nil {
+		err = ErrNoToken
+	}
+	switch {
+	case force && sent == ReadsUseReadToken:
+		return "", ReadCredential{Kind: ReadsUseNone, Reason: "the read token no longer resolves"}, err
+	case !sameOrigin(c.cfg.APIURL, c.cfg.IngestURL):
+		return "", ReadCredential{Kind: ReadsUseNone, Reason: "no read token resolves, and reads go to a different address than writes, so the machine token is not sent there"}, err
+	}
+	if mtok, merr := c.getToken(ctx, true, force); merr == nil && mtok != "" {
+		return mtok, ReadCredential{Kind: ReadsUseMachineToken}, nil
+	}
+	return "", ReadCredential{Kind: ReadsUseNone, Reason: "neither a read token nor the machine token resolves"}, err
 }
 
 // doJSONAuth is doJSON with the bearer supplied by tokenFn (force=true asks for a
