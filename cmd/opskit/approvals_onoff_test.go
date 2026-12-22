@@ -267,7 +267,7 @@ func TestApprovalsOnEnrolRefused(t *testing.T) {
 		for _, want := range []string{
 			"opskit approvals enroll: ",
 			"opskit approvals on stopped. In place now:\n  phone approval: switched on (rules: git-force-push)\n  enrolled phones: none\n",
-			"no phone is enrolled, so a phone can approve nothing yet (present-inert). Run opskit approvals on again to enrol one",
+			"no phone is enrolled, so a phone can approve nothing yet (present-inert). Run opskit approvals on again to enroll one",
 			"Phone approval: present-inert (",
 		} {
 			if !strings.Contains(r.stderr, want) {
@@ -342,7 +342,7 @@ func TestApprovalsOffIsTrustOff(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "opskit approvals off will:\n  switch phone approval off for this machine (") ||
 		!strings.Contains(stderr.String(), "Type yes to switch it off: ") || strings.Contains(stderr.String(), "grant") ||
-		stdout.String() != "phone approval is off\nThe enrolled phones stay (1), so opskit approvals on switches it back on without a new enrolment. To remove a phone, run opskit approvals revoke <phone>.\n" {
+		stdout.String() != "phone approval is off\nThe enrolled phones stay (1), so opskit approvals on switches it back on without a new enrollment. To remove a phone, run opskit approvals revoke <phone>.\n" {
 		t.Errorf("off output:\n%s\n%s", stdout.String(), stderr.String())
 	}
 }
@@ -412,7 +412,7 @@ func TestApprovalsOnRevokedPhoneIsNoPhone(t *testing.T) {
 	if r.code != 0 || r.cockpitLoads != 1 || len(tr.UsableCredentials()) != 1 || tr.UsableCredentials()[0].ID != pk.B64(srv.key.ID) {
 		t.Fatalf("exit %d, cockpit loaded %d, %d usable phones\n%s", r.code, r.cockpitLoads, len(tr.UsableCredentials()), r.stderr)
 	}
-	if strings.Contains(r.stderr, "already enrolled") || strings.Contains(r.stderr, "These phones are enrolled") || !strings.Contains(r.stderr, "Step 2 of 2: enrol the phone that will approve.") {
+	if strings.Contains(r.stderr, "already enrolled") || strings.Contains(r.stderr, "These phones are enrolled") || !strings.Contains(r.stderr, "Step 2 of 2: enroll the phone that will approve.") {
 		t.Errorf("a revoked phone was treated as enrolled:\n%s", r.stderr)
 	}
 }

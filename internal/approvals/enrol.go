@@ -29,8 +29,19 @@ const (
 	EnrolPopChallengeDomain = "opskit-approval-enrol-pop/v1"
 )
 
-// EnrolmentTTL is how long an enrolment stays open (the contract allows at most cockpitapi.EnrolmentMaxTTLSeconds).
-const EnrolmentTTL = 5 * time.Minute
+// EnrolmentTTL is how long an enrolment stays open: the longest the contract allows (cockpitapi.EnrolmentMaxTTLSeconds),
+// so a person who reads the terminal before reaching for the phone still has the time. NewEnrolment's Validate holds
+// it to that maximum.
+const EnrolmentTTL = cockpitapi.EnrolmentMaxTTLSeconds * time.Second
+
+// EnrolmentLinksPerRun is the most enrolment links one Enrol makes: the first, and each new one a person asks for at
+// the terminal after one ran out. It is the number of enrolments of one machine a Cockpit accepts in an hour
+// (cockpitapi.EnrolmentMaxPerHour), so a run never asks for one the Cockpit would refuse for its own count.
+const EnrolmentLinksPerRun = cockpitapi.EnrolmentMaxPerHour
+
+// ErrEnrolmentExpired wraps the refusals of an enrolment whose link ran out, by the Cockpit's state or by this
+// machine's clock.
+var ErrEnrolmentExpired = errors.New("the enrollment expired")
 
 // enrolChallenge is SHA-256( LP(domain) ‖ LP(enrolment_id) ‖ LP(machine_id) ‖ LP(random) ).
 func enrolChallenge(domain, enrolmentID, machineID string, random []byte) [32]byte {
@@ -151,7 +162,7 @@ func NewEnrolment(machineID, machineLabel, origin, rpID string, now time.Time) (
 		RegChallenge: base64.RawURLEncoding.EncodeToString(s.RegChallenge[:]), PopChallenge: base64.RawURLEncoding.EncodeToString(s.PopChallenge[:]),
 	}
 	if err := s.Intent.Validate(); err != nil {
-		return EnrolmentSecrets{}, fmt.Errorf("the enrolment cannot be made: %w", err)
+		return EnrolmentSecrets{}, fmt.Errorf("the enrollment cannot be made: %w", err)
 	}
 	return s, nil
 }
@@ -169,13 +180,13 @@ func CheckEnrolment(s EnrolmentSecrets, got cockpitapi.Enrolment, trust Trust, d
 	exp, err := time.Parse(time.RFC3339, in.ExpiresAt)
 	switch {
 	case got.EnrolmentIntent != in:
-		return Credential{}, errors.New("the Cockpit returned an enrolment that differs from the one this machine made")
+		return Credential{}, errors.New("the Cockpit returned an enrollment that differs from the one this machine made")
 	case got.State == cockpitapi.EnrolmentExpired:
-		return Credential{}, errors.New("the enrolment expired before a passkey was registered")
+		return Credential{}, fmt.Errorf("%w before a passkey was registered", ErrEnrolmentExpired)
 	case got.State != cockpitapi.EnrolmentCompleted || got.Completion == nil:
-		return Credential{}, errors.New("the enrolment is not completed")
+		return Credential{}, errors.New("the enrollment is not completed")
 	case err != nil || !now.Before(exp):
-		return Credential{}, errors.New("the enrolment expired by this machine's clock")
+		return Credential{}, fmt.Errorf("%w by this machine's clock", ErrEnrolmentExpired)
 	}
 	c := *got.Completion
 	if err := c.Validate(); err != nil {
@@ -191,7 +202,7 @@ func CheckEnrolment(s EnrolmentSecrets, got cockpitapi.Enrolment, trust Trust, d
 	case cd.Type != ClientDataCreate:
 		return Credential{}, errors.New("the registration's client data is not of type " + ClientDataCreate)
 	case !ok || len(gotReg) != len(s.RegChallenge) || subtle.ConstantTimeCompare(gotReg, s.RegChallenge[:]) != 1:
-		return Credential{}, errors.New("the registration is not for this enrolment's challenge")
+		return Credential{}, errors.New("the registration is not for this enrollment's challenge")
 	case cd.Origin != s.Origin:
 		return Credential{}, errors.New("the registration was made on another origin than the pinned one")
 	case cd.CrossOrigin || cd.HasTopOrigin:
@@ -250,6 +261,13 @@ type EnrolOptions struct {
 	// another way as well (the terminal's QR code). What protects the enrolment is unchanged: the code typed back
 	// here and the fingerprint comparison.
 	ShowLink func(link string)
+	// Location is the time zone in which the terminal says until when a link works: this computer's own. Nil is
+	// time.Local.
+	Location *time.Location
+	// DiscardTypedAhead, when set, drops what was typed on Terminal and not read yet (proctree.DiscardTypedInput).
+	// A new link is offered after one ran out only when it is set and succeeds, right before the question, so a
+	// line typed ahead (an Enter pressed while waiting, the page's code, a yes) is never read as the answer.
+	DiscardTypedAhead func() error
 }
 
 // EnrolmentLink is the page where a person completes enrolment id on the Cockpit at origin.
@@ -258,8 +276,35 @@ func EnrolmentLink(origin, id string) string { return origin + "/approvals/enrol
 // ErrNotPinned wraps every refusal of Enrol after the enrolment was made: the trust file was not changed.
 var ErrNotPinned = errors.New("nothing was pinned")
 
+// LinkTimeLine says for a person how long an enrolment link of ttl works and until when, on the clock of loc (this
+// computer's time zone), to the minute and never later than the link's end exp:
+//
+//	This link works for 10 minutes, until 13:16 (this computer's time).
+func LinkTimeLine(ttl time.Duration, exp time.Time, loc *time.Location) string {
+	if loc == nil {
+		loc = time.Local
+	}
+	return fmt.Sprintf("This link works for %d minutes, until %s (this computer's time).", int(ttl/time.Minute), exp.In(loc).Format("15:04"))
+}
+
+// How one link ended without a credential, when it ran out: before a passkey was registered on its page, or after
+// one was but before the person confirmed it here.
+type linkEnd int
+
+const (
+	linkFinished       linkEnd = iota // pinned, or refused: Enrol returns what enrolLink returned
+	linkRanOutWaiting                 // no passkey was registered
+	linkRanOutConfirms                // a passkey was registered and will not be used
+)
+
 // Enrol runs the enrolment ceremony at the terminal and pins the passkey only when every check passed and the
 // person typed the page's code and then "yes" to the key's fingerprint.
+//
+// A link that runs out before its passkey is pinned does not end the run: the terminal says so and offers a new
+// link, made only when the person then presses Enter alone (Enter is read after what was typed ahead is dropped:
+// DiscardTypedAhead). A new link is a new enrolment in every respect, with a new id and new challenges, and the
+// secrets of the one that ran out are dropped, so nothing of it is ever accepted again. A run makes at most
+// EnrolmentLinksPerRun links, each after a key press at the terminal: an unattended terminal makes no enrolment.
 //
 // Owner decision O3 as built: (a), trust on first use. The enrolment page can register a key of its own choosing,
 // and the fingerprint the person compares comes from that same page, so the comparison catches a key changed
@@ -267,13 +312,11 @@ var ErrNotPinned = errors.New("nothing was pinned")
 // before the person confirms: enrol only right after checking the Cockpit you enrol against. Hardware attestation,
 // choice (b), would need CBOR and vendor roots and is not built.
 func Enrol(ctx context.Context, o EnrolOptions) (Credential, error) {
-	now := o.Now
-	if now == nil {
-		now = time.Now
+	if o.Now == nil {
+		o.Now = time.Now
 	}
-	wait := o.Wait
-	if wait == nil {
-		wait = func(ctx context.Context, d time.Duration) error {
+	if o.Wait == nil {
+		o.Wait = func(ctx context.Context, d time.Duration) error {
 			t := time.NewTimer(d)
 			defer t.Stop()
 			select {
@@ -284,9 +327,8 @@ func Enrol(ctx context.Context, o EnrolOptions) (Credential, error) {
 			}
 		}
 	}
-	poll := o.Poll
-	if poll <= 0 {
-		poll = 2 * time.Second
+	if o.Poll <= 0 {
+		o.Poll = 2 * time.Second
 	}
 	if !cockpitapi.PlainASCII(o.DeviceLabel, cockpitapi.ApprovalMaxLabelBytes) {
 		return Credential{}, fmt.Errorf("the passkey's label must be plain text of 1 to %d characters", cockpitapi.ApprovalMaxLabelBytes)
@@ -299,16 +341,47 @@ func Enrol(ctx context.Context, o EnrolOptions) (Credential, error) {
 	if err != nil {
 		return Credential{}, fmt.Errorf("%w; it was not changed (fix or remove it first)", err)
 	}
-	s, err := NewEnrolment(o.MachineID, o.MachineLabel, origin, rpID, now())
+	for links := 1; ; links++ {
+		cred, end, err := enrolLink(ctx, o, origin, rpID, cur, links)
+		if end == linkFinished {
+			return cred, err
+		}
+		if end == linkRanOutConfirms {
+			say(o.Out, "\nThe link ran out before the code and the fingerprint were confirmed here, so nothing was pinned. The passkey just made on the phone will not be used; you can delete it there.\n")
+		} else {
+			say(o.Out, "\nThe link ran out before a passkey was registered on it, so nothing was pinned.\n")
+		}
+		if links >= EnrolmentLinksPerRun {
+			return Credential{}, fmt.Errorf("%w, and this run already made %d links, the most it makes; run the command again for a new link; %w", err, links, ErrNotPinned)
+		}
+		if o.DiscardTypedAhead == nil || o.DiscardTypedAhead() != nil {
+			// What was typed ahead cannot be set aside here, so an Enter read now might not answer this question.
+			return Credential{}, fmt.Errorf("%w; run the command again for a new link; %w", err, ErrNotPinned)
+		}
+		say(o.Out, "Press Enter for a new link, or type no to stop: ")
+		answer, rerr := ReadLine(o.Terminal)
+		if rerr != nil || answer != "" || ctx.Err() != nil {
+			return Credential{}, fmt.Errorf("%w, and no new link was made; %w", err, ErrNotPinned)
+		}
+	}
+}
+
+// enrolLink makes one enrolment, shows its link and runs it to the end: the credential pinned, a refusal, or the
+// link running out (end, with err saying how). The enrolment's secrets live only here.
+func enrolLink(ctx context.Context, o EnrolOptions, origin, rpID string, cur Trust, links int) (Credential, linkEnd, error) {
+	s, err := NewEnrolment(o.MachineID, o.MachineLabel, origin, rpID, o.Now())
 	if err != nil {
-		return Credential{}, err
+		return Credential{}, linkFinished, err
 	}
 	created, err := o.Server.CreateEnrolment(ctx, s.Intent)
 	if err != nil {
-		return Credential{}, err
+		if links > 1 {
+			return Credential{}, linkFinished, fmt.Errorf("the Cockpit did not make a new link: %v; %w", err, ErrNotPinned)
+		}
+		return Credential{}, linkFinished, err
 	}
 	if created.EnrolmentIntent != s.Intent {
-		return Credential{}, fmt.Errorf("the Cockpit stored an enrolment that differs from the one this machine sent; %w", ErrNotPinned)
+		return Credential{}, linkFinished, fmt.Errorf("the Cockpit stored an enrollment that differs from the one this machine sent; %w", ErrNotPinned)
 	}
 	exp, _ := time.Parse(time.RFC3339, s.Intent.ExpiresAt)
 	link := EnrolmentLink(origin, s.Intent.EnrolmentID)
@@ -316,24 +389,29 @@ func Enrol(ctx context.Context, o EnrolOptions) (Credential, error) {
 	if o.ShowLink != nil {
 		o.ShowLink(link)
 	}
-	say(o.Out, "The enrolment expires at %s. Waiting for it to be completed...\n", s.Intent.ExpiresAt)
+	say(o.Out, "%s Waiting for it to be completed...\n", LinkTimeLine(EnrolmentTTL, exp, o.Location))
 
 	got := created
 	for got.State == cockpitapi.EnrolmentOpen {
-		if !now().Before(exp) {
-			return Credential{}, fmt.Errorf("the enrolment expired before a passkey was registered; %w", ErrNotPinned)
+		if !o.Now().Before(exp) {
+			return Credential{}, linkRanOutWaiting, fmt.Errorf("%w before a passkey was registered", ErrEnrolmentExpired)
 		}
-		if err := wait(ctx, poll); err != nil {
-			return Credential{}, fmt.Errorf("stopped while waiting; %w", ErrNotPinned)
+		if err := o.Wait(ctx, o.Poll); err != nil {
+			return Credential{}, linkFinished, fmt.Errorf("stopped while waiting; %w", ErrNotPinned)
 		}
 		got, err = o.Server.GetEnrolment(ctx, s.Intent.EnrolmentID)
 		if err != nil {
-			return Credential{}, fmt.Errorf("%v; %w", err, ErrNotPinned)
+			return Credential{}, linkFinished, fmt.Errorf("%v; %w", err, ErrNotPinned)
 		}
 	}
-	cred, err := CheckEnrolment(s, got, cur, o.DeviceLabel, now())
-	if err != nil {
-		return Credential{}, fmt.Errorf("%v; %w", err, ErrNotPinned)
+	cred, err := CheckEnrolment(s, got, cur, o.DeviceLabel, o.Now())
+	switch {
+	case errors.Is(err, ErrEnrolmentExpired) && got.State == cockpitapi.EnrolmentCompleted:
+		return Credential{}, linkRanOutConfirms, err
+	case errors.Is(err, ErrEnrolmentExpired):
+		return Credential{}, linkRanOutWaiting, err
+	case err != nil:
+		return Credential{}, linkFinished, fmt.Errorf("%v; %w", err, ErrNotPinned)
 	}
 	spki, _ := decodeB64(cred.PublicKeySPKI)
 	synced := "no (device-bound)"
@@ -342,29 +420,32 @@ func Enrol(ctx context.Context, o EnrolOptions) (Credential, error) {
 	}
 	say(o.Out, "A passkey was registered and checked:\n  label: %s\n  algorithm: %s\n  can be backed up to an account: %s\n  relying party: %s, origin %s\n",
 		cred.Label, AlgName(cred.Alg), synced, cred.RPID, cred.Origin)
-	say(o.Out, "Enrol only right after checking the Cockpit you enrol against: a Cockpit that was taken over now could register its own key.\n")
+	say(o.Out, "Enroll only right after checking the Cockpit you enroll against: a Cockpit that was taken over now could register its own key.\n")
 
 	say(o.Out, "Type the 8-character code the page shows: ")
 	code, err := ReadLine(o.Terminal)
 	if err != nil || subtle.ConstantTimeCompare([]byte(typedCode(code)), []byte(EnrolmentCode(s.RegChallenge, spki))) != 1 {
-		return Credential{}, fmt.Errorf("the code does not match the page's; %w", ErrNotPinned)
+		return Credential{}, linkFinished, fmt.Errorf("the code does not match the page's; %w", ErrNotPinned)
+	}
+	if !o.Now().Before(exp) {
+		return Credential{}, linkRanOutConfirms, fmt.Errorf("%w by this machine's clock", ErrEnrolmentExpired)
 	}
 	say(o.Out, "The page shows the key's fingerprint. This machine computed:\n  %s\nIf the page shows exactly this, type yes to pin the passkey: ", KeyFingerprint(spki))
 	answer, err := ReadLine(o.Terminal)
 	if err != nil || strings.TrimSpace(answer) != "yes" {
-		return Credential{}, fmt.Errorf("not confirmed; %w", ErrNotPinned)
+		return Credential{}, linkFinished, fmt.Errorf("not confirmed; %w", ErrNotPinned)
 	}
-	if !now().Before(exp) {
-		return Credential{}, fmt.Errorf("the enrolment expired by this machine's clock; %w", ErrNotPinned)
+	if !o.Now().Before(exp) {
+		return Credential{}, linkRanOutConfirms, fmt.Errorf("%w by this machine's clock", ErrEnrolmentExpired)
 	}
-	if _, err := PinCredential(o.DataDir, cred, cur.SHA256, now()); err != nil {
+	if _, err := PinCredential(o.DataDir, cred, cur.SHA256, o.Now()); err != nil {
 		if errors.Is(err, atomicfile.ErrConcurrentModification) {
-			return Credential{}, fmt.Errorf("the trust file changed during the enrolment; %w", ErrNotPinned)
+			return Credential{}, linkFinished, fmt.Errorf("the trust file changed during the enrollment; %w", ErrNotPinned)
 		}
-		return Credential{}, fmt.Errorf("%v; %w", err, ErrNotPinned)
+		return Credential{}, linkFinished, fmt.Errorf("%v; %w", err, ErrNotPinned)
 	}
-	_ = appendAudit(o.DataDir, AuditEvent{At: now().UTC().Format(time.RFC3339), Event: "enrolled", Credential: cred.ShortID(), Source: "cli"})
-	return cred, nil
+	_ = appendAudit(o.DataDir, AuditEvent{At: o.Now().UTC().Format(time.RFC3339), Event: "enrolled", Credential: cred.ShortID(), Source: "cli"})
+	return cred, linkFinished, nil
 }
 
 func say(w io.Writer, format string, args ...any) {

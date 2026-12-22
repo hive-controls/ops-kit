@@ -211,7 +211,7 @@ func TestEnrolPinsAfterBothConfirmations(t *testing.T) {
 			if strings.Contains(out, e.srv.code()) {
 				t.Fatalf("the terminal printed the page's code: %s", out)
 			}
-			for _, want := range []string{"/approvals/enrol/" + e.srv.intent.EnrolmentID, KeyFingerprint(k.SPKI), AlgName(alg), "can be backed up to an account: yes", "Enrol only right after checking the Cockpit"} {
+			for _, want := range []string{"/approvals/enrol/" + e.srv.intent.EnrolmentID, KeyFingerprint(k.SPKI), AlgName(alg), "can be backed up to an account: yes", "Enroll only right after checking the Cockpit"} {
 				if !strings.Contains(out, want) {
 					t.Errorf("the terminal did not show %q:\n%s", want, out)
 				}
@@ -372,7 +372,7 @@ func TestEnrolRefusalsLeaveTheTrustFileUnchanged(t *testing.T) {
 			e.srv.complete = func(cockpitapi.EnrolmentIntent) (string, *cockpitapi.EnrolmentCompletion) {
 				return cockpitapi.EnrolmentCompleted, replay
 			}
-		}, "not for this enrolment's challenge"},
+		}, "not for this enrollment's challenge"},
 		{"key that does not match its algorithm", func(e *enrolRun) {
 			e.srv.complete = edit(func(c *cockpitapi.EnrolmentCompletion) { c.PublicKeyAlg = cockpitapi.ApprovalAlgEdDSA })
 		}, "not a key for EdDSA"},
@@ -416,7 +416,7 @@ func TestEnrolRefusesATrustFileChangedMeanwhile(t *testing.T) {
 		writeTrustFile(t, e.dataDir, changed)
 		return s.code() + "\nyes\n"
 	}
-	if _, _, err := e.run(t); err == nil || !strings.Contains(err.Error(), "changed during the enrolment") {
+	if _, _, err := e.run(t); err == nil || !strings.Contains(err.Error(), "changed during the enrollment") {
 		t.Fatalf("err %v", err)
 	}
 	if got := string(trustBytes(t, e.dataDir)); got != changed {

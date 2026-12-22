@@ -42,3 +42,15 @@ func EnableTerminalColours(f *os.File) (restore func(), err error) {
 	}
 	return enableTerminalColours(f)
 }
+
+// DiscardTypedInput drops what was typed on the terminal f reads from and not read yet, so the next prompt reads
+// only what a person types once it is shown, as a password prompt does. On Windows it empties the console's input
+// buffer; on Linux, macOS and the BSDs it empties the terminal's input queue (tcflush with TCIFLUSH). An error
+// means nothing was dropped: f is not a terminal this system can empty, such as the pty pipe of a Cygwin or MSYS
+// terminal, and a caller cannot then tell an answer typed ahead from one typed after its prompt.
+func DiscardTypedInput(f *os.File) error {
+	if f == nil {
+		return os.ErrInvalid
+	}
+	return discardTypedInput(f)
+}

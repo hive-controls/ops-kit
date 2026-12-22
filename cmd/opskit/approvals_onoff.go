@@ -29,7 +29,7 @@ func runApprovalsOn(args []string, dataDir string, gate humanGate, now func() ti
 	var rules stringSliceFlag
 	fs.Var(&rules, "rule", "a rule a phone may approve (repeat for more); without it, on asks")
 	label := fs.String("label", "phone", fmt.Sprintf("the passkey's name on this machine (plain text, at most %d characters)", cockpitapi.ApprovalMaxLabelBytes))
-	noQR := fs.Bool("no-qr", false, "do not show the enrolment link as a QR code as well")
+	noQR := fs.Bool("no-qr", false, "do not show the enrollment link as a QR code as well")
 	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
 		fmt.Fprintln(stderr, "usage: opskit approvals on [--rule <id>]... [--label <name>] [--no-qr]")
 		return 2
@@ -109,7 +109,7 @@ func runApprovalsOn(args []string, dataDir string, gate humanGate, now func() ti
 	if len(phones) > 0 {
 		fmt.Fprintf(stderr, "Step 2 of 2: %s already enrolled (listed above), so no new one is enrolled. To add another phone, run opskit approvals enroll.\n", phoneCount(len(phones)))
 	} else {
-		fmt.Fprintln(stderr, "Step 2 of 2: enrol the phone that will approve.")
+		fmt.Fprintln(stderr, "Step 2 of 2: enroll the phone that will approve.")
 		enrollArgs := []string{"--label", *label}
 		if *noQR {
 			enrollArgs = append(enrollArgs, "--no-qr")
@@ -249,7 +249,7 @@ func onStopped(dataDir string, now func() time.Time, stderr io.Writer) {
 		fmt.Fprintf(&sb, "  enrolled phones: %d\n", n)
 	}
 	if terr == nil && t.Present && t.Enabled && n == 0 {
-		sb.WriteString("Phone approval is switched on, but no phone is enrolled, so a phone can approve nothing yet (present-inert). Run opskit approvals on again to enrol one, or opskit approvals off to switch it off.\n")
+		sb.WriteString("Phone approval is switched on, but no phone is enrolled, so a phone can approve nothing yet (present-inert). Run opskit approvals on again to enroll one, or opskit approvals off to switch it off.\n")
 	}
 	_, line := stateLine(dataDir, t, terr, now())
 	sb.WriteString(line + "\n")
@@ -277,7 +277,7 @@ func runApprovalsOff(args []string, dataDir string, gate humanGate, now func() t
 	}
 	if t, err := approvals.LoadTrust(dataDir); err == nil && t.Present {
 		if n := len(t.UsableCredentials()); n > 0 {
-			fmt.Fprintf(stdout, "The enrolled phones stay (%d), so opskit approvals on switches it back on without a new enrolment. To remove a phone, run opskit approvals revoke <phone>.\n", n)
+			fmt.Fprintf(stdout, "The enrolled phones stay (%d), so opskit approvals on switches it back on without a new enrollment. To remove a phone, run opskit approvals revoke <phone>.\n", n)
 		}
 	}
 	return 0

@@ -189,7 +189,7 @@ func TestEnrollShowsLinkAsCode(t *testing.T) {
 	after := out[strings.Index(out, link+"\n")+len(link)+1:]
 	n := (code.Width() + 1) / 2
 	lines := strings.SplitN(after, "\n", n+1)
-	if len(lines) != n+1 || !strings.HasPrefix(lines[n], "The enrolment expires at ") {
+	if len(lines) != n+1 || !strings.HasPrefix(lines[n], "This link works for ") {
 		t.Fatalf("the code is not followed by the prompts:\n%s", after)
 	}
 	if !sameCode(code, screen(t, darkTheme, lines[:n])) {
@@ -229,7 +229,7 @@ func TestEnrollLinkOnlyWhenNoCode(t *testing.T) {
 		}
 		next := out[strings.Index(out, link+"\n")+len(link)+1:]
 		switch {
-		case c.want == "" && (opened || !strings.HasPrefix(next, "The enrolment expires at ")):
+		case c.want == "" && (opened || !strings.HasPrefix(next, "This link works for ")):
 			t.Errorf("%s: something follows the link:\n%s", c.name, next)
 		case c.want != "" && !strings.HasPrefix(next, c.want):
 			t.Errorf("%s: after the link %q, want %q", c.name, strings.SplitN(next, "\n", 2)[0], c.want)
