@@ -1,13 +1,14 @@
 # ops-kit (`opskit`) Engineering Guide
 
 - **North Star & Product Intent:**
-  `ops-kit` is the minimal, vendor-neutral agent-operations kernel across macOS, Linux, and Windows. Every design choice must pull toward five principles:
+  `ops-kit` is the minimal, vendor-neutral agent-operations kernel across macOS, Linux, and Windows. Every design choice must pull toward six principles:
   1. **Universal Harness Plane — No Silos:** Author rules, skills, MCPs, and hooks once canonically and project cleanly to *every* harness. Never fragment repos with per-harness allowlists or opt-outs; solve scale through canonical pointers and universally small targets (e.g., `<= 32 KiB` repo instructions across all runtimes).
   2. **Minimal Kernel, Clean Scope:** Keep `ops-kit` universal. Personal topology and private packs belong in overlays; repo specifics in `.opskit/`; domain apps in external repos/MCPs.
   3. **Integrated by Design:** Solve problems at the right abstraction boundary with a single source of truth — delete or unify rather than shim, bolt on flags, or duplicate across adapters.
   4. **Mechanical Enforcement & Honest State:** Enforce security and hygiene at deterministic boundaries (Go AST, staged-blob `git-gate`, zero-shell MCP proxy, secret refs), never prompt prose; report honest mechanism state (`absent | present-inert | armed | live`).
   5. **Local-First & Token-Disciplined:** Stay instant and 100% functional offline (optional Cockpit pairing), keeping always-on context aggressively bounded in every session.
-- **Architecture, Vision & Review Charter:** See [Review Charter](docs/north-star/review-charter.md), [Architecture & Invariants](docs/north-star/architecture.md), and [ADRs](docs/adr/) ([ADR-0001](docs/adr/0001-v1-foundation-decisions.md)–[ADR-0006](docs/adr/0006-agents-as-pack-content.md); [ADR-0007](docs/adr/0007-cockpit-v2-control-plane.md), Accepted; [ADR-0008](docs/adr/0008-remote-approval-queue.md), Proposed). Every PR and code-review agent MUST evaluate changes against [docs/north-star/review-charter.md](docs/north-star/review-charter.md).
+  6. **Adopters First:** Some adopters are not developers. Install is one step, and managing a setup is possible from a visible UI; the fine-grained commands stay underneath.
+- **Architecture, Vision & Review Charter:** See [Review Charter](docs/north-star/review-charter.md), [Architecture & Invariants](docs/north-star/architecture.md), and [ADRs](docs/adr/) ([ADR-0001](docs/adr/0001-v1-foundation-decisions.md)–[ADR-0006](docs/adr/0006-agents-as-pack-content.md); [ADR-0007](docs/adr/0007-cockpit-v2-control-plane.md), Accepted; [ADR-0008](docs/adr/0008-remote-approval-queue.md), Proposed; [ADR-0011](docs/adr/0011-cockpit-passkey-sign-in.md), Proposed). Every PR and code-review agent MUST evaluate changes against [docs/north-star/review-charter.md](docs/north-star/review-charter.md).
 - **Sibling repository:** [ops-cockpit](https://github.com/hive-controls/ops-cockpit) is the optional server and web app that implement the wire contract in `cockpitapi/`. It pins this module, so a contract change is released here first. `opskit` works fully without it.
 - **Stack:** Go `1.26.12`, single static binary (`./cmd/opskit`), stdlib `os.Args` + `flag.FlagSet` dispatch, embedded JSON Schemas (`schema/`).
 - **Non-Negotiable Invariants:**

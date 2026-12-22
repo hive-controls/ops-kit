@@ -53,6 +53,10 @@ Review every change against **architectural intent first, implementation details
 - Atomic writes + CAS + centralized backups under `<data-dir>/backups` (never dirtying enrolled repos with `.bak-*` files).
 - Every test must be hermetic — never depend on host `$PATH` binaries, live `$HOME` configs, or Unix-only mode bits on Windows.
 
+### Adopters First
+- Some adopters are not developers. Install is one step, and managing a setup is possible from a visible UI (the Cockpit's screens); the fine-grained commands stay underneath, and no check that protects against an agent on the machine is dropped to make a flow shorter.
+- **Review test:** *What must a person who is not a developer type, read and understand to use this? Is there a one-step path for the task, and does a screen exist for it, or is it a flag, a file or a long secret only?*
+
 ---
 
 ## 3. Reviewer Red-Flag Checklist
