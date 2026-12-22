@@ -206,6 +206,11 @@ func runDaemonInstall(args []string, stdout, stderr io.Writer) (code int) {
 		return env.usage(err)
 	}
 	env.bind(*jsonOut)
+	// The service runs `daemon run --poll-seconds N`, which refuses the same values: refuse them before installing.
+	if err := daemon.CheckPollSeconds(*pollSeconds); err != nil {
+		fmt.Fprintf(stderr, "opskit daemon install: %v\n", err)
+		return 1
+	}
 
 	resolver := paths.Default()
 	homeDir, err := resolver.Home()
