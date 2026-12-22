@@ -44,7 +44,7 @@ func (e scopeEnv) mint(t *testing.T, rule, action string) string {
 }
 
 func (e scopeEnv) eval(cmd string) policy.Result {
-	return policy.Evaluate(policy.Request{ToolName: "Bash", Command: cmd, Cwd: e.repo, RepoRoot: e.repo, OverridesDir: e.ovr})
+	return policy.Evaluate(policy.Request{ToolName: "Bash", Command: cmd, Cwd: e.repo, RepoRoot: e.repo, OverridesDir: e.ovr, AnalysisTimeout: testAnalysisTimeout})
 }
 
 // tokens counts unconsumed override token files.

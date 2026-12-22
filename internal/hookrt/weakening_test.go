@@ -56,7 +56,8 @@ func (e weakeningEnv) run(t *testing.T, cwd, command string) (int, string) {
 	payload := `{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":` + mustJSON(t, command) + `},"cwd":` + mustJSON(t, cwd) + `}`
 	code := hookrt.Run(hookrt.Options{
 		Harness: "claude", Event: "PreToolUse", HomeDir: e.home, DataDir: e.data, OverridesDir: e.over,
-		Resolver: isolatedResolver(e.home, e.cfg, e.data),
+		Resolver:        isolatedResolver(e.home, e.cfg, e.data),
+		AnalysisTimeout: testAnalysisTimeout,
 	}, strings.NewReader(payload), &out, &errBuf)
 	return code, out.String()
 }
@@ -170,7 +171,7 @@ func TestHookProtectsTrustLedger(t *testing.T) {
 	var out, errBuf bytes.Buffer
 	payload := `{"hook_event_name":"PreToolUse","tool_name":"Write","tool_input":{"file_path":` + mustJSON(t, gitgate.TrustLedgerPath(e.data)) + `,"content":"{}"},"cwd":` + mustJSON(t, e.repo) + `}`
 	code := hookrt.Run(hookrt.Options{Harness: "claude", Event: "PreToolUse", HomeDir: e.home, DataDir: e.data, OverridesDir: e.over,
-		Resolver: isolatedResolver(e.home, e.cfg, e.data)}, strings.NewReader(payload), &out, &errBuf)
+		Resolver: isolatedResolver(e.home, e.cfg, e.data), AnalysisTimeout: testAnalysisTimeout}, strings.NewReader(payload), &out, &errBuf)
 	if code != 2 || !strings.Contains(out.String(), "override-tamper") {
 		t.Fatalf("a Write to the trust ledger must be blocked, got code=%d out=%s", code, out.String())
 	}

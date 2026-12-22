@@ -41,9 +41,10 @@ func TestHookRTProtocolAdapters(t *testing.T) {
 	// Claude PreToolUse deny emits hookSpecificOutput + exit 2.
 	var out, errBuf bytes.Buffer
 	code := hookrt.Run(hookrt.Options{
-		Harness:      "claude",
-		Event:        "PreToolUse",
-		OverridesDir: overDir,
+		Harness:         "claude",
+		Event:           "PreToolUse",
+		OverridesDir:    overDir,
+		AnalysisTimeout: testAnalysisTimeout,
 	}, strings.NewReader(`{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"env bash -c 'rm -rf /'"},"cwd":`+mustJSON(t, repoDir)+`}`), &out, &errBuf)
 	if code != 2 {
 		t.Fatalf("claude deny exit code = %d, want 2 (stdout=%s)", code, out.String())
@@ -60,9 +61,10 @@ func TestHookRTProtocolAdapters(t *testing.T) {
 	// Gemini BeforeTool deny emits {"decision":"deny","reason":...} + exit 2.
 	out.Reset()
 	code = hookrt.Run(hookrt.Options{
-		Harness:      "gemini",
-		Event:        "BeforeTool",
-		OverridesDir: overDir,
+		Harness:         "gemini",
+		Event:           "BeforeTool",
+		OverridesDir:    overDir,
+		AnalysisTimeout: testAnalysisTimeout,
 	}, strings.NewReader(`{"hook_event_name":"BeforeTool","tool_name":"read_file","tool_input":{"file_path":".env"},"cwd":`+mustJSON(t, repoDir)+`}`), &out, &errBuf)
 	if code != 2 {
 		t.Fatalf("gemini deny exit code = %d, want 2", code)
@@ -74,9 +76,10 @@ func TestHookRTProtocolAdapters(t *testing.T) {
 	// Gemini BeforeTool allow returns {"decision":"allow"} + exit 0.
 	out.Reset()
 	code = hookrt.Run(hookrt.Options{
-		Harness:      "gemini",
-		Event:        "BeforeTool",
-		OverridesDir: overDir,
+		Harness:         "gemini",
+		Event:           "BeforeTool",
+		OverridesDir:    overDir,
+		AnalysisTimeout: testAnalysisTimeout,
 	}, strings.NewReader(`{"hook_event_name":"BeforeTool","tool_name":"run_shell_command","tool_input":{"command":"go test ./..."},"cwd":`+mustJSON(t, repoDir)+`}`), &out, &errBuf)
 	if code != 0 || !strings.Contains(out.String(), `"decision":"allow"`) {
 		t.Fatalf("gemini allow failed: code=%d stdout=%s", code, out.String())
@@ -85,9 +88,10 @@ func TestHookRTProtocolAdapters(t *testing.T) {
 	// Antigravity PreToolUse deny returns {"decision":"deny",...} with exit 0 per hooks.md.
 	out.Reset()
 	code = hookrt.Run(hookrt.Options{
-		Harness:      "antigravity",
-		Event:        "PreToolUse",
-		OverridesDir: overDir,
+		Harness:         "antigravity",
+		Event:           "PreToolUse",
+		OverridesDir:    overDir,
+		AnalysisTimeout: testAnalysisTimeout,
 	}, strings.NewReader(`{"hookEventName":"PreToolUse","cwd":`+mustJSON(t, repoDir)+`,"toolCall":{"id":"tc1","name":"run_command","args":{"CommandLine":"git commit --no-verify -m x"}}}`), &out, &errBuf)
 	if code != 0 || !strings.Contains(out.String(), `"decision":"deny"`) {
 		t.Fatalf("antigravity deny failed: code=%d stdout=%s", code, out.String())
@@ -109,6 +113,7 @@ func TestHookRTProtocolAdapters(t *testing.T) {
 		PolicyOverride: &formats.PolicyConfig{
 			ProtectedBranches: []string{"main"},
 		},
+		AnalysisTimeout: testAnalysisTimeout,
 	}, strings.NewReader(`{"hookEventName":"PreToolUse","cwd":`+mustJSON(t, repoDir)+`,"toolCall":{"id":"tc2","name":"run_command","args":{"CommandLine":"git status"}}}`), &out, &errBuf)
 	if code != 0 {
 		t.Fatalf("antigravity allow exit code = %d", code)
@@ -124,12 +129,12 @@ func TestHookRTProtocolAdapters(t *testing.T) {
 
 	// Malformed JSON on PreToolUse fails closed; on Stop succeeds safely.
 	out.Reset()
-	code = hookrt.Run(hookrt.Options{Harness: "claude", Event: "PreToolUse"}, strings.NewReader("{bad json"), &out, &errBuf)
+	code = hookrt.Run(hookrt.Options{Harness: "claude", Event: "PreToolUse", AnalysisTimeout: testAnalysisTimeout}, strings.NewReader("{bad json"), &out, &errBuf)
 	if code != 2 {
 		t.Fatalf("malformed PreToolUse must fail closed with exit 2, got %d", code)
 	}
 	out.Reset()
-	code = hookrt.Run(hookrt.Options{Harness: "antigravity", Event: "Stop"}, strings.NewReader("{bad json"), &out, &errBuf)
+	code = hookrt.Run(hookrt.Options{Harness: "antigravity", Event: "Stop", AnalysisTimeout: testAnalysisTimeout}, strings.NewReader("{bad json"), &out, &errBuf)
 	if code != 0 || strings.TrimSpace(out.String()) != "{}" {
 		t.Fatalf("Stop should allow clean exit, got code=%d stdout=%q", code, out.String())
 	}
@@ -140,9 +145,10 @@ func TestHookRTProtocolAdapters(t *testing.T) {
 	}
 	out.Reset()
 	code = hookrt.Run(hookrt.Options{
-		Harness:      "claude",
-		Event:        "PreToolUse",
-		OverridesDir: overDir,
+		Harness:         "claude",
+		Event:           "PreToolUse",
+		OverridesDir:    overDir,
+		AnalysisTimeout: testAnalysisTimeout,
 	}, strings.NewReader(`{"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file_path":"custom.secret"},"cwd":`+mustJSON(t, repoDir)+`}`), &out, &errBuf)
 	if code != 2 {
 		t.Fatalf("expected extra_secret_paths rule to block custom.secret, got code=%d stdout=%s", code, out.String())
@@ -189,6 +195,7 @@ func TestHookrtReadsProfileFromConfigDir(t *testing.T) {
 			}
 			return "", os.ErrNotExist
 		},
+		AnalysisTimeout: testAnalysisTimeout,
 	}, strings.NewReader(`{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git status"},"cwd":`+mustJSON(t, repoDir)+`}`), &out, &errBuf)
 	if code != 0 {
 		t.Fatalf("expected claude RTK rewrite exit 0, got %d (stderr=%s)", code, errBuf.String())
@@ -216,6 +223,7 @@ func TestSessionStartContextInjectionAcrossVerifiedHarnesses(t *testing.T) {
 			SessionStartContext: func(_ context.Context, _ string) string {
 				return sampleBundle
 			},
+			AnalysisTimeout: testAnalysisTimeout,
 		}, strings.NewReader(`{"cwd":"."}`), &out, &errBuf)
 		if code != 0 {
 			t.Fatalf("%s SessionStart exit=%d stderr=%s", harnessName, code, errBuf.String())
@@ -554,13 +562,14 @@ func TestLifecycleHooksRuntimeSecurityOrderingAndEvents(t *testing.T) {
 
 	var out, errBuf bytes.Buffer
 	code := hookrt.Run(hookrt.Options{
-		Harness:      "claude",
-		Event:        "PreToolUse",
-		HomeDir:      homeDir,
-		DataDir:      dataDir,
-		EquipPath:    equipPath,
-		Resolver:     res,
-		OverridesDir: overDir,
+		Harness:         "claude",
+		Event:           "PreToolUse",
+		HomeDir:         homeDir,
+		DataDir:         dataDir,
+		EquipPath:       equipPath,
+		Resolver:        res,
+		OverridesDir:    overDir,
+		AnalysisTimeout: testAnalysisTimeout,
 	}, strings.NewReader(`{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git status"},"cwd":`+mustJSON(t, repoDir)+`}`), &out, &errBuf)
 	if code != 2 || !strings.Contains(out.String(), "untrusted lifecycle_hooks") {
 		t.Fatalf("expected deny for untrusted blocking hook, code=%d stdout=%s stderr=%s", code, out.String(), errBuf.String())
@@ -585,13 +594,14 @@ func TestLifecycleHooksRuntimeSecurityOrderingAndEvents(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	code = hookrt.Run(hookrt.Options{
-		Harness:      "claude",
-		Event:        "PreToolUse",
-		HomeDir:      homeDir,
-		DataDir:      dataDir,
-		EquipPath:    equipPath,
-		Resolver:     res,
-		OverridesDir: overDir,
+		Harness:         "claude",
+		Event:           "PreToolUse",
+		HomeDir:         homeDir,
+		DataDir:         dataDir,
+		EquipPath:       equipPath,
+		Resolver:        res,
+		OverridesDir:    overDir,
+		AnalysisTimeout: testAnalysisTimeout,
 	}, strings.NewReader(`{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git status"},"cwd":`+mustJSON(t, repoDir)+`}`), &out, &errBuf)
 	if code != 0 || !strings.Contains(errBuf.String(), "untrusted lifecycle_hooks") {
 		t.Fatalf("expected warn+allow for untrusted warn hook, code=%d stdout=%s stderr=%s", code, out.String(), errBuf.String())
@@ -628,13 +638,14 @@ func TestLifecycleHooksRuntimeSecurityOrderingAndEvents(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	code = hookrt.Run(hookrt.Options{
-		Harness:      "claude",
-		Event:        "PreToolUse",
-		HomeDir:      homeDir,
-		DataDir:      dataDir,
-		EquipPath:    equipPath,
-		Resolver:     res,
-		OverridesDir: overDir,
+		Harness:         "claude",
+		Event:           "PreToolUse",
+		HomeDir:         homeDir,
+		DataDir:         dataDir,
+		EquipPath:       equipPath,
+		Resolver:        res,
+		OverridesDir:    overDir,
+		AnalysisTimeout: testAnalysisTimeout,
 	}, strings.NewReader(`{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"rm -rf /"},"cwd":`+mustJSON(t, repoDir)+`}`), &out, &errBuf)
 	if code != 2 || !strings.Contains(out.String(), "destructive-fs") {
 		t.Fatalf("expected AST deny, code=%d stdout=%s", code, out.String())
@@ -647,13 +658,14 @@ func TestLifecycleHooksRuntimeSecurityOrderingAndEvents(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	code = hookrt.Run(hookrt.Options{
-		Harness:      "claude",
-		Event:        "PreToolUse",
-		HomeDir:      homeDir,
-		DataDir:      dataDir,
-		EquipPath:    equipPath,
-		Resolver:     res,
-		OverridesDir: overDir,
+		Harness:         "claude",
+		Event:           "PreToolUse",
+		HomeDir:         homeDir,
+		DataDir:         dataDir,
+		EquipPath:       equipPath,
+		Resolver:        res,
+		OverridesDir:    overDir,
+		AnalysisTimeout: testAnalysisTimeout,
 	}, strings.NewReader(`{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git status"},"cwd":`+mustJSON(t, repoDir)+`}`), &out, &errBuf)
 	if code != 0 {
 		t.Fatalf("expected allow, code=%d stderr=%s", code, errBuf.String())
@@ -668,13 +680,14 @@ func TestLifecycleHooksRuntimeSecurityOrderingAndEvents(t *testing.T) {
 	// Lowercase `edit` must NOT match `Edit|Write` (case-sensitive).
 	out.Reset()
 	code = hookrt.Run(hookrt.Options{
-		Harness:      "claude",
-		Event:        "PreToolUse",
-		HomeDir:      homeDir,
-		DataDir:      dataDir,
-		EquipPath:    equipPath,
-		Resolver:     res,
-		OverridesDir: overDir,
+		Harness:         "claude",
+		Event:           "PreToolUse",
+		HomeDir:         homeDir,
+		DataDir:         dataDir,
+		EquipPath:       equipPath,
+		Resolver:        res,
+		OverridesDir:    overDir,
+		AnalysisTimeout: testAnalysisTimeout,
 	}, strings.NewReader(`{"hook_event_name":"PreToolUse","tool_name":"edit","tool_input":{"file_path":"a.go"},"cwd":`+mustJSON(t, repoDir)+`}`), &out, &errBuf)
 	if code != 0 {
 		t.Fatalf("expected allow, code=%d", code)
@@ -686,13 +699,14 @@ func TestLifecycleHooksRuntimeSecurityOrderingAndEvents(t *testing.T) {
 	// Exact `Write` matches `Edit|Write`.
 	out.Reset()
 	code = hookrt.Run(hookrt.Options{
-		Harness:      "claude",
-		Event:        "PreToolUse",
-		HomeDir:      homeDir,
-		DataDir:      dataDir,
-		EquipPath:    equipPath,
-		Resolver:     res,
-		OverridesDir: overDir,
+		Harness:         "claude",
+		Event:           "PreToolUse",
+		HomeDir:         homeDir,
+		DataDir:         dataDir,
+		EquipPath:       equipPath,
+		Resolver:        res,
+		OverridesDir:    overDir,
+		AnalysisTimeout: testAnalysisTimeout,
 	}, strings.NewReader(`{"hook_event_name":"PreToolUse","tool_name":"Write","tool_input":{"file_path":"a.go"},"cwd":`+mustJSON(t, repoDir)+`}`), &out, &errBuf)
 	if code != 0 {
 		t.Fatalf("expected allow, code=%d", code)
@@ -726,15 +740,16 @@ func TestLifecycleHooksRuntimeSecurityOrderingAndEvents(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	code = hookrt.Run(hookrt.Options{
-		Harness:      "claude",
-		Event:        "PreToolUse",
-		HomeDir:      homeDir,
-		DataDir:      dataDir,
-		EquipPath:    equipPath,
-		Resolver:     res,
-		OverridesDir: overDir,
-		LookPath:     lookRTK,
-		RTKOverride:  &rtkTrue,
+		Harness:         "claude",
+		Event:           "PreToolUse",
+		HomeDir:         homeDir,
+		DataDir:         dataDir,
+		EquipPath:       equipPath,
+		Resolver:        res,
+		OverridesDir:    overDir,
+		LookPath:        lookRTK,
+		RTKOverride:     &rtkTrue,
+		AnalysisTimeout: testAnalysisTimeout,
 	}, strings.NewReader(`{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git status"},"cwd":`+mustJSON(t, repoDir)+`}`), &out, &errBuf)
 	if code != 2 || !strings.Contains(out.String(), "policy blocked by repo hook") || strings.Contains(out.String(), "rtk git status") {
 		t.Fatalf("expected pre_tool_use block before RTK rewrite, code=%d stdout=%s", code, out.String())
@@ -774,15 +789,16 @@ func TestLifecycleHooksRuntimeSecurityOrderingAndEvents(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	code = hookrt.Run(hookrt.Options{
-		Harness:      "claude",
-		Event:        "PreToolUse",
-		HomeDir:      homeDir,
-		DataDir:      dataDir,
-		EquipPath:    equipPath,
-		Resolver:     res,
-		OverridesDir: overDir,
-		LookPath:     lookRTK,
-		RTKOverride:  &rtkTrue,
+		Harness:         "claude",
+		Event:           "PreToolUse",
+		HomeDir:         homeDir,
+		DataDir:         dataDir,
+		EquipPath:       equipPath,
+		Resolver:        res,
+		OverridesDir:    overDir,
+		LookPath:        lookRTK,
+		RTKOverride:     &rtkTrue,
+		AnalysisTimeout: testAnalysisTimeout,
 	}, strings.NewReader(`{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git status"},"cwd":`+mustJSON(t, repoDir)+`}`), &out, &errBuf)
 	if code != 0 || !strings.Contains(out.String(), "rtk git status") || !strings.Contains(errBuf.String(), "non-fatal lint warning") {
 		t.Fatalf("expected warn+RTK allow, code=%d stdout=%s stderr=%s", code, out.String(), errBuf.String())
@@ -809,13 +825,14 @@ func TestLifecycleHooksRuntimeSecurityOrderingAndEvents(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	code = hookrt.Run(hookrt.Options{
-		Harness:      "claude",
-		Event:        "PreToolUse",
-		HomeDir:      homeDir,
-		DataDir:      dataDir,
-		EquipPath:    brokenEquip,
-		Resolver:     res,
-		OverridesDir: overDir,
+		Harness:         "claude",
+		Event:           "PreToolUse",
+		HomeDir:         homeDir,
+		DataDir:         dataDir,
+		EquipPath:       brokenEquip,
+		Resolver:        res,
+		OverridesDir:    overDir,
+		AnalysisTimeout: testAnalysisTimeout,
 	}, strings.NewReader(`{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git status"},"cwd":`+mustJSON(t, repoDir)+`}`), &out, &errBuf)
 	if code != 2 {
 		t.Fatalf("expected fail-closed deny on broken equip.yaml, got code=%d stdout=%s stderr=%s", code, out.String(), errBuf.String())
@@ -841,13 +858,14 @@ func TestLifecycleHooksRuntimeSecurityOrderingAndEvents(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	code = hookrt.Run(hookrt.Options{
-		Harness:      "antigravity",
-		Event:        "PreToolUse",
-		HomeDir:      homeDir,
-		DataDir:      dataDir,
-		EquipPath:    equipPath,
-		Resolver:     res,
-		OverridesDir: overDir,
+		Harness:         "antigravity",
+		Event:           "PreToolUse",
+		HomeDir:         homeDir,
+		DataDir:         dataDir,
+		EquipPath:       equipPath,
+		Resolver:        res,
+		OverridesDir:    overDir,
+		AnalysisTimeout: testAnalysisTimeout,
 	}, strings.NewReader(`{"hookEventName":"PreToolUse","cwd":`+mustJSON(t, repoDir)+`,"toolCall":{"id":"tc","name":"run_command","args":{"CommandLine":"git status"}}}`), &out, &errBuf)
 	if code != 0 || !strings.Contains(out.String(), `"decision":"deny"`) || !strings.Contains(out.String(), "timed out after 1s") {
 		t.Fatalf("expected antigravity timeout deny, code=%d stdout=%s stderr=%s", code, out.String(), errBuf.String())
@@ -915,6 +933,7 @@ func TestLifecycleHooksRuntimeSecurityOrderingAndEvents(t *testing.T) {
 		SessionStartContext: func(_ context.Context, _ string) string {
 			return "base-session-context"
 		},
+		AnalysisTimeout: testAnalysisTimeout,
 	}, strings.NewReader(`{"cwd":`+mustJSON(t, repoDir)+`}`), &out, &errBuf)
 	if code != 0 {
 		t.Fatalf("SessionStart exit=%d stderr=%s", code, errBuf.String())
@@ -936,12 +955,13 @@ func TestLifecycleHooksRuntimeSecurityOrderingAndEvents(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	code = hookrt.Run(hookrt.Options{
-		Harness:   "gemini",
-		Event:     "AfterTool",
-		HomeDir:   homeDir,
-		DataDir:   dataDir,
-		EquipPath: equipPath,
-		Resolver:  res,
+		Harness:         "gemini",
+		Event:           "AfterTool",
+		HomeDir:         homeDir,
+		DataDir:         dataDir,
+		EquipPath:       equipPath,
+		Resolver:        res,
+		AnalysisTimeout: testAnalysisTimeout,
 	}, strings.NewReader(`{"hook_event_name":"AfterTool","tool_name":"read_file","cwd":`+mustJSON(t, repoDir)+`}`), &out, &errBuf)
 	if code != 0 || strings.TrimSpace(out.String()) != "{}" {
 		t.Fatalf("AfterTool expected exit=0 stdout={}, got code=%d stdout=%q stderr=%s", code, out.String(), errBuf.String())
@@ -962,12 +982,13 @@ func TestLifecycleHooksRuntimeSecurityOrderingAndEvents(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	code = hookrt.Run(hookrt.Options{
-		Harness:   "claude",
-		Event:     "Stop",
-		HomeDir:   homeDir,
-		DataDir:   dataDir,
-		EquipPath: equipPath,
-		Resolver:  res,
+		Harness:         "claude",
+		Event:           "Stop",
+		HomeDir:         homeDir,
+		DataDir:         dataDir,
+		EquipPath:       equipPath,
+		Resolver:        res,
+		AnalysisTimeout: testAnalysisTimeout,
 	}, strings.NewReader(`{"hook_event_name":"Stop","cwd":`+mustJSON(t, repoDir)+`}`), &out, &errBuf)
 	if code != 0 || strings.TrimSpace(out.String()) != "{}" {
 		t.Fatalf("Stop expected exit=0 stdout={}, got code=%d stdout=%q stderr=%s", code, out.String(), errBuf.String())
@@ -1026,13 +1047,14 @@ func TestPreToolUseSkipsGitWhenOverlayHasNoReposOrCachedSlug(t *testing.T) {
 
 	var out, errBuf bytes.Buffer
 	code := hookrt.Run(hookrt.Options{
-		Harness:      "claude",
-		Event:        "PreToolUse",
-		HomeDir:      homeDir,
-		DataDir:      dataDir,
-		EquipPath:    filepath.Join(cfgDir, "equip.yaml"),
-		Resolver:     res,
-		OverridesDir: overDir,
+		Harness:         "claude",
+		Event:           "PreToolUse",
+		HomeDir:         homeDir,
+		DataDir:         dataDir,
+		EquipPath:       filepath.Join(cfgDir, "equip.yaml"),
+		Resolver:        res,
+		OverridesDir:    overDir,
+		AnalysisTimeout: testAnalysisTimeout,
 	}, strings.NewReader(`{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git status"},"cwd":`+mustJSON(t, repoDir)+`}`), &out, &errBuf)
 	if code != 0 {
 		t.Fatalf("PreToolUse allow exit=%d stdout=%s stderr=%s", code, out.String(), errBuf.String())
@@ -1079,13 +1101,14 @@ func TestPreToolUseSkipsGitWhenOverlayHasNoReposOrCachedSlug(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	code = hookrt.Run(hookrt.Options{
-		Harness:      "claude",
-		Event:        "PreToolUse",
-		HomeDir:      homeDir,
-		DataDir:      dataDir,
-		EquipPath:    filepath.Join(cfgDir, "equip.yaml"),
-		Resolver:     res,
-		OverridesDir: overDir,
+		Harness:         "claude",
+		Event:           "PreToolUse",
+		HomeDir:         homeDir,
+		DataDir:         dataDir,
+		EquipPath:       filepath.Join(cfgDir, "equip.yaml"),
+		Resolver:        res,
+		OverridesDir:    overDir,
+		AnalysisTimeout: testAnalysisTimeout,
 	}, strings.NewReader(`{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git status"},"cwd":`+mustJSON(t, repoDir)+`}`), &out, &errBuf)
 	if code != 0 {
 		t.Fatalf("PreToolUse with cached slug exit=%d stdout=%s stderr=%s", code, out.String(), errBuf.String())
@@ -1132,12 +1155,13 @@ func newGitDownFixture(t *testing.T, overlayRepoYAML string) gitDownFixture {
 	t.Setenv("PATH", t.TempDir()) // git cannot start
 	return gitDownFixture{
 		opts: hookrt.Options{
-			Harness:      "claude",
-			HomeDir:      homeDir,
-			DataDir:      dataDir,
-			EquipPath:    filepath.Join(cfgDir, "equip.yaml"),
-			Resolver:     isolatedResolver(homeDir, cfgDir, dataDir),
-			OverridesDir: overDir,
+			Harness:         "claude",
+			HomeDir:         homeDir,
+			DataDir:         dataDir,
+			EquipPath:       filepath.Join(cfgDir, "equip.yaml"),
+			Resolver:        isolatedResolver(homeDir, cfgDir, dataDir),
+			OverridesDir:    overDir,
+			AnalysisTimeout: testAnalysisTimeout,
 		},
 		repoDir:  repoDir,
 		dataDir:  dataDir,
@@ -1276,12 +1300,13 @@ func TestHookRTHardeningSymlinksEquipErrorPostMatcherAndAggregateTimeout(t *test
 		}
 		var out, errBuf bytes.Buffer
 		code := hookrt.Run(hookrt.Options{
-			Harness:      "claude",
-			Event:        "PreToolUse",
-			HomeDir:      homeDir,
-			DataDir:      dataDir,
-			Resolver:     res,
-			OverridesDir: overDir,
+			Harness:         "claude",
+			Event:           "PreToolUse",
+			HomeDir:         homeDir,
+			DataDir:         dataDir,
+			Resolver:        res,
+			OverridesDir:    overDir,
+			AnalysisTimeout: testAnalysisTimeout,
 		}, strings.NewReader(`{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git status"},"cwd":`+mustJSON(t, repoDir)+`}`), &out, &errBuf)
 		if code != 2 || (!strings.Contains(out.String(), "symlink") && !strings.Contains(out.String(), "escapes")) {
 			t.Fatalf("expected fail-closed deny on symlinked .opskit.yaml, code=2 stdout=%s stderr=%s (got code=%d)", out.String(), errBuf.String(), code)
@@ -1301,12 +1326,13 @@ func TestHookRTHardeningSymlinksEquipErrorPostMatcherAndAggregateTimeout(t *test
 		}
 		var out, errBuf bytes.Buffer
 		code := hookrt.Run(hookrt.Options{
-			Harness:      "claude",
-			Event:        "PreToolUse",
-			HomeDir:      homeDir,
-			DataDir:      dataDir,
-			Resolver:     res,
-			OverridesDir: overDir,
+			Harness:         "claude",
+			Event:           "PreToolUse",
+			HomeDir:         homeDir,
+			DataDir:         dataDir,
+			Resolver:        res,
+			OverridesDir:    overDir,
+			AnalysisTimeout: testAnalysisTimeout,
 		}, strings.NewReader(`{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git status"},"cwd":`+mustJSON(t, repoDir)+`}`), &out, &errBuf)
 		if code != 2 || (!strings.Contains(out.String(), "symlink") && !strings.Contains(out.String(), "escapes")) {
 			t.Fatalf("expected fail-closed deny on symlinked profile.yaml, code=%d stdout=%s stderr=%s", code, out.String(), errBuf.String())
@@ -1338,12 +1364,13 @@ func TestHookRTHardeningSymlinksEquipErrorPostMatcherAndAggregateTimeout(t *test
 		}
 		var out, errBuf bytes.Buffer
 		code := hookrt.Run(hookrt.Options{
-			Harness:      "claude",
-			Event:        "PreToolUse",
-			HomeDir:      homeDir,
-			DataDir:      dataDir,
-			Resolver:     res,
-			OverridesDir: overDir,
+			Harness:         "claude",
+			Event:           "PreToolUse",
+			HomeDir:         homeDir,
+			DataDir:         dataDir,
+			Resolver:        res,
+			OverridesDir:    overDir,
+			AnalysisTimeout: testAnalysisTimeout,
 		}, strings.NewReader(`{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git status"},"cwd":`+mustJSON(t, repoDir)+`}`), &out, &errBuf)
 		if code != 2 {
 			t.Fatalf("expected fail-closed deny on symlinked equip.yaml, code=%d stdout=%s stderr=%s", code, out.String(), errBuf.String())
@@ -1376,11 +1403,12 @@ func TestHookRTHardeningSymlinksEquipErrorPostMatcherAndAggregateTimeout(t *test
 		}
 		var out, errBuf bytes.Buffer
 		code := hookrt.Run(hookrt.Options{
-			Harness:      "claude",
-			Event:        "PreToolUse",
-			DataDir:      dataDir,
-			Resolver:     badRes,
-			OverridesDir: overDir,
+			Harness:         "claude",
+			Event:           "PreToolUse",
+			DataDir:         dataDir,
+			Resolver:        badRes,
+			OverridesDir:    overDir,
+			AnalysisTimeout: testAnalysisTimeout,
 		}, strings.NewReader(`{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git status"},"cwd":`+mustJSON(t, repoDir)+`}`), &out, &errBuf)
 		if code != 2 {
 			t.Fatalf("expected fail-closed deny when EquipPath fails to resolve, code=%d stdout=%s stderr=%s", code, out.String(), errBuf.String())
@@ -1416,13 +1444,14 @@ func TestHookRTHardeningSymlinksEquipErrorPostMatcherAndAggregateTimeout(t *test
 		// Bash should run post-all only, skipping post-edit-only.
 		var out, errBuf bytes.Buffer
 		code := hookrt.Run(hookrt.Options{
-			Harness:      "claude",
-			Event:        "PostToolUse",
-			HomeDir:      homeDir,
-			DataDir:      dataDir,
-			EquipPath:    filepath.Join(cfgDir, "equip.yaml"),
-			Resolver:     res,
-			OverridesDir: overDir,
+			Harness:         "claude",
+			Event:           "PostToolUse",
+			HomeDir:         homeDir,
+			DataDir:         dataDir,
+			EquipPath:       filepath.Join(cfgDir, "equip.yaml"),
+			Resolver:        res,
+			OverridesDir:    overDir,
+			AnalysisTimeout: testAnalysisTimeout,
 		}, strings.NewReader(`{"hook_event_name":"PostToolUse","tool_name":"Bash","cwd":`+mustJSON(t, repoDir)+`}`), &out, &errBuf)
 		if code != 0 {
 			t.Fatalf("PostToolUse Bash exit=%d stderr=%s", code, errBuf.String())
@@ -1438,13 +1467,14 @@ func TestHookRTHardeningSymlinksEquipErrorPostMatcherAndAggregateTimeout(t *test
 		out.Reset()
 		errBuf.Reset()
 		code = hookrt.Run(hookrt.Options{
-			Harness:      "claude",
-			Event:        "PostToolUse",
-			HomeDir:      homeDir,
-			DataDir:      dataDir,
-			EquipPath:    filepath.Join(cfgDir, "equip.yaml"),
-			Resolver:     res,
-			OverridesDir: overDir,
+			Harness:         "claude",
+			Event:           "PostToolUse",
+			HomeDir:         homeDir,
+			DataDir:         dataDir,
+			EquipPath:       filepath.Join(cfgDir, "equip.yaml"),
+			Resolver:        res,
+			OverridesDir:    overDir,
+			AnalysisTimeout: testAnalysisTimeout,
 		}, strings.NewReader(`{"hook_event_name":"PostToolUse","tool_name":"Write","cwd":`+mustJSON(t, repoDir)+`}`), &out, &errBuf)
 		if code != 0 {
 			t.Fatalf("PostToolUse Write exit=%d stderr=%s", code, errBuf.String())
@@ -1497,7 +1527,8 @@ func TestHookRTHardeningSymlinksEquipErrorPostMatcherAndAggregateTimeout(t *test
 			Resolver:     res,
 			OverridesDir: overDir,
 			// Budget = 3s timeout minus the 1s reserve = 2s: step1 and step2 (1.2s each) cannot both finish.
-			HookTimeout: 3 * time.Second,
+			HookTimeout:     3 * time.Second,
+			AnalysisTimeout: testAnalysisTimeout,
 		}, strings.NewReader(`{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git status"},"cwd":`+mustJSON(t, repoDir)+`}`), &out, &errBuf)
 		if code != 2 || !strings.Contains(out.String(), "aggregate event timeout exceeded") {
 			t.Fatalf("expected aggregate event timeout block, code=%d stdout=%s stderr=%s", code, out.String(), errBuf.String())
@@ -1574,6 +1605,7 @@ func TestSessionStartLoadsEquipSecretsForCockpitAuth(t *testing.T) {
 		DataDir:           dataDir,
 		EquipPath:         equipPath,
 		CockpitHTTPClient: httpClient,
+		AnalysisTimeout:   testAnalysisTimeout,
 	}, strings.NewReader(`{"hook_event_name":"SessionStart","cwd":`+mustJSON(t, repoDir)+`}`), &out, &errBuf)
 	if code != 0 {
 		t.Fatalf("SessionStart exit=%d stdout=%s stderr=%s", code, out.String(), errBuf.String())
@@ -1604,7 +1636,7 @@ func TestHookrtPermanentRulesSurviveRepoDisabledRules(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var out, errBuf bytes.Buffer
-			code := hookrt.Run(hookrt.Options{Harness: "claude", Event: "PreToolUse", OverridesDir: overDir}, strings.NewReader(tc.payload), &out, &errBuf)
+			code := hookrt.Run(hookrt.Options{Harness: "claude", Event: "PreToolUse", OverridesDir: overDir, AnalysisTimeout: testAnalysisTimeout}, strings.NewReader(tc.payload), &out, &errBuf)
 			if code != 2 {
 				t.Fatalf("disabled_rules must not lift permanent block, got code=%d stdout=%s", code, out.String())
 			}
@@ -1631,7 +1663,7 @@ func TestHookrtPermanentRulesSurviveBrokenProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out, errBuf bytes.Buffer
-	code := hookrt.Run(hookrt.Options{Harness: "claude", Event: "PreToolUse", HomeDir: home, OverridesDir: filepath.Join(home, ".opskit")},
+	code := hookrt.Run(hookrt.Options{Harness: "claude", Event: "PreToolUse", HomeDir: home, OverridesDir: filepath.Join(home, ".opskit"), AnalysisTimeout: testAnalysisTimeout},
 		strings.NewReader(`{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"cat .env"},"cwd":`+mustJSON(t, repoDir)+`}`), &out, &errBuf)
 	if code != 2 {
 		t.Fatalf("broken profile.yaml must not lift the secret-file-access block, got code=%d stdout=%s", code, out.String())

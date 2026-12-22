@@ -141,7 +141,7 @@ func TestTrustLockBesideTheTrustFileAndKept(t *testing.T) {
 	}
 	// The lock is a guard file: an agent's tool may not write it.
 	repo := t.TempDir()
-	res := policy.Evaluate(policy.Request{ToolName: "Write", Paths: []string{filepath.Join(dataDir, TrustLockName)}, Cwd: repo, RepoRoot: repo, DataDir: dataDir})
+	res := policy.Evaluate(policy.Request{ToolName: "Write", Paths: []string{filepath.Join(dataDir, TrustLockName)}, Cwd: repo, RepoRoot: repo, DataDir: dataDir, AnalysisTimeout: testAnalysisTimeout})
 	if res.Decision != policy.DecisionDeny || res.RuleID != "override-tamper" {
 		t.Fatalf("an agent's write of the lock file: %+v", res)
 	}

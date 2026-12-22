@@ -118,7 +118,7 @@ func TestDenialUnchangedWithoutTrustFile(t *testing.T) {
 	for _, c := range denyCases {
 		e := newDenyEnv(t)
 		var out, errBuf bytes.Buffer
-		code := hookrt.Run(hookrt.Options{Harness: c.harness, Event: c.event, Resolver: e.resolver(c.goos), OverridesDir: e.over},
+		code := hookrt.Run(hookrt.Options{Harness: c.harness, Event: c.event, Resolver: e.resolver(c.goos), OverridesDir: e.over, AnalysisTimeout: testAnalysisTimeout},
 			strings.NewReader(e.payload(t, c)), &out, &errBuf)
 		got = append(got, denyGolden{Name: c.name, Exit: code, Stdout: e.normalise(out.String())})
 	}

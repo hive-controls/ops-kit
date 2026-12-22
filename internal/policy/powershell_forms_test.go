@@ -118,7 +118,8 @@ func TestJSONArgumentsAreCheap(t *testing.T) {
 		start := time.Now()
 		res := policy.Evaluate(policy.Request{
 			ToolName: c.tool, Command: c.cmd, Dialect: c.dialect, Cwd: repo, RepoRoot: repo, DataDir: dataDir,
-			Policy: formats.PolicyConfig{ProtectedBranches: []string{"main"}},
+			Policy:          formats.PolicyConfig{ProtectedBranches: []string{"main"}},
+			AnalysisTimeout: testAnalysisTimeout,
 		})
 		if d := time.Since(start); res.Decision != policy.DecisionAllow || d > 2*time.Second {
 			t.Errorf("%s %.40s: %s %s after %v", c.dialect, c.cmd, res.Decision, res.RuleID, d)

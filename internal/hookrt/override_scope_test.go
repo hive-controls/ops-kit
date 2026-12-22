@@ -41,6 +41,7 @@ func TestLifecycleBlockAfterPolicyAllowSpendsNoOverride(t *testing.T) {
 		var out, errBuf bytes.Buffer
 		code := hookrt.Run(hookrt.Options{
 			Harness: "claude", Event: "PreToolUse", HomeDir: homeDir, DataDir: dataDir, Resolver: res, OverridesDir: overDir,
+			AnalysisTimeout: testAnalysisTimeout,
 		}, strings.NewReader(`{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git push --force origin feat/x"},"cwd":`+mustJSON(t, repoDir)+`}`), &out, &errBuf)
 		return code, out.String()
 	}

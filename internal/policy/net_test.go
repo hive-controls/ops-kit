@@ -14,9 +14,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
-
-	"github.com/hive-controls/ops-kit/internal/policy"
 )
 
 // netMinRows is the fewest rows each system's net may hold: a net that shrank no longer proves what it did.
@@ -187,7 +184,6 @@ func TestRecordedNet(t *testing.T) {
 		}
 	}
 	root := netLayout(t)
-	t.Cleanup(policy.LiftAddedDeadlineForTest(time.Hour)) // decisions, not time: see LiftAddedDeadlineForTest
 
 	type miss struct{ key, text, loss string }
 	var (

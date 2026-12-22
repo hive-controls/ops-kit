@@ -59,6 +59,11 @@ type Options struct {
 	// a resolver that plays Windows there also builds Windows paths, which do not exist on the host. It can only
 	// select a row that is in the table; it can never make an unmeasured harness and shell count as measured.
 	DialectGOOS string
+	// AnalysisTimeout is a test seam; the opskit binary never sets it. It is the policy floor's analysis-budget time
+	// limit (policy.Request.AnalysisTimeout) for every reading of the call this hook makes, the phone-approval
+	// re-reading and Rederive's included; zero is the production limit of 1 second. A test about decisions sets one
+	// that no test run reaches, so that its outcome does not depend on how fast the machine is.
+	AnalysisTimeout time.Duration
 }
 
 // dialectOS is the operating system whose row of the measured dialect table the hook reads: the test seam
@@ -186,22 +191,23 @@ func Run(opts Options, stdin io.Reader, stdout, stderr io.Writer) (code int) {
 	// call the hooks block never spends a token.
 	dialect := shells.DialectFor(harnessName, payload.ToolName, dialectOS(opts, res))
 	decision := policy.Decide(policy.Request{
-		ToolName:     payload.ToolName,
-		Command:      payload.Command,
-		Dialect:      dialect,
-		Paths:        payload.Paths,
-		Cwd:          cwd,
-		RepoRoot:     repoRoot,
-		Harness:      harnessName,
-		Event:        eventName,
-		Policy:       polCfg,
-		RTKRewrite:   rtkEnabled,
-		OverridesDir: overridesDir,
-		LookPath:     opts.LookPath,
-		DataDir:      dataDir,
-		Unapproved:   approval.Unapproved,
-		ApprovalRoot: approval.Root,
-		ApprovalErr:  approval.Err,
+		ToolName:        payload.ToolName,
+		Command:         payload.Command,
+		Dialect:         dialect,
+		Paths:           payload.Paths,
+		Cwd:             cwd,
+		RepoRoot:        repoRoot,
+		Harness:         harnessName,
+		Event:           eventName,
+		Policy:          polCfg,
+		RTKRewrite:      rtkEnabled,
+		OverridesDir:    overridesDir,
+		LookPath:        opts.LookPath,
+		DataDir:         dataDir,
+		Unapproved:      approval.Unapproved,
+		ApprovalRoot:    approval.Root,
+		ApprovalErr:     approval.Err,
+		AnalysisTimeout: opts.AnalysisTimeout,
 	})
 
 	if _, ok := decision.Denied(); ok {
@@ -209,23 +215,24 @@ func Run(opts Options, stdin io.Reader, stdout, stderr io.Writer) (code int) {
 		// (Decide again with Request.Remote). Without a trust file nothing more is read and the refusal stays as is.
 		if remote := remoteChecker(res, cfgCache, dataDir, overridesDir, harnessName, payload, cwd, repoRoot, now); remote != nil {
 			decision = policy.Decide(policy.Request{
-				ToolName:     payload.ToolName,
-				Command:      payload.Command,
-				Dialect:      dialect,
-				Paths:        payload.Paths,
-				Cwd:          cwd,
-				RepoRoot:     repoRoot,
-				Harness:      harnessName,
-				Event:        eventName,
-				Policy:       polCfg,
-				RTKRewrite:   rtkEnabled,
-				OverridesDir: overridesDir,
-				LookPath:     opts.LookPath,
-				DataDir:      dataDir,
-				Unapproved:   approval.Unapproved,
-				ApprovalRoot: approval.Root,
-				ApprovalErr:  approval.Err,
-				Remote:       *remote,
+				ToolName:        payload.ToolName,
+				Command:         payload.Command,
+				Dialect:         dialect,
+				Paths:           payload.Paths,
+				Cwd:             cwd,
+				RepoRoot:        repoRoot,
+				Harness:         harnessName,
+				Event:           eventName,
+				Policy:          polCfg,
+				RTKRewrite:      rtkEnabled,
+				OverridesDir:    overridesDir,
+				LookPath:        opts.LookPath,
+				DataDir:         dataDir,
+				Unapproved:      approval.Unapproved,
+				ApprovalRoot:    approval.Root,
+				ApprovalErr:     approval.Err,
+				Remote:          *remote,
+				AnalysisTimeout: opts.AnalysisTimeout,
 			})
 		}
 	}
@@ -771,20 +778,21 @@ func Rederive(opts Options) approvals.DeriveFunc {
 		polCfg, approval, _ := loadEffectivePolicy(opts, res, cache, dataDir, repoRoot)
 		dialect := shells.DialectFor(call.Harness, call.Tool, dialectOS(opts, res))
 		decision := policy.Decide(policy.Request{
-			ToolName:     call.Tool,
-			Command:      call.Command,
-			Dialect:      dialect,
-			Paths:        call.Paths,
-			Cwd:          cwd,
-			RepoRoot:     repoRoot,
-			Harness:      call.Harness,
-			Event:        "PreToolUse",
-			Policy:       polCfg,
-			LookPath:     opts.LookPath,
-			DataDir:      dataDir,
-			Unapproved:   approval.Unapproved,
-			ApprovalRoot: approval.Root,
-			ApprovalErr:  approval.Err,
+			ToolName:        call.Tool,
+			Command:         call.Command,
+			Dialect:         dialect,
+			Paths:           call.Paths,
+			Cwd:             cwd,
+			RepoRoot:        repoRoot,
+			Harness:         call.Harness,
+			Event:           "PreToolUse",
+			Policy:          polCfg,
+			LookPath:        opts.LookPath,
+			DataDir:         dataDir,
+			Unapproved:      approval.Unapproved,
+			ApprovalRoot:    approval.Root,
+			ApprovalErr:     approval.Err,
+			AnalysisTimeout: opts.AnalysisTimeout,
 		})
 		if _, denied := decision.Denied(); !denied {
 			return approvals.Derived{}, fmt.Errorf("the policy floor does not refuse the call")

@@ -36,7 +36,7 @@ func guardEnv(t *testing.T) (root, dataDir, repo string, eval func(tool, cwd, cm
 	}
 	pol := formats.PolicyConfig{DisabledRules: []string{"override-tamper", "destructive-fs", "unparsed-shell", "indirect-shell-exec"}}
 	eval = func(tool, cwd, cmd string, paths ...string) policy.Result {
-		return policy.Evaluate(policy.Request{ToolName: tool, Command: cmd, Paths: paths, Cwd: cwd, RepoRoot: repo, DataDir: dataDir, Policy: pol})
+		return policy.Evaluate(policy.Request{ToolName: tool, Command: cmd, Paths: paths, Cwd: cwd, RepoRoot: repo, DataDir: dataDir, Policy: pol, AnalysisTimeout: testAnalysisTimeout})
 	}
 	return root, dataDir, repo, eval
 }
@@ -141,7 +141,7 @@ func TestGuardFilesAreProtected(t *testing.T) {
 	// A data directory not created yet: a tree moved to where its parent would be takes its place.
 	t.Run("move into a parent that does not exist yet", func(t *testing.T) {
 		fresh := filepath.Join(root, "fresh", "ops-kit")
-		res := policy.Evaluate(policy.Request{ToolName: "Bash", Command: "mv /tmp/stage " + slash(filepath.Dir(fresh)), Cwd: repo, RepoRoot: repo, DataDir: fresh})
+		res := policy.Evaluate(policy.Request{ToolName: "Bash", Command: "mv /tmp/stage " + slash(filepath.Dir(fresh)), Cwd: repo, RepoRoot: repo, DataDir: fresh, AnalysisTimeout: testAnalysisTimeout})
 		if res.Decision != policy.DecisionDeny || res.RuleID != "override-tamper" {
 			t.Fatalf("must be denied by override-tamper, got %+v", res)
 		}
@@ -246,7 +246,7 @@ func TestGuardFilesFalsePositives(t *testing.T) {
 		"cp -r public/* .",
 		"cp -t dist build/*",
 	} {
-		res := policy.Evaluate(policy.Request{ToolName: "Bash", Command: cmd, Cwd: repo, RepoRoot: repo, DataDir: dataDir})
+		res := policy.Evaluate(policy.Request{ToolName: "Bash", Command: cmd, Cwd: repo, RepoRoot: repo, DataDir: dataDir, AnalysisTimeout: testAnalysisTimeout})
 		if res.Decision == policy.DecisionDeny {
 			t.Errorf("%q must not be denied, got %+v", cmd, res)
 		}

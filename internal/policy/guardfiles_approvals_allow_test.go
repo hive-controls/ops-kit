@@ -53,7 +53,7 @@ func TestApprovalsGuardKeepsWhatMainAllows(t *testing.T) {
 			if c.dialect == policy.DialectPowerShell {
 				tool = "PowerShell"
 			}
-			res := policy.Evaluate(policy.Request{ToolName: tool, Dialect: c.dialect, Command: c.cmd, Cwd: proj, RepoRoot: proj, DataDir: dataDir})
+			res := policy.Evaluate(policy.Request{ToolName: tool, Dialect: c.dialect, Command: c.cmd, Cwd: proj, RepoRoot: proj, DataDir: dataDir, AnalysisTimeout: testAnalysisTimeout})
 			if res.Decision != policy.DecisionAllow {
 				t.Fatalf("main allows this; got %+v", res)
 			}

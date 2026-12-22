@@ -41,7 +41,7 @@ func (f *fakeRemote) Spend(string, time.Time) error {
 func remoteRequest(t *testing.T, dir string, remote policy.RemoteTokens) policy.Request {
 	t.Helper()
 	repo := t.TempDir()
-	return policy.Request{ToolName: "Bash", Command: "git push --force origin feature", Cwd: repo, RepoRoot: repo, OverridesDir: dir, Remote: remote}
+	return policy.Request{ToolName: "Bash", Command: "git push --force origin feature", Cwd: repo, RepoRoot: repo, OverridesDir: dir, Remote: remote, AnalysisTimeout: testAnalysisTimeout}
 }
 
 // An opskit without phone approval, and this one with no Request.Remote, never takes a phone-approval token for a

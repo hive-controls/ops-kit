@@ -321,7 +321,7 @@ func TestPlainTextGatePositiveCorpusFiresPhoneRules(t *testing.T) {
 		if c.in == "ps" {
 			d = DialectPowerShell
 		}
-		dec := Decide(Request{Command: c.text, Dialect: d, Cwd: repo, RepoRoot: repo})
+		dec := Decide(Request{Command: c.text, Dialect: d, Cwd: repo, RepoRoot: repo, AnalysisTimeout: testAnalysisTimeout})
 		fs := dec.Findings()
 		if len(fs) == 0 {
 			t.Errorf("%s: %q: the floor does not refuse it", dn(d), c.text)

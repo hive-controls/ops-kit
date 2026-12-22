@@ -64,7 +64,9 @@ func checkSeams(t *testing.T, name string, v any) int {
 // source scan then checks that no non-test Go file of the module uses a name starting with Approvals or Dialect as
 // a composite-literal key or assigns one, but for scanAllowed, and that none sets Now in a hookrt.Options literal
 // or assigns .Now in a file of hookrt or one that imports it, so no other code path (a flag, an environment
-// variable, a config key) sets a seam either.
+// variable, a config key) sets a seam either. The policy floor's analysis-budget time limit (AnalysisTimeout, of
+// hookrt.Options and policy.Request) is a test seam too: the shipped options leave it zero (the production limit of
+// 1 second), and non-test code never assigns it and sets it as a key only to carry another AnalysisTimeout through.
 func TestShippedCommandsSetNoPhoneApprovalSeam(t *testing.T) {
 	home, data := t.TempDir(), t.TempDir()
 	hopts := shippedHookOptions("antigravity", "PreToolUse")
@@ -78,6 +80,9 @@ func TestShippedCommandsSetNoPhoneApprovalSeam(t *testing.T) {
 	checkSeams(t, "hookrt.Options", rederive)
 	if hopts.Now != nil || rederive.Now != nil {
 		t.Error("the shipped binary sets hookrt.Options.Now: the hook's clock is a test seam")
+	}
+	if hopts.AnalysisTimeout != 0 || rederive.AnalysisTimeout != 0 {
+		t.Error("the shipped binary sets hookrt.Options.AnalysisTimeout: the analysis budget's time limit is a test seam")
 	}
 	for _, v := range []any{hopts, dopts} {
 		rt := reflect.TypeOf(v)
@@ -159,6 +164,9 @@ func TestShippedCommandsSetNoPhoneApprovalSeam(t *testing.T) {
 						if id.Name == "Now" && hookOptions(x.Type) {
 							t.Errorf("%s: sets hookrt.Options.Now, the hook's clock, a test seam", fset.Position(kv.Pos()))
 						}
+						if sel, ok := kv.Value.(*ast.SelectorExpr); id.Name == "AnalysisTimeout" && (!ok || sel.Sel.Name != "AnalysisTimeout") {
+							t.Errorf("%s: sets AnalysisTimeout, the analysis budget's time limit, a test seam (only carrying one through is allowed)", fset.Position(kv.Pos()))
+						}
 					}
 				}
 			case *ast.AssignStmt:
@@ -167,6 +175,9 @@ func TestShippedCommandsSetNoPhoneApprovalSeam(t *testing.T) {
 						seam(sel.Pos(), "assigns", sel.Sel.Name)
 						if sel.Sel.Name == "Now" && nearHook {
 							t.Errorf("%s: assigns .Now in a file of hookrt or one that imports it: hookrt.Options.Now is a test seam", fset.Position(sel.Pos()))
+						}
+						if sel.Sel.Name == "AnalysisTimeout" {
+							t.Errorf("%s: assigns .AnalysisTimeout, the analysis budget's time limit, a test seam", fset.Position(sel.Pos()))
 						}
 					}
 				}

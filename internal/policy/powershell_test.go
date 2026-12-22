@@ -25,13 +25,14 @@ func psEncoded(s string) string {
 func psDecide(t *testing.T, repo, dataDir, cmd string) policy.Result {
 	t.Helper()
 	return policy.Evaluate(policy.Request{
-		ToolName: "PowerShell",
-		Command:  cmd,
-		Dialect:  policy.DialectPowerShell,
-		Cwd:      repo,
-		RepoRoot: repo,
-		DataDir:  dataDir,
-		Policy:   formats.PolicyConfig{ProtectedBranches: []string{"main"}},
+		ToolName:        "PowerShell",
+		Command:         cmd,
+		Dialect:         policy.DialectPowerShell,
+		Cwd:             repo,
+		RepoRoot:        repo,
+		DataDir:         dataDir,
+		Policy:          formats.PolicyConfig{ProtectedBranches: []string{"main"}},
+		AnalysisTimeout: testAnalysisTimeout,
 	})
 }
 
@@ -296,26 +297,26 @@ func TestPowerShellDialectDoesNotChangeBash(t *testing.T) {
 		}
 		return "", os.ErrNotExist
 	}
-	bash := policy.Evaluate(policy.Request{Command: "git status", Cwd: repo, RTKRewrite: true, LookPath: look})
+	bash := policy.Evaluate(policy.Request{Command: "git status", Cwd: repo, RTKRewrite: true, LookPath: look, AnalysisTimeout: testAnalysisTimeout})
 	if bash.RewrittenCommand != "rtk git status" {
 		t.Fatalf("bash text must still be rewritten for rtk, got %+v", bash)
 	}
-	ps := policy.Evaluate(policy.Request{Command: "git status", Cwd: repo, RTKRewrite: true, LookPath: look, Dialect: policy.DialectPowerShell})
+	ps := policy.Evaluate(policy.Request{Command: "git status", Cwd: repo, RTKRewrite: true, LookPath: look, Dialect: policy.DialectPowerShell, AnalysisTimeout: testAnalysisTimeout})
 	if ps.Decision != policy.DecisionAllow || ps.RewrittenCommand != "" {
 		t.Fatalf("PowerShell text must never be rewritten, got %+v", ps)
 	}
 	// `rm -rf $HOME` is a deny in both readings; `$env:USERPROFILE` is a home directory only once read as
 	// PowerShell (bash reads the variable $env followed by text).
 	for _, d := range []policy.Dialect{policy.DialectBash, policy.DialectPowerShell} {
-		if r := policy.Evaluate(policy.Request{Command: `rm -rf $HOME`, Cwd: repo, Dialect: d}); r.Decision != policy.DecisionDeny {
+		if r := policy.Evaluate(policy.Request{Command: `rm -rf $HOME`, Cwd: repo, Dialect: d, AnalysisTimeout: testAnalysisTimeout}); r.Decision != policy.DecisionDeny {
 			t.Fatalf("dialect %q: rm -rf $HOME must be denied, got %+v", d, r)
 		}
 	}
 	const userProfile = `Remove-Item -Recurse -Force $env:USERPROFILE`
-	if r := policy.Evaluate(policy.Request{Command: userProfile, Cwd: repo}); r.Decision != policy.DecisionAllow {
+	if r := policy.Evaluate(policy.Request{Command: userProfile, Cwd: repo, AnalysisTimeout: testAnalysisTimeout}); r.Decision != policy.DecisionAllow {
 		t.Fatalf("read as bash this names no home directory (this is why the dialect matters), got %+v", r)
 	}
-	if r := policy.Evaluate(policy.Request{Command: userProfile, Cwd: repo, Dialect: policy.DialectPowerShell}); r.Decision != policy.DecisionDeny {
+	if r := policy.Evaluate(policy.Request{Command: userProfile, Cwd: repo, Dialect: policy.DialectPowerShell, AnalysisTimeout: testAnalysisTimeout}); r.Decision != policy.DecisionDeny {
 		t.Fatalf("read as PowerShell it must be denied, got %+v", r)
 	}
 }
