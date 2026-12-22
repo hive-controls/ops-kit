@@ -40,7 +40,8 @@ which part is missing and where it can be offered.
   trust --off                a person at the terminal switches phone approval off (the rules stay listed); this
                              is the "disable" of ADR-0008
   enroll [--label <name>]    a person at the terminal registers a passkey on the Cockpit's page and pins it here,
-                             after typing the page's code and confirming the key's fingerprint
+         [--no-qr]           after typing the page's code and confirming the key's fingerprint; on a terminal
+                             the page's link is also shown as a QR code for the phone's camera
   revoke <phone> | --all     revoke an enrolled passkey (its short id from status, or its full id); it can never
                              approve again, and it stays listed as revoked
 
@@ -82,7 +83,7 @@ func runApprovalsWithDeps(args []string, dataDir string, gate humanGate, now fun
 	case "trust":
 		return runApprovalsTrust(args[1:], dataDir, gate, now, stdout, stderr)
 	case "enroll":
-		return runApprovalsEnroll(args[1:], dataDir, gate, now, 2*poll, loadEnrolCockpit, stdout, stderr)
+		return runApprovalsEnroll(args[1:], dataDir, gate, now, 2*poll, loadEnrolCockpit, linkCodeOn(stderr), stdout, stderr)
 	case "revoke":
 		return runApprovalsRevoke(args[1:], dataDir, now, stdout, stderr)
 	default:

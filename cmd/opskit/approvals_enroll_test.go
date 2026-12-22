@@ -93,7 +93,7 @@ func TestApprovalsEnrollHumanGate(t *testing.T) {
 		data := t.TempDir()
 		calls := 0
 		var stdout, stderr bytes.Buffer
-		code := runApprovalsEnroll(nil, data, c.gate, now, time.Millisecond, fixedCockpit(&pageServer{key: pk.New(cockpitapi.ApprovalAlgES256)}, &calls), &stdout, &stderr)
+		code := runApprovalsEnroll(nil, data, c.gate, now, time.Millisecond, fixedCockpit(&pageServer{key: pk.New(cockpitapi.ApprovalAlgES256)}, &calls), linkCode{}, &stdout, &stderr)
 		if code != 1 || !strings.Contains(stderr.String(), c.want) || calls != 0 {
 			t.Errorf("%s: exit %d, cockpit loaded %d times, stderr %q", c.name, code, calls, stderr.String())
 		}
@@ -117,7 +117,7 @@ func TestApprovalsEnrollNotServed(t *testing.T) {
 		data := t.TempDir()
 		var stdout, stderr bytes.Buffer
 		load := func(context.Context, string) (enrolCockpit, error) { return enrolCockpit{}, c.err }
-		if code := runApprovalsEnroll(nil, data, gate, now, time.Millisecond, load, &stdout, &stderr); code != 1 || stderr.String() != c.want {
+		if code := runApprovalsEnroll(nil, data, gate, now, time.Millisecond, load, linkCode{}, &stdout, &stderr); code != 1 || stderr.String() != c.want {
 			t.Errorf("exit %d, stderr %q, want %q", code, stderr.String(), c.want)
 		}
 		if _, err := os.Stat(approvals.TrustPath(data)); !os.IsNotExist(err) {
@@ -148,7 +148,7 @@ func TestApprovalsEnrollStatusRevoke(t *testing.T) {
 	gate := humanGate{isTTY: func() bool { return true }, ancestry: personAncestry, answers: &typedLater{lines: func() string { return srv.code() + "\nyes\n" }}}
 	calls := 0
 	var stdout, stderr bytes.Buffer
-	if code := runApprovalsEnroll([]string{"--label", "work phone"}, data, gate, now, time.Millisecond, fixedCockpit(srv, &calls), &stdout, &stderr); code != 0 {
+	if code := runApprovalsEnroll([]string{"--label", "work phone"}, data, gate, now, time.Millisecond, fixedCockpit(srv, &calls), linkCode{}, &stdout, &stderr); code != 0 {
 		t.Fatalf("enroll: %d\n%s\n%s", code, stdout.String(), stderr.String())
 	}
 	short := approvals.Credential{ID: pk.B64(srv.key.ID)}.ShortID()

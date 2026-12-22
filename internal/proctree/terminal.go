@@ -21,3 +21,24 @@ func IsTerminal(f *os.File) bool {
 // HumanTerminalAdvice tells a person refused by a human-only command where to run it. A terminal built into an
 // agent app runs under that app, so it is refused like the agent itself.
 const HumanTerminalAdvice = "A person must run it in a terminal that no agent app started, such as Windows Terminal, Terminal.app or a Linux terminal emulator; a terminal inside an agent app such as T3 Code is refused."
+
+// TerminalColumns is the width in columns of the terminal f writes to: the console window on Windows, the
+// terminal's window size elsewhere. It reports false when f is not such a terminal or its width cannot be read,
+// for instance the pty pipe of a Cygwin or MSYS terminal.
+func TerminalColumns(f *os.File) (int, bool) {
+	if f == nil {
+		return 0, false
+	}
+	n, ok := terminalColumns(f)
+	return n, ok && n > 0
+}
+
+// EnableTerminalColours makes sure the terminal f writes to acts on colour escape codes. On Windows it switches on
+// the console's virtual terminal processing when it is off, and restore puts the console's mode back as it was;
+// elsewhere a terminal acts on them already and restore does nothing. An error means the codes would show as text.
+func EnableTerminalColours(f *os.File) (restore func(), err error) {
+	if f == nil {
+		return nil, os.ErrInvalid
+	}
+	return enableTerminalColours(f)
+}
