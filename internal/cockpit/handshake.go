@@ -42,13 +42,15 @@ func (c *Client) GetMeta(ctx context.Context) (cockpitapi.Meta, error) {
 }
 
 // optionalToken resolves the read credential, then the machine credential only
-// when it is configured for the same origin as the API base URL, then none: the
-// rule of every read (readTierToken). A credential is never sent to a host it
-// was not configured for, and a missing credential is not an error: the
-// handshake works unauthenticated.
+// when it is configured for the same address as the API base URL, then none: the
+// rule of every read (readTierToken), including its refresh, which stays on the
+// tier first sent. A credential is never sent to a host it was not configured
+// for, and a missing credential is not an error: the handshake works
+// unauthenticated.
 func (c *Client) optionalToken(ctx context.Context) func(force bool) (string, error) {
+	read := c.readTokenFn(ctx)
 	return func(force bool) (string, error) {
-		tok, _ := c.readTierToken(ctx, force)
+		tok, _ := read(force)
 		return tok, nil
 	}
 }

@@ -149,7 +149,8 @@ func TestReadRoutesUseTheMachineTokenOnlyWhenNoReadTokenIsSet(t *testing.T) {
 }
 
 // The table above names every read the package makes through doAPIJSON: a new
-// read route without a row fails here.
+// read route without a row fails here. It counts call sites against distinct
+// methods, so it cannot see a new route behind an existing call site.
 func TestReadRouteTableCoversEveryAPIRead(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil {
@@ -267,5 +268,86 @@ func TestNoTokenErrorAndWritePathUnchanged(t *testing.T) {
 	}
 	if seen := rec.take(); len(seen) != 1 || seen[0] != cockpitapi.RouteBusMessages+" Bearer "+fakeMachineTok {
 		t.Fatalf("write sent %q, want the machine token", seen)
+	}
+}
+
+// countingEnv answers each key with the next value in its list ("" means unset;
+// the last value repeats), so a token can stop resolving, or change, between
+// the first resolve and the forced refresh after a 401.
+func countingEnv(vals map[string][]string) func(string) (string, bool) {
+	var mu sync.Mutex
+	n := map[string]int{}
+	return func(k string) (string, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		list, ok := vals[k]
+		if !ok || len(list) == 0 {
+			return "", false
+		}
+		i := min(n[k], len(list)-1)
+		n[k]++
+		if list[i] == "" {
+			return "", false
+		}
+		return list[i], true
+	}
+}
+
+// After a 401 the forced refresh stays on the tier the request was sent with. A
+// refused read token that no longer resolves is not replaced by the machine
+// token in the same request: the server sees one request and the read fails. A
+// request sent with the machine token refreshes the machine token, even when a
+// read token resolves by then. The handshake follows the same rule.
+func TestReadRefreshAfter401StaysOnTheTierSent(t *testing.T) {
+	const rotatedMachineTok = "machine-tok-reads-rotated"
+	rec := &authRecorder{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		rec.mu.Lock()
+		rec.seen = append(rec.seen, r.URL.Path+" "+auth)
+		rec.mu.Unlock()
+		// Only the rotated machine token is accepted.
+		if auth != "Bearer "+rotatedMachineTok {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{"contract_version":"1.1"}`))
+	}))
+	defer srv.Close()
+
+	routes := append(readRoutes(), readRoute{"GetMeta", cockpitapi.RouteMeta, func(ctx context.Context, c *cockpit.Client) error {
+		_, err := c.GetMeta(ctx)
+		return err
+	}})
+	for _, rt := range routes {
+		t.Run("read-token-refused/"+rt.fn+rt.path, func(t *testing.T) {
+			env := countingEnv(map[string][]string{
+				"OPSKIT_COCKPIT_READ_TOKEN":   {fakeReadTok, ""},
+				"OPSKIT_COCKPIT_INGEST_TOKEN": {fakeMachineTok},
+			})
+			c := cockpit.NewClient(cockpit.Config{APIURL: srv.URL, IngestURL: srv.URL, MachineID: "test-machine", EnvLookup: env, TestMode: true})
+			err := rt.call(context.Background(), c)
+			var apiErr *cockpit.APIError
+			if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusUnauthorized {
+				t.Fatalf("err = %v, want *APIError(401)", err)
+			}
+			if seen := rec.take(); len(seen) != 1 || seen[0] != rt.path+" Bearer "+fakeReadTok {
+				t.Fatalf("server saw %q, want one request with the read token", seen)
+			}
+		})
+		t.Run("machine-token-refreshed/"+rt.fn+rt.path, func(t *testing.T) {
+			env := countingEnv(map[string][]string{
+				"OPSKIT_COCKPIT_READ_TOKEN":   {"", fakeReadTok},
+				"OPSKIT_COCKPIT_INGEST_TOKEN": {fakeMachineTok, rotatedMachineTok},
+			})
+			c := cockpit.NewClient(cockpit.Config{APIURL: srv.URL, IngestURL: srv.URL, MachineID: "test-machine", EnvLookup: env, TestMode: true})
+			if err := rt.call(context.Background(), c); err != nil {
+				t.Fatalf("read failed: %v", err)
+			}
+			want := []string{rt.path + " Bearer " + fakeMachineTok, rt.path + " Bearer " + rotatedMachineTok}
+			if seen := rec.take(); len(seen) != 2 || seen[0] != want[0] || seen[1] != want[1] {
+				t.Fatalf("server saw %q, want %q", seen, want)
+			}
+		})
 	}
 }

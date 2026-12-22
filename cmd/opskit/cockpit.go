@@ -525,6 +525,7 @@ func runCockpitStatus(args []string, resolver paths.Resolver, stdout, stderr io.
 	fmt.Fprintf(stdout, "machine id:    %s\n", machine)
 	_, _ = io.WriteString(stdout, "machine token: "+credentialLine(ctx, cfg, true, client.MachineCredentialAvailable(ctx))+"\n")
 	_, _ = io.WriteString(stdout, "read token:    "+credentialLine(ctx, cfg, false, client.ReadCredentialAvailable(ctx))+"\n")
+	_, _ = io.WriteString(stdout, "reads use:     "+readsUseLine(client.ReadsCredential(ctx))+"\n")
 	fmt.Fprintf(stdout, "contract:      this opskit %s (the server's is in cockpit.handshake below)\n", cockpitapi.ContractVersion)
 	var b strings.Builder
 	for _, r := range results {
@@ -536,6 +537,18 @@ func runCockpitStatus(args []string, resolver paths.Resolver, stdout, stderr io.
 	_, _ = io.WriteString(stdout, b.String())
 	fmt.Fprintln(stdout, "The same checks run in `opskit doctor`. After a change to profile.yaml, run `opskit daemon restart`.")
 	return 0
+}
+
+// readsUseLine says in plain words which credential reads carry now
+// (cockpit.ReadsCredential, the rule every read uses), and why none when none.
+func readsUseLine(rc cockpit.ReadCredential) string {
+	switch rc.Kind {
+	case cockpit.ReadsUseReadToken:
+		return "the read token"
+	case cockpit.ReadsUseMachineToken:
+		return "the machine token (no read token resolves here, and reads and writes go to the same address)"
+	}
+	return "nothing: " + rc.Reason
 }
 
 // credentialLine says which reference is in force for the machine token
