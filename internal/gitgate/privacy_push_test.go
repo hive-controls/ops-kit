@@ -43,6 +43,9 @@ func head(f *fixture) string { return f.git(nil, "", "-C", f.repo, "rev-parse", 
 // TestPrePushShapes walks the ways a push can publish commits: new branch, update, force
 // push, delete, lightweight and annotated tags, and a branch whose name leaks.
 func TestPrePushShapes(t *testing.T) {
+	if testing.Short() {
+		t.Skip("slow, left to make check and CI: the pre-push scan over every push shape")
+	}
 	f := newFixture(t, true, "")
 	f.setTerms(secretTerm + "\n")
 	f.git(nil, "", "-C", f.repo, "push", "-q", "origin", "main")

@@ -426,6 +426,9 @@ func TestAMemoryStopDoesNotGateTheOutbox(t *testing.T) {
 // other queue's pass starts within it, and the hanging queue is stopped as
 // unreachable.
 func TestAHangingRouteDoesNotHoldUpTheOtherQueue(t *testing.T) {
+	if testing.Short() {
+		t.Skip("slow, left to make check and CI: a hanging route costs its queue the budget, not the tick (waits for it)")
+	}
 	ctx := context.Background()
 	f := newDeliveryFixture(t)
 	f.hang = cockpitapi.RouteBusMessages

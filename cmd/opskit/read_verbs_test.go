@@ -658,6 +658,9 @@ func TestTextOutputOfServerAndLocalStringsIsTerminalSafeAndJSONIsNot(t *testing.
 // A hung Cockpit must not break a local answer, and every Cockpit read of the
 // CLI sits under the one read deadline.
 func TestAHungCockpitDoesNotBreakLocalAnswersAndEveryReadIsBounded(t *testing.T) {
+	if testing.Short() {
+		t.Skip("slow, left to make check and CI: a hung Cockpit does not break local answers and every read is bounded (waits for each deadline)")
+	}
 	t.Parallel()
 	type run struct {
 		name string
