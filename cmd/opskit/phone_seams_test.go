@@ -12,9 +12,15 @@ import (
 	"testing"
 )
 
-// phoneSeams are the test seams of the phone-approval path named in this PR, for the source scan below. The
-// reflection check covers every Approvals* and Dialect* field, so a seam added later needs no edit here.
-var phoneSeams = map[string]bool{"ApprovalsInput": true, "ApprovalsState": true, "DialectGOOS": true, "ApprovalsBeforeCounter": true, "ApprovalsTick": true}
+// phoneSeams are the test seams of the phone-approval path, for the source scan below. The reflection check covers
+// every Approvals* and Dialect* field, so a seam added later needs no edit here. None of them decides a state: the
+// dialect seam picks a row of the measured table for the e2e tests on Linux and macOS, and the daemon's two only
+// time a pass.
+var phoneSeams = map[string]bool{"DialectGOOS": true, "ApprovalsBeforeCounter": true, "ApprovalsTick": true}
+
+// goneSeams were the seams that forced the phone-approval state past the switch the binary shipped off. The switch
+// is gone, so they are too: the tests arm a machine the way a person does. None may come back under its old name.
+var goneSeams = []string{"ApprovalsInput", "ApprovalsState"}
 
 // shippedSets are the Approvals* and Dialect* fields the shipped binary does set, each with why.
 var shippedSets = map[string]string{
@@ -56,14 +62,23 @@ func checkSeams(t *testing.T, name string, v any) int {
 // path (a flag, an environment variable, a config key) sets one either.
 func TestShippedCommandsSetNoPhoneApprovalSeam(t *testing.T) {
 	home, data := t.TempDir(), t.TempDir()
-	if n := checkSeams(t, "hookrt.Options", shippedHookOptions("antigravity", "PreToolUse")); n < 3 {
-		t.Errorf("hookrt.Options has %d Approvals*/Dialect* fields, want at least 3", n)
+	hopts := shippedHookOptions("antigravity", "PreToolUse")
+	if n := checkSeams(t, "hookrt.Options", hopts); n < 1 {
+		t.Errorf("hookrt.Options has %d Approvals*/Dialect* fields, want at least 1", n)
 	}
 	dopts, rederive := shippedDaemonOptions(shippedDaemonInput{HomeDir: home, DataDir: data})
-	if n := checkSeams(t, "daemon.Options", dopts); n < 4 {
-		t.Errorf("daemon.Options has %d Approvals*/Dialect* fields, want at least 4", n)
+	if n := checkSeams(t, "daemon.Options", dopts); n < 3 {
+		t.Errorf("daemon.Options has %d Approvals*/Dialect* fields, want at least 3", n)
 	}
 	checkSeams(t, "hookrt.Options", rederive)
+	for _, v := range []any{hopts, dopts} {
+		rt := reflect.TypeOf(v)
+		for _, name := range goneSeams {
+			if _, ok := rt.FieldByName(name); ok {
+				t.Errorf("%s has the field %s again: a seam that forces the phone-approval state", rt, name)
+			}
+		}
+	}
 
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {

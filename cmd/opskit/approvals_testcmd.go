@@ -42,7 +42,7 @@ func runApprovalsTest(args []string, dataDir string, now func() time.Time, poll 
 		return 2
 	}
 	t, terr := approvals.LoadTrust(dataDir)
-	state, why := approvals.StateOfMachine(dataDir, t, terr, now(), nil)
+	state, why := approvals.StateOfMachine(dataDir, t, terr, now())
 	if state != approvals.StateArmed && state != approvals.StateLive {
 		fmt.Fprintf(stdout, "phone approval is %s (%s); nothing was sent\n", state, field(why))
 		return 1

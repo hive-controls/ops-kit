@@ -124,8 +124,8 @@ func TestApprovalsEnrollNotServed(t *testing.T) {
 	}
 }
 
-// A person enrols a passkey at the terminal; status lists it; revoke marks it revoked; status says so. Phone
-// approval is still never armed, and the shipped hook still writes no request.
+// A person enrols a passkey at the terminal; status lists it; revoke marks it revoked; status says so. Without a
+// report from the daemon the machine is not armed, and the shipped hook writes no request.
 func TestApprovalsEnrollStatusRevoke(t *testing.T) {
 	home := t.TempDir()
 	cfg, data, repo := filepath.Join(home, "cfg"), filepath.Join(home, "data"), filepath.Join(home, "repo")
@@ -168,8 +168,8 @@ func TestApprovalsEnrollStatusRevoke(t *testing.T) {
 		t.Fatalf("status after enroll:\n%s", s)
 	}
 
-	// Phone approval switched on with a rule and a real enrolled passkey: still not armed, and the hook writes no
-	// request.
+	// Phone approval switched on with a rule and a real enrolled passkey: not armed until the daemon reaches the
+	// Cockpit, and the hook writes no request meanwhile.
 	gate.answers = strings.NewReader("yes\n")
 	if code := runApprovalsWithDeps([]string{"trust", "--rule", "git-force-push"}, data, gate, now, time.Millisecond, &stdout, &stderr); code != 0 {
 		t.Fatalf("trust: %s", stderr.String())
@@ -177,7 +177,7 @@ func TestApprovalsEnrollStatusRevoke(t *testing.T) {
 	var hookOut, hookErr bytes.Buffer
 	payload := `{"hook_event_name":"PreToolUse","session_id":"s-1","tool_name":"Bash","tool_input":{"command":"git push --force origin feature"},"cwd":` + mustJSONString(t, repo) + `}`
 	runWithStdin([]string{"hook", "claude", "PreToolUse"}, strings.NewReader(payload), &hookOut, &hookErr)
-	if !strings.Contains(hookOut.String(), `"deny"`) || !strings.Contains(hookOut.String(), "phone approval: not offered (this opskit cannot check a phone's answer yet)") {
+	if !strings.Contains(hookOut.String(), `"deny"`) || !strings.Contains(hookOut.String(), "phone approval: not offered (the daemon has not reached the Cockpit for phone approval yet)") {
 		t.Fatalf("hook: %s", hookOut.String())
 	}
 	if _, err := os.Stat(approvals.InboxDir(data)); !os.IsNotExist(err) {
@@ -186,7 +186,7 @@ func TestApprovalsEnrollStatusRevoke(t *testing.T) {
 	if matches, _ := filepath.Glob(filepath.Join(home, "*", "override-remote.*")); len(matches) != 0 {
 		t.Fatalf("an override-remote file exists: %v", matches)
 	}
-	if s := status(); !strings.Contains(s, "Phone approval: present-inert (this opskit cannot check a phone's answer yet)") || !strings.Contains(s, "Enrolled phones: 1") {
+	if s := status(); !strings.Contains(s, "Phone approval: present-inert (the daemon has not reached the Cockpit for phone approval yet)") || !strings.Contains(s, "Enrolled phones: 1") {
 		t.Fatalf("status:\n%s", s)
 	}
 

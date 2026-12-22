@@ -1,6 +1,7 @@
 package approvals
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -10,6 +11,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/hive-controls/ops-kit/cockpitapi"
+	pk "github.com/hive-controls/ops-kit/internal/approvals/passkeytest"
 )
 
 var allStates = []string{"", StatePending, StateApproved, StateDenied, StateApplied, StateConsumed, StateExpired, StateRejected}
@@ -167,15 +171,32 @@ func TestStatusChain(t *testing.T) {
 	}
 }
 
+// armedTrust is a trust file's reading that StateOf, the one state function, gives armed: on, the force-push rule
+// listed and one usable passkey.
+func armedTrust(t *testing.T) Trust {
+	t.Helper()
+	raw, err := json.Marshal(credentialFor(pk.New(cockpitapi.ApprovalAlgES256), "phone"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := Trust{Present: true, Version: 1, Enabled: true, Rules: []string{"git-force-push"}, Credentials: []json.RawMessage{raw},
+		RequestTTL: DefaultRequestTTL, MaxPerHour: DefaultMaxPerHour}
+	if st, why := StateOf(tr, nil); st != StateArmed {
+		t.Fatalf("the armed trust is %s (%s)", st, why)
+	}
+	return tr
+}
+
+// The machine's state on top of an armed trust file: the limits file, the daemon's report and its age, the
+// Cockpit's hints, a verified answer. Each row has its own reason, and live needs a verified answer in the report.
 func TestStateOfMachine(t *testing.T) {
-	armed := func(Trust, error) (State, string) { return StateArmed, "" }
-	tr := Trust{Present: true}
+	tr := armedTrust(t)
 	// No limits file while phone approval is on: nothing is offered, and the reason says how a person clears it.
-	if st, why := StateOfMachine(t.TempDir(), tr, nil, testNow, armed); st != StatePresentInert || !strings.Contains(why, LimitsFileName+" is missing") || !strings.Contains(why, "opskit approvals trust") {
+	if st, why := StateOfMachine(t.TempDir(), tr, nil, testNow); st != StatePresentInert || !strings.Contains(why, LimitsFileName+" is missing") || !strings.Contains(why, "opskit approvals trust") {
 		t.Fatalf("no limits file: %s %s", st, why)
 	}
 	dir := armedDir(t)
-	if st, why := StateOfMachine(dir, tr, nil, testNow, armed); st != StatePresentInert || !strings.Contains(why, "has not reached the Cockpit") {
+	if st, why := StateOfMachine(dir, tr, nil, testNow); st != StatePresentInert || !strings.Contains(why, "has not reached the Cockpit") {
 		t.Fatalf("no report: %s %s", st, why)
 	}
 	write := func(ms MachineState) {
@@ -183,30 +204,46 @@ func TestStateOfMachine(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write(MachineState{PulledAt: testNow.Format(time.RFC3339), PollSeconds: 30})
-	if st, _ := StateOfMachine(dir, tr, nil, testNow.Add(59*time.Second), armed); st != StateArmed {
-		t.Fatalf("fresh: %s", st)
+	write(MachineState{PollSeconds: 30})
+	if st, why := StateOfMachine(dir, tr, nil, testNow); st != StatePresentInert || !strings.Contains(why, "has not reached the Cockpit") {
+		t.Fatalf("a report without a pull: %s %s", st, why)
 	}
-	if st, why := StateOfMachine(dir, tr, nil, testNow.Add(61*time.Second), armed); st != StatePresentInert || !strings.Contains(why, "since") {
+	write(MachineState{PulledAt: testNow.Format(time.RFC3339), PollSeconds: 30})
+	if st, why := StateOfMachine(dir, tr, nil, testNow.Add(59*time.Second)); st != StateArmed || why != "" {
+		t.Fatalf("fresh: %s (%s)", st, why)
+	}
+	if st, why := StateOfMachine(dir, tr, nil, testNow.Add(61*time.Second)); st != StatePresentInert || !strings.Contains(why, "since") {
 		t.Fatalf("stale: %s %s", st, why)
 	}
-	write(MachineState{PulledAt: testNow.Format(time.RFC3339), PollSeconds: 30, VerifiedAt: testNow.Format(time.RFC3339)})
-	if st, _ := StateOfMachine(dir, tr, nil, testNow, armed); st != StateLive {
-		t.Fatalf("verified: %s", st)
+	write(MachineState{PulledAt: testNow.Format(time.RFC3339), PollSeconds: 30, VerifiedAt: testNow.Add(-LiveWindow + time.Second).Format(time.RFC3339)})
+	if st, why := StateOfMachine(dir, tr, nil, testNow); st != StateLive || why != "" {
+		t.Fatalf("verified: %s (%s)", st, why)
+	}
+	write(MachineState{PulledAt: testNow.Format(time.RFC3339), PollSeconds: 30, VerifiedAt: testNow.Add(-LiveWindow - time.Second).Format(time.RFC3339)})
+	if st, _ := StateOfMachine(dir, tr, nil, testNow); st != StateArmed {
+		t.Fatalf("verified longer ago than the live window: %s", st)
 	}
 	write(MachineState{PulledAt: testNow.Format(time.RFC3339), PollSeconds: 30, Inert: "the Cockpit dropped the hints"})
-	if st, why := StateOfMachine(dir, tr, nil, testNow, armed); st != StatePresentInert || why != "the Cockpit dropped the hints" {
+	if st, why := StateOfMachine(dir, tr, nil, testNow); st != StatePresentInert || why != "the Cockpit dropped the hints" {
 		t.Fatalf("inert: %s %s", st, why)
 	}
-	// The shipped state function never gets this far: the switch is off.
-	if st, why := StateOfMachine(dir, Trust{Present: true, Enabled: true, Rules: []string{"git-force-push"}, Credentials: nil}, nil, testNow, nil); st != StatePresentInert || strings.Contains(why, "Cockpit") {
-		t.Fatalf("shipped: %s %s", st, why)
+	// A fresh report does not arm a trust file that StateOf does not arm: the trust file's reason stands.
+	write(MachineState{PulledAt: testNow.Format(time.RFC3339), PollSeconds: 30, VerifiedAt: testNow.Format(time.RFC3339)})
+	noPhone := tr
+	noPhone.Credentials = nil
+	if st, why := StateOfMachine(dir, noPhone, nil, testNow); st != StatePresentInert || !strings.Contains(why, "no phone is enrolled") {
+		t.Fatalf("no phone, a fresh report: %s %s", st, why)
+	}
+	noRule := tr
+	noRule.Rules = nil
+	if st, why := StateOfMachine(dir, noRule, nil, testNow); st != StatePresentInert || !strings.Contains(why, "no rule is listed") {
+		t.Fatalf("no rule, a fresh report: %s %s", st, why)
 	}
 	if err := os.WriteFile(MachineStatePath(dir), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if st, _ := StateOfMachine(dir, tr, nil, testNow, armed); st != StatePresentInert {
-		t.Fatalf("a broken report: %s", st)
+	if st, why := StateOfMachine(dir, tr, nil, testNow); st != StatePresentInert || !strings.Contains(why, "cannot be read") {
+		t.Fatalf("a broken report: %s %s", st, why)
 	}
 }
 
@@ -302,6 +339,45 @@ func TestRemoteTokenExpiresInTheHook(t *testing.T) {
 	}
 	if _, err := c.Check(raw, nil, exp); err == nil || !strings.Contains(err.Error(), notUsable) {
 		t.Fatalf("at the token's expiry: %v", err)
+	}
+}
+
+// Check compares the call's own digest with the record's, not only Lookup: a token read for one call never covers
+// another call, whatever names the token file. Each changed part of the call is refused at that comparison.
+func TestRemoteCheckComparesTheCallItself(t *testing.T) {
+	dir, over := t.TempDir(), t.TempDir()
+	rec := recordFixture(t, dir)
+	exp := testNow.Add(2 * time.Minute)
+	if _, err := Transition(dir, rec.RequestID, StatePending, StateApproved, testNow, nil); err != nil {
+		t.Fatal(err)
+	}
+	applied, err := Transition(dir, rec.RequestID, StateApproved, StateApplied, testNow, func(x *Request) error {
+		x.TokenExpiresAt = exp.UTC().Format(time.RFC3339)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteRemoteToken(over, applied.Request, exp, testNow); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(RemoteTokenPath(over, rec.RequestID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const notTheCall = "the call is not the call approved"
+	for name, change := range map[string]func(*CommandInput){
+		"command": func(c *CommandInput) { c.Command += " --force" },
+		"folder":  func(c *CommandInput) { c.Cwd += "/sub" },
+		"session": func(c *CommandInput) { c.SessionID += "-other" },
+		"harness": func(c *CommandInput) { c.Harness = "another" },
+	} {
+		call := applied.call()
+		change(&call)
+		c := RemoteChecker{DataDir: dir, MachineID: rec.MachineID, Call: call}
+		if _, err := c.Check(raw, nil, testNow); err == nil || !strings.Contains(err.Error(), notTheCall) {
+			t.Errorf("%s changed: %v, want %q", name, err, notTheCall)
+		}
 	}
 }
 

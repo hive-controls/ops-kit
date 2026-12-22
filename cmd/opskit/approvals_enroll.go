@@ -103,8 +103,8 @@ func runApprovalsEnroll(args []string, dataDir string, gate humanGate, now func(
 		return 1
 	}
 	t, terr := approvals.LoadTrust(dataDir)
-	state, why := approvals.StateOf(t, terr)
-	fmt.Fprintf(stdout, "\npinned passkey %q (%s, %s); phone approval is %s (%s)\n", cred.Label, cred.ShortID(), approvals.AlgName(cred.Alg), state, why)
+	state, why := approvals.StateOfMachine(dataDir, t, terr, now())
+	fmt.Fprintf(stdout, "\npinned passkey %q (%s, %s); phone approval is %s%s\n", cred.Label, cred.ShortID(), approvals.AlgName(cred.Alg), state, reasonSuffix(why))
 	return 0
 }
 

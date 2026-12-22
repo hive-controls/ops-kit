@@ -10,15 +10,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hive-controls/ops-kit/cockpitapi"
 	"github.com/hive-controls/ops-kit/internal/approvals"
+	pk "github.com/hive-controls/ops-kit/internal/approvals/passkeytest"
 	"github.com/hive-controls/ops-kit/internal/hookrt"
 	"github.com/hive-controls/ops-kit/internal/policy"
 	"github.com/hive-controls/ops-kit/internal/proctree"
 )
 
-// The opskit binary, on the best-prepared machine this version allows (phone approval on, a rule listed, a phone
-// enrolled, a machine id, no daemon sessions), still offers nothing: it says why, and writes no request.
-func TestShippedHookNeverWritesAnInbox(t *testing.T) {
+// The opskit binary's own hook command and status, on a machine prepared one step at a time: a request is written
+// only once every part is in place (on, a rule listed, a phone whose key can be checked, the limits file, a fresh
+// daemon report, a machine id), and only for a call on a measured shell: Antigravity's run_command, on Windows only.
+// Before that, every refusal says why nothing is offered and nothing is written; Claude and Gemini are never offered.
+func TestShippedHookOffersOnlyWithEveryPart(t *testing.T) {
 	home := t.TempDir()
 	cfg, data, repo := filepath.Join(home, "cfg"), filepath.Join(home, "data"), filepath.Join(home, "repo")
 	for _, d := range []string{cfg, data, repo} {
@@ -33,29 +37,98 @@ func TestShippedHookNeverWritesAnInbox(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cfg, "profile.yaml"), []byte("version: 1\ncockpit:\n  machine_id: machine-test\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	cwd := mustJSONString(t, repo)
+	calls := []struct{ harness, event, payload string }{
+		{"claude", "PreToolUse", `{"hook_event_name":"PreToolUse","session_id":"session-1","tool_name":"Bash","tool_input":{"command":"git push --force origin feature"},"cwd":` + cwd + `}`},
+		{"gemini", "BeforeTool", `{"hook_event_name":"BeforeTool","session_id":"session-1","tool_name":"run_shell_command","tool_input":{"command":"git push --force origin feature"},"cwd":` + cwd + `}`},
+		{"antigravity", "PreToolUse", `{"hookEventName":"PreToolUse","conversationId":"conversation-1","cwd":` + cwd + `,"toolCall":{"id":"t1","name":"run_command","args":{"CommandLine":"git push --force origin feature"}}}`},
+	}
+	const notMeasured = "phone approval: not offered (the shell that runs this call is not known for certain"
+	// hooks runs the three calls through the shipped hook command; want gives the line each must carry.
+	hooks := func(step string, want func(harness string) string) {
+		t.Helper()
+		for _, c := range calls {
+			var stdout, stderr bytes.Buffer
+			runWithStdin([]string{"hook", c.harness, c.event}, strings.NewReader(c.payload), &stdout, &stderr)
+			if !strings.Contains(stdout.String(), `"deny"`) || !strings.Contains(stdout.String(), want(c.harness)) {
+				t.Fatalf("%s, %s: %s, want %q", step, c.harness, stdout.String(), want(c.harness))
+			}
+		}
+	}
+	inbox := func() int {
+		entries, err := os.ReadDir(approvals.InboxDir(data))
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		return len(entries)
+	}
+	status := func(step, want string) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		if code := runWithStdin([]string{"approvals", "status"}, strings.NewReader(""), &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), want) {
+			t.Fatalf("%s: status %d: %s %s, want %q", step, code, stdout.String(), stderr.String(), want)
+		}
+	}
+	same := func(line string) func(string) string { return func(string) string { return line } }
+
+	// 1. A trust file, on, with a rule and an entry that names a phone but holds no key this opskit can check.
 	trust := `{"version":1,"enabled":true,"rules":["git-force-push"],"credentials":[{"id":"cGhvbmUtMQ"}]}`
 	if err := os.WriteFile(approvals.TrustPath(data), []byte(trust), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cwd := mustJSONString(t, repo)
-	for _, c := range []struct{ harness, event, payload string }{
-		{"claude", "PreToolUse", `{"hook_event_name":"PreToolUse","session_id":"s-1","tool_name":"Bash","tool_input":{"command":"git push --force origin feature"},"cwd":` + cwd + `}`},
-		{"gemini", "BeforeTool", `{"hook_event_name":"BeforeTool","session_id":"s-1","tool_name":"run_shell_command","tool_input":{"command":"git push --force origin feature"},"cwd":` + cwd + `}`},
-		{"antigravity", "PreToolUse", `{"hookEventName":"PreToolUse","conversationId":"c-1","cwd":` + cwd + `,"toolCall":{"id":"t1","name":"run_command","args":{"CommandLine":"git push --force origin feature"}}}`},
-	} {
-		var stdout, stderr bytes.Buffer
-		runWithStdin([]string{"hook", c.harness, c.event}, strings.NewReader(c.payload), &stdout, &stderr)
-		if !strings.Contains(stdout.String(), `"deny"`) || !strings.Contains(stdout.String(), "phone approval: not offered (this opskit cannot check a phone's answer yet)") {
-			t.Fatalf("%s: %s", c.harness, stdout.String())
-		}
-	}
+	hooks("no usable phone", same("phone approval: not offered (no phone is enrolled on this machine)"))
 	if _, err := os.Stat(approvals.Dir(data)); !os.IsNotExist(err) {
-		t.Fatalf("the shipped binary made the approvals folder (%v)", err)
+		t.Fatalf("the hook made the approvals folder with no usable phone (%v)", err)
 	}
-	var stdout, stderr bytes.Buffer
-	if code := runWithStdin([]string{"approvals", "status"}, strings.NewReader(""), &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "Phone approval: present-inert (this opskit cannot check a phone's answer yet)") {
-		t.Fatalf("status %d: %s %s", code, stdout.String(), stderr.String())
+	status("no usable phone", "Phone approval: present-inert (no phone is enrolled on this machine)")
+
+	// 2. Switched on as a person does (the limits file is written), a real passkey pinned: no daemon report yet.
+	if err := os.Remove(approvals.TrustPath(data)); err != nil {
+		t.Fatal(err)
 	}
+	if _, err := approvals.WriteTrust(data, approvals.TrustEdit{Enabled: true, Rules: []string{"git-force-push"}}, "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	k := pk.New(cockpitapi.ApprovalAlgES256)
+	cur, err := approvals.LoadTrust(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := approvals.PinCredential(data, approvals.Credential{
+		ID: pk.B64(k.ID), Label: "test phone", Alg: k.Alg, PublicKeySPKI: pk.B64(k.SPKI), RPID: "cockpit.example.test", Origin: "https://cockpit.example.test",
+		EnrolledAt: time.Now().UTC().Format(time.RFC3339), EnrolmentID: strings.Repeat("e", 32), Transports: []string{},
+		Flags: approvals.AuthFlags{UserPresent: true, UserVerified: true},
+	}, cur.SHA256, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	const noReport = "the daemon has not reached the Cockpit for phone approval yet"
+	hooks("no daemon report", same("phone approval: not offered ("+noReport+")"))
+	if n := inbox(); n != 0 {
+		t.Fatalf("no daemon report: %d inbox files", n)
+	}
+	status("no daemon report", "Phone approval: present-inert ("+noReport+")")
+
+	// 3. The daemon reached the Cockpit just now: armed. Only the measured shell is offered.
+	if err := approvals.UpdateMachineState(data, time.Now(), func(ms *approvals.MachineState) {
+		ms.PulledAt, ms.PollSeconds = time.Now().UTC().Format(time.RFC3339), 3600
+	}); err != nil {
+		t.Fatal(err)
+	}
+	measured := runtime.GOOS == "windows"
+	hooks("armed", func(harness string) string {
+		if harness == "antigravity" && measured {
+			return "phone approval: request "
+		}
+		return notMeasured
+	})
+	want := 0
+	if measured {
+		want = 1
+	}
+	if n := inbox(); n != want {
+		t.Fatalf("armed on %s: %d inbox files, want %d", runtime.GOOS, n, want)
+	}
+	status("armed", "Phone approval: armed\n")
 }
 
 func agentAncestry() ([]proctree.Ancestor, error) {
@@ -159,7 +232,7 @@ func TestApprovalsVerbs(t *testing.T) {
 	if code := runApprovals(nil, strings.NewReader(""), &stdout, &stderr); code != 2 {
 		t.Fatalf("no verb: %d", code)
 	}
-	if code := runApprovals([]string{"--help"}, strings.NewReader(""), &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "never armed") {
+	if code := runApprovals([]string{"--help"}, strings.NewReader(""), &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "status says\nwhich part is missing") {
 		t.Fatalf("help: %d %s", code, stdout.String())
 	}
 	data := t.TempDir()

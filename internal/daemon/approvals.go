@@ -36,7 +36,6 @@ const (
 type approvalsLoop struct {
 	mu            sync.Mutex // one pass at a time in this daemon
 	derive        approvals.DeriveFunc
-	state         approvals.StateFunc
 	beforeCounter func()
 	overridesDir  string
 	tick          time.Duration
@@ -69,7 +68,7 @@ func newApprovalsLoop(opts Options, homeDir string) *approvalsLoop {
 		tick = approvalsTick
 	}
 	return &approvalsLoop{
-		derive: opts.ApprovalsDerive, state: opts.ApprovalsState, beforeCounter: opts.ApprovalsBeforeCounter,
+		derive: opts.ApprovalsDerive, beforeCounter: opts.ApprovalsBeforeCounter,
 		overridesDir: over, tick: tick, wake: make(chan struct{}, 1),
 		retryAt: map[string]time.Time{}, backoff: map[string]time.Duration{},
 	}
@@ -105,13 +104,6 @@ func (d *Daemon) runApprovalsLoop(ctx context.Context) {
 	}
 }
 
-func (a *approvalsLoop) stateOf(t approvals.Trust, err error) (approvals.State, string) {
-	if a.state != nil {
-		return a.state(t, err)
-	}
-	return approvals.StateOf(t, err)
-}
-
 // RunApprovalsPass runs one pass: the intake of the inbox, the expiry sweep, the uploads due, the status reports
 // due, the pull when due, and the prune. It does nothing at all without a trust file, and nothing but read the
 // trust file while phone approval is not armed. Before it touches anything it checks its folders once
@@ -134,7 +126,7 @@ func (d *Daemon) RunApprovalsPass(ctx context.Context) {
 		return
 	}
 	t, terr := approvals.LoadTrust(d.dataDir)
-	st, _ := a.stateOf(t, terr)
+	st, _ := approvals.StateOf(t, terr)
 	if terr != nil || (st != approvals.StateArmed && st != approvals.StateLive) {
 		return
 	}
@@ -549,7 +541,7 @@ func (d *Daemon) actOn(ap cockpitapi.Approval, now time.Time) bool {
 		}
 		res, err := approvals.ApplyApproval(approvals.ApplyOptions{
 			DataDir: d.dataDir, MachineID: d.machineID, OverridesDir: d.approvals.overridesDir, Assertion: *ap.Assertion,
-			Now: d.now, State: d.approvals.state, BeforeCounter: d.approvals.beforeCounter,
+			Now: d.now, BeforeCounter: d.approvals.beforeCounter,
 		}, id)
 		switch {
 		case errors.Is(err, approvals.ErrNotPending):

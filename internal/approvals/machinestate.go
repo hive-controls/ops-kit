@@ -100,19 +100,20 @@ func MarkVerified(dataDir string, now time.Time) error {
 	return UpdateMachineState(dataDir, now, func(ms *MachineState) { ms.VerifiedAt = now.UTC().Format(time.RFC3339) })
 }
 
-// StateOfMachine is the honest state: base (StateOf in the shipped binary) for the trust file, then, when that is
-// armed, the daemon's report: present-inert while there is none, while it is stale or while the Cockpit dropped the
-// 1.10 fields; live when an answer was verified within LiveWindow. It checks the approvals folders only; the hook,
-// which also reads the overrides folder, uses StateOfMachineWith.
-func StateOfMachine(dataDir string, t Trust, loadErr error, now time.Time, base StateFunc) (State, string) {
-	return StateOfMachineWith(dataDir, "", t, loadErr, now, base)
+// StateOfMachine is the honest state: StateOf for the trust file, then, when that is armed, the approvals folders,
+// the limits file and the daemon's report: present-inert while a folder is not a plain folder, while the limits
+// file is missing or unusable, while there is no report, while it is stale or while the Cockpit dropped the 1.10
+// fields; live when the report says an answer was verified within LiveWindow. It checks the approvals folders only;
+// the hook, which also reads the overrides folder, uses StateOfMachineWith.
+func StateOfMachine(dataDir string, t Trust, loadErr error, now time.Time) (State, string) {
+	return StateOfMachineWith(dataDir, "", t, loadErr, now)
 }
 
 // StateOfMachineWith is StateOfMachine that also checks the overrides folder overridesDir ("" for none) with
 // FolderProblem (review S-5): while it is not a plain folder the state is present-inert, as the daemon's pass will
 // make it, so the hook prints no offer in the meantime.
-func StateOfMachineWith(dataDir, overridesDir string, t Trust, loadErr error, now time.Time, base StateFunc) (State, string) {
-	st, why := stateFn(base)(t, loadErr)
+func StateOfMachineWith(dataDir, overridesDir string, t Trust, loadErr error, now time.Time) (State, string) {
+	st, why := StateOf(t, loadErr)
 	if st != StateArmed && st != StateLive {
 		return st, why
 	}

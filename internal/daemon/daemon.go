@@ -83,9 +83,8 @@ type Options struct {
 	// ApprovalsDerive is the hook's own reading of a call (hookrt.Rederive), for the intake of the phone-approval
 	// inbox. Nil turns the daemon's phone-approval side off.
 	ApprovalsDerive approvals.DeriveFunc
-	// ApprovalsState replaces approvals.StateOf; ApprovalsBeforeCounter runs before the counter write-back;
-	// ApprovalsTick replaces the one-second pass interval. Test seams: the opskit binary never sets them.
-	ApprovalsState         approvals.StateFunc
+	// ApprovalsBeforeCounter runs before the counter write-back; ApprovalsTick replaces the one-second pass interval.
+	// Test seams for timing only (they decide nothing): the opskit binary never sets them.
 	ApprovalsBeforeCounter func()
 	ApprovalsTick          time.Duration
 }

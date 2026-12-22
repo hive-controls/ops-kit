@@ -21,12 +21,9 @@ const (
 	StateLive         State = "live"
 )
 
-// verifierBuilt is false in this version: no code verifies a phone's answer or uploads a request yet, so the state
-// is never armed and the hook never writes a request. The slice that adds the verifier and the daemon side replaces
-// it with the daemon's own report.
-const verifierBuilt = false
-
-// StateOf is the state a trust file (as LoadTrust returned it) gives, and the reason when it is not armed.
+// StateOf is the state a trust file (as LoadTrust returned it) gives, and the reason when it is not armed: armed
+// needs a trust file that loads, is switched on, lists at least one rule and names at least one usable passkey.
+// StateOfMachine adds what the daemon reports (it reached the Cockpit lately; a verified answer makes it live).
 func StateOf(t Trust, loadErr error) (State, string) {
 	switch {
 	case loadErr != nil:
@@ -40,8 +37,6 @@ func StateOf(t Trust, loadErr error) (State, string) {
 	case len(t.UsableCredentials()) == 0:
 		// Only a readable, unrevoked passkey whose id is in the file once counts (ruling 11).
 		return StatePresentInert, "no phone is enrolled on this machine"
-	case !verifierBuilt:
-		return StatePresentInert, "this opskit cannot check a phone's answer yet"
 	}
 	return StateArmed, ""
 }

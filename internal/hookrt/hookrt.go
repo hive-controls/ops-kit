@@ -50,12 +50,6 @@ type Options struct {
 	SessionStartContext func(ctx context.Context, repoRoot string) string
 	CockpitHTTPClient   *http.Client
 	SelfHealStartFunc   func(bin string, args []string) error
-	// ApprovalsInput lets a test change what the phone-approval checks see (for example force the state to armed,
-	// which no shipped code path can reach yet). The opskit binary never sets it.
-	ApprovalsInput func(*approvals.Input)
-	// ApprovalsState replaces approvals.StateOf, for a test that arms phone approval end to end (the switch,
-	// verifierBuilt, stays off in the binary). The opskit binary never sets it.
-	ApprovalsState approvals.StateFunc
 	// DialectGOOS is a test seam; the opskit binary never sets it. When set, it chooses which operating system's
 	// row of the measured dialect table (DialectFor, ShellMeasured) the hook and its re-derivation for the daemon
 	// (Rederive) read, in place of the resolver's GOOS. It changes nothing else: paths, the machine id, the trust
@@ -212,7 +206,7 @@ func Run(opts Options, stdin io.Reader, stdout, stderr io.Writer) (code int) {
 	if _, ok := decision.Denied(); ok {
 		// A refusal a phone approval may cover: only then, and only with a trust file, is a remote token read
 		// (Decide again with Request.Remote). Without a trust file nothing more is read and the refusal stays as is.
-		if remote := remoteChecker(opts, res, cfgCache, dataDir, overridesDir, harnessName, payload, cwd, repoRoot); remote != nil {
+		if remote := remoteChecker(res, cfgCache, dataDir, overridesDir, harnessName, payload, cwd, repoRoot, now); remote != nil {
 			decision = policy.Decide(policy.Request{
 				ToolName:     payload.ToolName,
 				Command:      payload.Command,
@@ -704,8 +698,8 @@ func withLine(reason, line string) string {
 // refusal into anything else. The state also checks the overrides folder the hook reads tokens from (review S-5).
 func phoneApprovalLine(opts Options, res paths.Resolver, cache *hookConfigCache, dataDir, overridesDir, harnessName string, dialect policy.Dialect, payload parsedHookPayload, cwd, repoRoot string, decision policy.Decision, now func() time.Time) string {
 	trust, terr := approvals.LoadTrust(dataDir)
-	state, why := approvals.StateOfMachineWith(dataDir, overridesDir, trust, terr, now(), opts.ApprovalsState)
-	if state == approvals.StateAbsent && opts.ApprovalsInput == nil {
+	state, why := approvals.StateOfMachineWith(dataDir, overridesDir, trust, terr, now())
+	if state == approvals.StateAbsent {
 		return ""
 	}
 	in := approvals.Input{
@@ -714,11 +708,8 @@ func phoneApprovalLine(opts Options, res paths.Resolver, cache *hookConfigCache,
 		Harness: harnessName, SessionID: payload.SessionID, Now: now(),
 		ShellMeasured: ShellMeasured(harnessName, payload.ToolName, dialectOS(opts, res)),
 	}
-	if state == approvals.StateArmed || state == approvals.StateLive || opts.ApprovalsInput != nil {
+	if state == approvals.StateArmed || state == approvals.StateLive {
 		in.MachineID, in.DaemonSession = machineFacts(res, cache)
-	}
-	if opts.ApprovalsInput != nil {
-		opts.ApprovalsInput(&in)
 	}
 	return approvals.Line(in, approvals.Offer(dataDir, in))
 }
@@ -743,39 +734,21 @@ func machineFacts(res paths.Resolver, cache *hookConfigCache) (machineID string,
 	return strings.TrimSpace(cfg.MachineID), daemonSession
 }
 
-// hookState is the state function the hook uses: approvals.StateOf, or the test's, then the test's ApprovalsInput
-// change of the state.
-func hookState(opts Options) approvals.StateFunc {
-	base := opts.ApprovalsState
-	if base == nil {
-		base = approvals.StateOf
-	}
-	if opts.ApprovalsInput == nil {
-		return base
-	}
-	return func(t approvals.Trust, err error) (approvals.State, string) {
-		st, why := base(t, err)
-		in := approvals.Input{State: st, StateReason: why, Trust: t}
-		opts.ApprovalsInput(&in)
-		return in.State, in.StateReason
-	}
-}
-
 // remoteChecker is the check of phone-approval tokens for this call, or nil when this machine has no trust file or
 // phone approval is not armed: then no remote token is read. A token is checked against the trust file alone (not
-// the daemon's report), so a moment without the Cockpit does not stop an approved retry.
-func remoteChecker(opts Options, res paths.Resolver, cache *hookConfigCache, dataDir, overridesDir, harnessName string, payload parsedHookPayload, cwd, repoRoot string) *policy.RemoteTokens {
+// the daemon's report), so a moment without the Cockpit does not stop an approved retry. It reads the hook's own
+// clock, now, as the phone line does.
+func remoteChecker(res paths.Resolver, cache *hookConfigCache, dataDir, overridesDir, harnessName string, payload parsedHookPayload, cwd, repoRoot string, now func() time.Time) *policy.RemoteTokens {
 	trust, terr := approvals.LoadTrust(dataDir)
 	if terr == nil && !trust.Present {
 		return nil
 	}
-	state := hookState(opts)
-	if st, _ := state(trust, terr); st != approvals.StateArmed && st != approvals.StateLive {
+	if st, _ := approvals.StateOf(trust, terr); st != approvals.StateArmed && st != approvals.StateLive {
 		return nil
 	}
 	machineID, _ := machineFacts(res, cache)
 	var rt policy.RemoteTokens = approvals.RemoteChecker{
-		DataDir: dataDir, MachineID: machineID, State: state, OverridesDir: overridesDir,
+		DataDir: dataDir, MachineID: machineID, OverridesDir: overridesDir, Now: now,
 		Call: approvals.CommandInput{Tool: payload.ToolName, Command: payload.Command, Paths: payload.Paths, Cwd: cwd, RepoRoot: repoRoot, Harness: harnessName, SessionID: payload.SessionID},
 	}
 	return &rt

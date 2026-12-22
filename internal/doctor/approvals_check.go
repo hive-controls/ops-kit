@@ -23,10 +23,14 @@ func NewApprovalsCheck(adapters []harness.HarnessAdapter, target harness.Target,
 	}}
 }
 
+// weakerThanTerminal is said wherever phone approval is armed or live (ADR-0008, threat model): a Cockpit that
+// is taken over can show a person false text for a pending request, which a terminal override cannot.
+const weakerThanTerminal = "a phone approval is weaker than a terminal override: a Cockpit that is taken over can show false text for a pending request (SECURITY.md)"
+
 func runApprovalsCheck(ctx context.Context, adapters []harness.HarnessAdapter, target harness.Target, dataDir string) CheckResult {
 	res := CheckResult{ID: "approvals", Name: "Phone Approval"}
 	t, err := approvals.LoadTrust(dataDir)
-	state, why := approvals.StateOfMachine(dataDir, t, err, time.Now(), nil)
+	state, why := approvals.StateOfMachine(dataDir, t, err, time.Now())
 	goos := target.Paths.GOOS
 	if goos == "" {
 		goos = runtime.GOOS
@@ -86,6 +90,9 @@ func runApprovalsCheck(ctx context.Context, adapters []harness.HarnessAdapter, t
 		msg += "; " + phoneSummary
 	}
 	msg += "; " + shells
+	if state == approvals.StateArmed || state == approvals.StateLive {
+		msg += "; " + weakerThanTerminal
+	}
 	if len(notInstalled) > 0 {
 		msg += fmt.Sprintf("; absent for %s (opskit's PreToolUse hook is not installed)", strings.Join(notInstalled, ", "))
 	}
