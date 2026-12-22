@@ -1,11 +1,11 @@
 package main
 
 import (
-	"bufio"
 	"fmt"
 	"io"
 	"strings"
 
+	"github.com/hive-controls/ops-kit/internal/approvals"
 	"github.com/hive-controls/ops-kit/internal/proctree"
 )
 
@@ -72,10 +72,13 @@ func (g humanGate) ask(cmdName, heading string, lines []string, doIt, refused st
 
 // typedYes shows prompt and is true only when the person then types "yes" on the terminal.
 func (g humanGate) typedYes(prompt string, stderr io.Writer) bool {
+	return strings.TrimSpace(g.typed(prompt, stderr)) == "yes"
+}
+
+// typed shows prompt and returns the one line the person then types, or "" at the end of input. It reads that line
+// alone (approvals.ReadLine), so a command that asks more than once on the same terminal never loses an answer.
+func (g humanGate) typed(prompt string, stderr io.Writer) string {
 	fmt.Fprint(stderr, prompt)
-	answer := ""
-	if g.answers != nil {
-		answer, _ = bufio.NewReader(g.answers).ReadString('\n')
-	}
-	return strings.TrimSpace(answer) == "yes"
+	answer, _ := approvals.ReadLine(g.answers)
+	return answer
 }

@@ -345,12 +345,12 @@ func Enrol(ctx context.Context, o EnrolOptions) (Credential, error) {
 	say(o.Out, "Enrol only right after checking the Cockpit you enrol against: a Cockpit that was taken over now could register its own key.\n")
 
 	say(o.Out, "Type the 8-character code the page shows: ")
-	code, err := readLine(o.Terminal)
+	code, err := ReadLine(o.Terminal)
 	if err != nil || subtle.ConstantTimeCompare([]byte(typedCode(code)), []byte(EnrolmentCode(s.RegChallenge, spki))) != 1 {
 		return Credential{}, fmt.Errorf("the code does not match the page's; %w", ErrNotPinned)
 	}
 	say(o.Out, "The page shows the key's fingerprint. This machine computed:\n  %s\nIf the page shows exactly this, type yes to pin the passkey: ", KeyFingerprint(spki))
-	answer, err := readLine(o.Terminal)
+	answer, err := ReadLine(o.Terminal)
 	if err != nil || strings.TrimSpace(answer) != "yes" {
 		return Credential{}, fmt.Errorf("not confirmed; %w", ErrNotPinned)
 	}
@@ -373,11 +373,22 @@ func say(w io.Writer, format string, args ...any) {
 	}
 }
 
-// maxAnswerBytes bounds one typed answer.
-const maxAnswerBytes = 256
+// maxAnswerBytes bounds one typed answer. maxDropReads bounds how many reads ReadLine spends dropping the rest of an
+// answer that is too long: 64 KiB of a line, far past anything a person types or pastes as an answer.
+const (
+	maxAnswerBytes = 256
+	maxDropReads   = 64 << 10
+)
 
-// readLine reads one typed line a byte at a time, so it never takes bytes that belong to the next answer.
-func readLine(r io.Reader) (string, error) {
+// ErrAnswerTooLong is ReadLine's error for a line longer than an answer may be.
+var ErrAnswerTooLong = errors.New("the answer is too long")
+
+// ReadLine reads one typed line a byte at a time, so it never takes bytes that belong to the next answer. A line
+// longer than maxAnswerBytes is refused (ErrAnswerTooLong), and the rest of it is read and dropped up to its newline
+// or the end of input, so no part of a refused answer is left for a later prompt or, after opskit exits, for the
+// shell. The drop stops after maxDropReads reads: input that has no newline by then is left where it is, and the
+// answer is refused all the same.
+func ReadLine(r io.Reader) (string, error) {
 	if r == nil {
 		return "", io.EOF
 	}
@@ -398,5 +409,11 @@ func readLine(r io.Reader) (string, error) {
 			return "", err
 		}
 	}
-	return "", errors.New("the answer is too long")
+	for range maxDropReads {
+		n, err := r.Read(b)
+		if n == 1 && b[0] == '\n' || err != nil {
+			break
+		}
+	}
+	return "", ErrAnswerTooLong
 }
