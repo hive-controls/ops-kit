@@ -69,9 +69,9 @@ func TestStateArmedOnlyWithEveryPart(t *testing.T) {
 		{"on, a rule, no phone", `{"version":1,"enabled":true,"rules":["git-force-push"]}`, StatePresentInert, "no phone is enrolled"},
 		{"on, a rule, the phone revoked", `{"version":1,"enabled":true,"rules":["git-force-push"],"credentials":[` + credentialJSON(t, revoked) + `]}`, StatePresentInert, "no phone is enrolled"},
 		{"on, a rule, the phone twice", `{"version":1,"enabled":true,"rules":["git-force-push"],"credentials":[` + phone + `,` + phone + `]}`, StatePresentInert, "no phone is enrolled"},
-		{"on, a rule, a phone without a key", `{"version":1,"enabled":true,"rules":["git-force-push"],"credentials":[` + credentialJSON(t, noKey) + `]}`, StatePresentInert, "no phone is enrolled"},
-		{"on, a rule, a phone whose key is not its algorithm's", `{"version":1,"enabled":true,"rules":["git-force-push"],"credentials":[` + credentialJSON(t, wrongAlg) + `]}`, StatePresentInert, "no phone is enrolled"},
-		{"on, a rule, an id and an algorithm only", `{"version":1,"enabled":true,"rules":["git-force-push"],"credentials":[{"id":"eA","alg":-7}]}`, StatePresentInert, "no phone is enrolled"},
+		{"on, a rule, a phone without a key", `{"version":1,"enabled":true,"rules":["git-force-push"],"credentials":[` + credentialJSON(t, noKey) + `]}`, StatePresentInert, "no enrolled phone has a key this opskit can check"},
+		{"on, a rule, a phone whose key is not its algorithm's", `{"version":1,"enabled":true,"rules":["git-force-push"],"credentials":[` + credentialJSON(t, wrongAlg) + `]}`, StatePresentInert, "no enrolled phone has a key this opskit can check"},
+		{"on, a rule, an id and an algorithm only", `{"version":1,"enabled":true,"rules":["git-force-push"],"credentials":[{"id":"eA","alg":-7}]}`, StatePresentInert, "no enrolled phone has a key this opskit can check"},
 		{"on, a rule, a phone", `{"version":1,"enabled":true,"rules":["git-force-push"],"credentials":[` + phone + `]}`, StateArmed, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {

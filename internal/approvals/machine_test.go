@@ -14,6 +14,7 @@ import (
 
 	"github.com/hive-controls/ops-kit/cockpitapi"
 	pk "github.com/hive-controls/ops-kit/internal/approvals/passkeytest"
+	"github.com/hive-controls/ops-kit/internal/shells"
 )
 
 var allStates = []string{"", StatePending, StateApproved, StateDenied, StateApplied, StateConsumed, StateExpired, StateRejected}
@@ -192,11 +193,11 @@ func armedTrust(t *testing.T) Trust {
 func TestStateOfMachine(t *testing.T) {
 	tr := armedTrust(t)
 	// No limits file while phone approval is on: nothing is offered, and the reason says how a person clears it.
-	if st, why := StateOfMachine(t.TempDir(), tr, nil, testNow); st != StatePresentInert || !strings.Contains(why, LimitsFileName+" is missing") || !strings.Contains(why, "opskit approvals trust") {
+	if st, why := StateOfMachine(t.TempDir(), tr, nil, "windows", testNow); st != StatePresentInert || !strings.Contains(why, LimitsFileName+" is missing") || !strings.Contains(why, "opskit approvals trust") {
 		t.Fatalf("no limits file: %s %s", st, why)
 	}
 	dir := armedDir(t)
-	if st, why := StateOfMachine(dir, tr, nil, testNow); st != StatePresentInert || !strings.Contains(why, "has not reached the Cockpit") {
+	if st, why := StateOfMachine(dir, tr, nil, "windows", testNow); st != StatePresentInert || !strings.Contains(why, "has not reached the Cockpit") {
 		t.Fatalf("no report: %s %s", st, why)
 	}
 	write := func(ms MachineState) {
@@ -205,45 +206,96 @@ func TestStateOfMachine(t *testing.T) {
 		}
 	}
 	write(MachineState{PollSeconds: 30})
-	if st, why := StateOfMachine(dir, tr, nil, testNow); st != StatePresentInert || !strings.Contains(why, "has not reached the Cockpit") {
+	if st, why := StateOfMachine(dir, tr, nil, "windows", testNow); st != StatePresentInert || !strings.Contains(why, "has not reached the Cockpit") {
 		t.Fatalf("a report without a pull: %s %s", st, why)
 	}
 	write(MachineState{PulledAt: testNow.Format(time.RFC3339), PollSeconds: 30})
-	if st, why := StateOfMachine(dir, tr, nil, testNow.Add(59*time.Second)); st != StateArmed || why != "" {
+	if st, why := StateOfMachine(dir, tr, nil, "windows", testNow.Add(59*time.Second)); st != StateArmed || why != "" {
 		t.Fatalf("fresh: %s (%s)", st, why)
 	}
-	if st, why := StateOfMachine(dir, tr, nil, testNow.Add(61*time.Second)); st != StatePresentInert || !strings.Contains(why, "since") {
+	if st, why := StateOfMachine(dir, tr, nil, "windows", testNow.Add(61*time.Second)); st != StatePresentInert || !strings.Contains(why, "since") {
 		t.Fatalf("stale: %s %s", st, why)
 	}
 	write(MachineState{PulledAt: testNow.Format(time.RFC3339), PollSeconds: 30, VerifiedAt: testNow.Add(-LiveWindow + time.Second).Format(time.RFC3339)})
-	if st, why := StateOfMachine(dir, tr, nil, testNow); st != StateLive || why != "" {
+	if st, why := StateOfMachine(dir, tr, nil, "windows", testNow); st != StateLive || why != "" {
 		t.Fatalf("verified: %s (%s)", st, why)
 	}
 	write(MachineState{PulledAt: testNow.Format(time.RFC3339), PollSeconds: 30, VerifiedAt: testNow.Add(-LiveWindow - time.Second).Format(time.RFC3339)})
-	if st, _ := StateOfMachine(dir, tr, nil, testNow); st != StateArmed {
+	if st, _ := StateOfMachine(dir, tr, nil, "windows", testNow); st != StateArmed {
 		t.Fatalf("verified longer ago than the live window: %s", st)
 	}
 	write(MachineState{PulledAt: testNow.Format(time.RFC3339), PollSeconds: 30, Inert: "the Cockpit dropped the hints"})
-	if st, why := StateOfMachine(dir, tr, nil, testNow); st != StatePresentInert || why != "the Cockpit dropped the hints" {
+	if st, why := StateOfMachine(dir, tr, nil, "windows", testNow); st != StatePresentInert || why != "the Cockpit dropped the hints" {
 		t.Fatalf("inert: %s %s", st, why)
 	}
 	// A fresh report does not arm a trust file that StateOf does not arm: the trust file's reason stands.
 	write(MachineState{PulledAt: testNow.Format(time.RFC3339), PollSeconds: 30, VerifiedAt: testNow.Format(time.RFC3339)})
 	noPhone := tr
 	noPhone.Credentials = nil
-	if st, why := StateOfMachine(dir, noPhone, nil, testNow); st != StatePresentInert || !strings.Contains(why, "no phone is enrolled") {
+	if st, why := StateOfMachine(dir, noPhone, nil, "windows", testNow); st != StatePresentInert || !strings.Contains(why, "no phone is enrolled") {
 		t.Fatalf("no phone, a fresh report: %s %s", st, why)
 	}
 	noRule := tr
 	noRule.Rules = nil
-	if st, why := StateOfMachine(dir, noRule, nil, testNow); st != StatePresentInert || !strings.Contains(why, "no rule is listed") {
+	if st, why := StateOfMachine(dir, noRule, nil, "windows", testNow); st != StatePresentInert || !strings.Contains(why, "no rule is listed") {
 		t.Fatalf("no rule, a fresh report: %s %s", st, why)
+	}
+	// The host (review M1): on an OS where no harness's shell is measured nothing can ever be offered, so a machine
+	// with every other part in place is present-inert there, with the shell line's own words; on Windows, where
+	// Antigravity's run_command is measured, the same files are live. Every row runs on every runner.
+	for _, c := range []struct {
+		goos string
+		want State
+	}{{"linux", StatePresentInert}, {"darwin", StatePresentInert}, {"windows", StateLive}} {
+		st, why := StateOfMachine(dir, tr, nil, c.goos, testNow)
+		if st != c.want {
+			t.Errorf("%s, every part in place: %s (%s), want %s", c.goos, st, why, c.want)
+		}
+		if c.want == StatePresentInert && (why != shells.PhoneApprovalShellLine(c.goos) || !strings.Contains(why, "no harness's shell is measured on "+c.goos)) {
+			t.Errorf("%s: the reason %q is not the shell line", c.goos, why)
+		}
+	}
+	// A report dated later than this machine's clock (review M4): a clock that stepped back, or a written file. It
+	// keeps nothing armed, and a verified answer from the future never makes the state live.
+	write(MachineState{PulledAt: testNow.Add(time.Hour).Format(time.RFC3339), PollSeconds: 30})
+	if st, why := StateOfMachine(dir, tr, nil, "windows", testNow); st != StatePresentInert || why != "the daemon's report is dated later than this machine's clock" {
+		t.Errorf("a pull dated an hour ahead: %s (%s)", st, why)
+	}
+	write(MachineState{PulledAt: testNow.Format(time.RFC3339), PollSeconds: 30, VerifiedAt: testNow.Add(365 * 24 * time.Hour).Format(time.RFC3339)})
+	if st, why := StateOfMachine(dir, tr, nil, "windows", testNow); st != StateArmed || why != "" {
+		t.Errorf("an answer verified a year ahead: %s (%s), want armed", st, why)
+	}
+	// A poll interval longer than the daemon can be configured to is judged by the longest one it can.
+	write(MachineState{PulledAt: testNow.Format(time.RFC3339), PollSeconds: 1 << 30})
+	if st, why := StateOfMachine(dir, tr, nil, "windows", testNow.Add(2*MaxReportPollSeconds*time.Second+time.Second)); st != StatePresentInert || !strings.Contains(why, "since") {
+		t.Errorf("a report naming a poll of 2^30 s, read just past twice the longest poll: %s (%s)", st, why)
 	}
 	if err := os.WriteFile(MachineStatePath(dir), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if st, why := StateOfMachine(dir, tr, nil, testNow); st != StatePresentInert || !strings.Contains(why, "cannot be read") {
+	if st, why := StateOfMachine(dir, tr, nil, "windows", testNow); st != StatePresentInert || !strings.Contains(why, "cannot be read") {
 		t.Fatalf("a broken report: %s %s", st, why)
+	}
+}
+
+// MaxReportPollSeconds is the profile's own bound on daemon.poll_seconds, read from the schema that holds it.
+func TestMaxReportPollSecondsIsTheProfileBound(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "schema", "profile.schema.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schema struct {
+		Properties map[string]struct {
+			Properties map[string]struct {
+				Maximum int `json:"maximum"`
+			} `json:"properties"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(raw, &schema); err != nil {
+		t.Fatal(err)
+	}
+	if got := schema.Properties["daemon"].Properties["poll_seconds"].Maximum; got != MaxReportPollSeconds {
+		t.Fatalf("profile.schema.json daemon.poll_seconds maximum is %d, MaxReportPollSeconds is %d", got, MaxReportPollSeconds)
 	}
 }
 

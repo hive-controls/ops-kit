@@ -378,7 +378,7 @@ func BuildUpload(r Request, t Trust) (json.RawMessage, error) {
 func (t Trust) UsableCredentials() []Credential {
 	var out []Credential
 	for _, e := range t.CredentialEntries() {
-		if e.Err == nil && !e.Duplicate && !e.Credential.Revoked() && keyReadable(e.Credential) {
+		if e.Err == nil && !e.Duplicate && !e.Credential.Revoked() && KeyReadable(e.Credential) {
 			out = append(out, e.Credential)
 		}
 	}
@@ -386,8 +386,9 @@ func (t Trust) UsableCredentials() []Credential {
 	return out
 }
 
-// keyReadable reports whether c's public key is one the answer check reads for c's algorithm (parsePublicKey).
-func keyReadable(c Credential) bool {
+// KeyReadable reports whether c's public key is one the answer check reads for c's algorithm (parsePublicKey). An
+// entry whose key is not approves nothing: it is not usable (UsableCredentials), and doctor and status say why.
+func KeyReadable(c Credential) bool {
 	spki, ok := decodeB64(c.PublicKeySPKI)
 	if !ok {
 		return false

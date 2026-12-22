@@ -13,9 +13,9 @@ import (
 	"github.com/hive-controls/ops-kit/cockpitapi"
 	"github.com/hive-controls/ops-kit/internal/approvals"
 	pk "github.com/hive-controls/ops-kit/internal/approvals/passkeytest"
-	"github.com/hive-controls/ops-kit/internal/hookrt"
 	"github.com/hive-controls/ops-kit/internal/policy"
 	"github.com/hive-controls/ops-kit/internal/proctree"
+	"github.com/hive-controls/ops-kit/internal/shells"
 )
 
 // The opskit binary's own hook command and status, on a machine prepared one step at a time: a request is written
@@ -76,11 +76,14 @@ func TestShippedHookOffersOnlyWithEveryPart(t *testing.T) {
 	if err := os.WriteFile(approvals.TrustPath(data), []byte(trust), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	hooks("no usable phone", same("phone approval: not offered (no phone is enrolled on this machine)"))
+	const noKey = "no enrolled phone has a key this opskit can check"
+	hooks("no usable phone", same("phone approval: not offered ("+noKey+")"))
 	if _, err := os.Stat(approvals.Dir(data)); !os.IsNotExist(err) {
 		t.Fatalf("the hook made the approvals folder with no usable phone (%v)", err)
 	}
-	status("no usable phone", "Phone approval: present-inert (no phone is enrolled on this machine)")
+	status("no usable phone", "Phone approval: present-inert ("+noKey+")")
+	status("no usable phone, the list", "Enrolled phones: 0\n")
+	status("no usable phone, the entry", "key cannot be read; approves nothing")
 
 	// 2. Switched on as a person does (the limits file is written), a real passkey pinned: no daemon report yet.
 	if err := os.Remove(approvals.TrustPath(data)); err != nil {
@@ -101,7 +104,14 @@ func TestShippedHookOffersOnlyWithEveryPart(t *testing.T) {
 	}, cur.SHA256, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	const noReport = "the daemon has not reached the Cockpit for phone approval yet"
+	// On a host where no harness's shell is measured, that is the reason from here on (review M1): nothing can ever
+	// be offered there, whatever the daemon reports.
+	measured := runtime.GOOS == "windows"
+	notHere := shells.PhoneApprovalShellLine(runtime.GOOS)
+	noReport := "the daemon has not reached the Cockpit for phone approval yet"
+	if !measured {
+		noReport = notHere
+	}
 	hooks("no daemon report", same("phone approval: not offered ("+noReport+")"))
 	if n := inbox(); n != 0 {
 		t.Fatalf("no daemon report: %d inbox files", n)
@@ -114,9 +124,11 @@ func TestShippedHookOffersOnlyWithEveryPart(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	measured := runtime.GOOS == "windows"
 	hooks("armed", func(harness string) string {
-		if harness == "antigravity" && measured {
+		switch {
+		case !measured:
+			return "phone approval: not offered (" + notHere + ")"
+		case harness == "antigravity":
 			return "phone approval: request "
 		}
 		return notMeasured
@@ -128,7 +140,12 @@ func TestShippedHookOffersOnlyWithEveryPart(t *testing.T) {
 	if n := inbox(); n != want {
 		t.Fatalf("armed on %s: %d inbox files, want %d", runtime.GOOS, n, want)
 	}
+	if !measured {
+		status("every part but the host", "Phone approval: present-inert ("+notHere+")")
+		return
+	}
 	status("armed", "Phone approval: armed\n")
+	status("armed, the note", "Note: "+approvals.WeakerThanTerminal+"\n")
 }
 
 func agentAncestry() ([]proctree.Ancestor, error) {
@@ -236,7 +253,7 @@ func TestApprovalsVerbs(t *testing.T) {
 		t.Fatalf("help: %d %s", code, stdout.String())
 	}
 	data := t.TempDir()
-	if code, out, _ := run(data, "status"); code != 0 || !strings.Contains(out, "Phone approval: absent") || !strings.Contains(out, "Shells: "+hookrt.PhoneApprovalShellLine(runtime.GOOS)) {
+	if code, out, _ := run(data, "status"); code != 0 || !strings.Contains(out, "Phone approval: absent") || !strings.Contains(out, "Shells: "+shells.PhoneApprovalShellLine(runtime.GOOS)) {
 		t.Fatalf("status: %d %s", code, out)
 	}
 	if code, out, _ := run(data, "list"); code != 0 || !strings.Contains(out, "no requests") {
@@ -352,5 +369,57 @@ func TestApprovalsTrustOff(t *testing.T) {
 	}
 	if st, _ := approvals.StateOf(tr, nil); st != approvals.StatePresentInert {
 		t.Fatalf("state after off: %s", st)
+	}
+}
+
+// `opskit approvals test` up to and past its state gate, with the host given (no dependence on the runner's OS): on
+// a host where no harness's shell is measured it sends nothing and says why (review M1); on Windows, every other part
+// in place, it sends a test request through the same admission as the hook's offer.
+func TestApprovalsTestVerbOnEachHost(t *testing.T) {
+	for _, c := range []struct {
+		goos string
+		sent bool
+	}{{"linux", false}, {"darwin", false}, {"windows", true}} {
+		t.Run(c.goos, func(t *testing.T) {
+			data := t.TempDir()
+			now := time.Now
+			if _, err := approvals.WriteTrust(data, approvals.TrustEdit{Enabled: true, Rules: []string{"git-force-push"}}, "", now()); err != nil {
+				t.Fatal(err)
+			}
+			cur, err := approvals.LoadTrust(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			k := pk.New(cockpitapi.ApprovalAlgES256)
+			if _, err := approvals.PinCredential(data, approvals.Credential{
+				ID: pk.B64(k.ID), Label: "test phone", Alg: k.Alg, PublicKeySPKI: pk.B64(k.SPKI), RPID: "cockpit.example.test", Origin: "https://cockpit.example.test",
+				EnrolledAt: now().UTC().Format(time.RFC3339), EnrolmentID: strings.Repeat("e", 32), Transports: []string{},
+				Flags: approvals.AuthFlags{UserPresent: true, UserVerified: true},
+			}, cur.SHA256, now()); err != nil {
+				t.Fatal(err)
+			}
+			if err := approvals.UpdateMachineState(data, now(), func(ms *approvals.MachineState) {
+				ms.PulledAt, ms.PollSeconds = now().UTC().Format(time.RFC3339), 300
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			code := runApprovalsTest([]string{"--timeout", "0"}, data, c.goos, now, time.Millisecond, func() (string, error) { return "machine-test", nil }, &stdout, &stderr)
+			recs, err := approvals.ListRequests(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !c.sent {
+				if code != 1 || !strings.Contains(stdout.String(), "phone approval is present-inert (not offered on this host: no harness's shell is measured on "+c.goos) ||
+					!strings.Contains(stdout.String(), "nothing was sent") || len(recs) != 0 {
+					t.Fatalf("exit %d, %d requests: %s %s", code, len(recs), stdout.String(), stderr.String())
+				}
+				return
+			}
+			if code != 1 || !strings.Contains(stdout.String(), "test request ") || !strings.Contains(stdout.String(), "still waiting for an answer") ||
+				len(recs) != 1 || !recs[0].Test || recs[0].State != approvals.StatePending {
+				t.Fatalf("exit %d, %d requests %+v: %s %s", code, len(recs), recs, stdout.String(), stderr.String())
+			}
+		})
 	}
 }

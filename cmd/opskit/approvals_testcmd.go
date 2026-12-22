@@ -28,8 +28,8 @@ func loadApprovalsMachineID() (string, error) {
 // runApprovalsTest is `opskit approvals test` (ADR-0008, the command table): a request that runs nothing goes to
 // the phone through the daemon like any other; the person's answer is checked in full (V1 to V10), the passkey's
 // counter is written back, and no token is minted. A verified answer makes the state live. It sends nothing unless
-// the state is armed or live.
-func runApprovalsTest(args []string, dataDir string, now func() time.Time, poll time.Duration, machineID func() (string, error), stdout, stderr io.Writer) int {
+// the state is armed or live on goos, the host it runs on.
+func runApprovalsTest(args []string, dataDir, goos string, now func() time.Time, poll time.Duration, machineID func() (string, error), stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("approvals test", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	timeout := fs.Int("timeout", defaultApprovalsWait, fmt.Sprintf("seconds to wait for the answer (at most %d)", maxApprovalsWait))
@@ -42,7 +42,7 @@ func runApprovalsTest(args []string, dataDir string, now func() time.Time, poll 
 		return 2
 	}
 	t, terr := approvals.LoadTrust(dataDir)
-	state, why := approvals.StateOfMachine(dataDir, t, terr, now())
+	state, why := approvals.StateOfMachine(dataDir, t, terr, goos, now())
 	if state != approvals.StateArmed && state != approvals.StateLive {
 		fmt.Fprintf(stdout, "phone approval is %s (%s); nothing was sent\n", state, field(why))
 		return 1

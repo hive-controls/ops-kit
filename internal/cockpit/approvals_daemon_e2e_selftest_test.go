@@ -406,7 +406,7 @@ func TestPhoneApprovalEndToEnd(t *testing.T) {
 			if ms.VerifiedAt == "" {
 				t.Error("the daemon's report has no verified time")
 			}
-			if st, _ := approvals.StateOfMachine(f.data, tr, nil, f.clock.now()); st != approvals.StateLive {
+			if st, _ := approvals.StateOfMachine(f.data, tr, nil, "windows", f.clock.now()); st != approvals.StateLive {
 				t.Errorf("the state after a verified answer is %s, want live", st)
 			}
 		})
@@ -464,6 +464,40 @@ func TestPhoneApprovalRevokedBeforeTheRetry(t *testing.T) {
 	}
 	if a := f.hook(); a.Decision != "deny" {
 		t.Fatalf("the retry after the revoke: %+v", a)
+	}
+	f.wantState(id, approvals.StateApplied)
+}
+
+// The phone that signed is revoked before the retry while a second phone stays enrolled (review M2): the trust file
+// still arms the machine, so only the answer's own check again (V3, against the trust file as it is now) refuses the
+// retry, and nothing is spent.
+func TestPhoneApprovalRevokedOneOfTwoPhonesBeforeTheRetry(t *testing.T) {
+	f := newPhoneFixture(t)
+	other := f.cred
+	k2 := pk.New(cockpitapi.ApprovalAlgES256)
+	other.ID, other.PublicKeySPKI, other.Label = pk.B64(k2.ID), pk.B64(k2.SPKI), "second phone"
+	other.EnrolledAt = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	cur, err := approvals.LoadTrust(f.data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := approvals.PinCredential(f.data, other, cur.SHA256, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	f.pass()
+	id := f.approvedAndApplied()
+	if _, err := approvals.Revoke(f.data, f.cred.ShortID(), false, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	tr, err := approvals.LoadTrust(f.data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, why := approvals.StateOf(tr, nil); st != approvals.StateArmed {
+		t.Fatalf("with the second phone the trust file must still arm: %s (%s)", st, why)
+	}
+	if a := f.hook(); a.Decision != "deny" {
+		t.Fatalf("the retry after revoking the phone that signed, another still enrolled: %+v", a)
 	}
 	f.wantState(id, approvals.StateApplied)
 }

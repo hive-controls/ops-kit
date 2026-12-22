@@ -209,7 +209,7 @@ func TestEnrolAgainstTheApprovalsFake(t *testing.T) {
 	if st, why := approvals.StateOf(tr, nil); st != approvals.StateArmed || why != "" {
 		t.Fatalf("state %s (%s)", st, why)
 	}
-	if st, why := approvals.StateOfMachine(f.dataDir, tr, nil, time.Now()); st != approvals.StatePresentInert || why == "" {
+	if st, why := approvals.StateOfMachine(f.dataDir, tr, nil, "windows", time.Now()); st != approvals.StatePresentInert || why == "" {
 		t.Fatalf("the machine's state %s (%s)", st, why)
 	}
 

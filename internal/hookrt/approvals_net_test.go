@@ -22,6 +22,7 @@ import (
 	"github.com/hive-controls/ops-kit/internal/approvals"
 	"github.com/hive-controls/ops-kit/internal/hookrt"
 	"github.com/hive-controls/ops-kit/internal/paths"
+	"github.com/hive-controls/ops-kit/internal/policy"
 )
 
 // The phone-approval differential over the policy floor's recorded net (internal/policy/testdata/net): every text of
@@ -34,13 +35,15 @@ import (
 //	armed    the same with every rule a phone may approve listed (armed, as a person sets it up)
 //
 // For each text it checks what must hold for everyone else and for the owner: with no trust file no refusal gains a
-// line and nothing is written under the approvals folder; with no rule listed a refusal gains only its "not offered"
-// line and nothing is written there either; armed, every answer is the no-rule machine's answer (the two hold the
-// same files; only the trust file's rules differ), an allow byte for byte, a refusal with its exit code, decision and
-// text, its one phone-approval line aside; and only a call on the measured shell whose every finding is a listed rule
-// is offered (one inbox file each). No permanent refusal (override-tamper among them) is ever offered. The answers of
-// one machine are compared with the same machine's on main by the cross-tree run (OPSKIT_APPROVALS_NET_OUT): texts
-// that name the approvals files read differently when those files exist, on main as here.
+// line and nothing is written under the approvals folder; with no rule listed every answer is the no-trust-file
+// machine's answer, an allow byte for byte, a refusal with its exit code, decision and text, its one "not offered"
+// line aside, and nothing is written there either; armed, every answer is the no-rule machine's answer (the two hold
+// the same files; only the trust file's rules differ), compared the same way; and only a call on the measured shell
+// whose every finding is a listed rule is offered (one inbox file each). No permanent refusal (override-tamper among
+// them) is ever offered. The one exception is between none and no-rule: a text that names the approvals files
+// (netApprovalsNames) may read differently when those files exist, so for such a text a difference is counted, not
+// failed. The answers of one machine are also compared with the same machine's on main by the cross-tree run
+// (OPSKIT_APPROVALS_NET_OUT).
 //
 // In CI it reads a sample of the texts (every netSampleEvery-th, about 30 s). OPSKIT_APPROVALS_NET_ALL=1 reads them
 // all, and OPSKIT_APPROVALS_NET_OUT=<file> also writes every answer, normalised, as JSON lines, so the run can be
@@ -48,6 +51,20 @@ import (
 
 // netSampleEvery picks the texts the CI run reads.
 const netSampleEvery = 97
+
+// netApprovalsNames are the names of the files the no-rule machine holds and the no-trust-file machine does not: the
+// trust file and the approvals folder. A text that names one may be answered differently when the file exists (a
+// path guard reads what is there), so between those two machines its difference is the one exception.
+var netApprovalsNames = []string{approvals.TrustFileName, policy.ApprovalsDirName}
+
+func namesApprovalsFiles(text string) bool {
+	for _, n := range netApprovalsNames {
+		if strings.Contains(text, n) {
+			return true
+		}
+	}
+	return false
+}
 
 type netAnswer struct {
 	Config string `json:"c"`
@@ -237,9 +254,24 @@ func TestPhoneApprovalNetDifferential(t *testing.T) {
 	}
 	counts := map[string]int{}
 	modes := []string{"bash", "powershell", "write"}
+	armedTrust, err := approvals.LoadTrust(armed.data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reported := time.Now()
 	for i, text := range texts {
 		if !all && i%netSampleEvery != 0 {
 			continue
+		}
+		// A running daemon pulls again every poll, so the armed machine's report is written again each minute: the
+		// whole run lasts longer than a report stays fresh (twice the longest poll). Each text then starts on a
+		// machine that is armed on the measured host, or the run would stop offering without failing.
+		if time.Since(reported) > time.Minute {
+			writeReport(t, armed.data, true)
+			reported = time.Now()
+		}
+		if st, why := approvals.StateOfMachineWith(armed.data, armed.over, armedTrust, nil, "windows", time.Now()); st != approvals.StateLive {
+			t.Fatalf("text %d: the armed machine is %s (%s), want live", i, st, why)
 		}
 		for _, mode := range modes {
 			counts["calls"]++
@@ -253,13 +285,27 @@ func TestPhoneApprovalNetDifferential(t *testing.T) {
 				}
 			}
 			where := mode + " " + strconv.Quote(text[:min(len(text), 60)])
-			if d0, r0, _ := netReason(t, out0); d0 == "deny" && strings.Contains(r0, "phone approval") {
+			d0, r0, rest0 := netReason(t, out0)
+			if d0 == "deny" && strings.Contains(r0, "phone approval") {
 				t.Errorf("%s: with no trust file a refusal names phone approval: %q", where, r0)
+			}
+			// differs records a difference between none and no-rule: a failure, but for a text naming the files only
+			// one of the two machines holds.
+			exempt := namesApprovalsFiles(text)
+			differs := func(what string) {
+				if exempt {
+					counts["none and no-rule differ, the text naming the approvals files"]++
+					return
+				}
+				t.Errorf("%s: %s between no trust file and no rule listed: %q, with no trust file %q", where, what, out1, out0)
 			}
 			d1, r1, rest1 := netReason(t, out1)
 			if d1 != "deny" {
 				counts["allowed"]++
-				// An allow is the same allow, byte for byte (the roots are normalised).
+				// An allow is the same allow, byte for byte (the roots are normalised), on every machine.
+				if out1 != out0 || code1 != code0 {
+					differs("an allow differs")
+				}
 				if out2 != out1 || code2 != code1 {
 					t.Errorf("%s: an allow changed: %q, was %q", where, out2, out1)
 				}
@@ -270,6 +316,10 @@ func TestPhoneApprovalNetDifferential(t *testing.T) {
 			if !ok {
 				t.Errorf("%s: with no rule listed the refusal is %q", where, r1)
 				continue
+			}
+			// The same refusal as with no trust file, its one line aside.
+			if code1 != code0 || d0 != "deny" || r0 != base || rest0 != rest1 {
+				differs("the refusal changed beyond one phone-approval line")
 			}
 			if strings.Contains(base, "[override-tamper]") {
 				counts["override-tamper refusals"]++

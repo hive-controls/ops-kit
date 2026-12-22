@@ -9,6 +9,7 @@ import (
 
 	"github.com/hive-controls/ops-kit/internal/hookrt"
 	"github.com/hive-controls/ops-kit/internal/policy"
+	"github.com/hive-controls/ops-kit/internal/shells"
 )
 
 func TestDialectTable(t *testing.T) {
@@ -27,14 +28,14 @@ func TestDialectTable(t *testing.T) {
 		{"gemini", "run_shell_command", "windows", policy.DialectBash},
 	}
 	for _, c := range cases {
-		if got := hookrt.DialectFor(c.harness, c.tool, c.goos); got != c.want {
+		if got := shells.DialectFor(c.harness, c.tool, c.goos); got != c.want {
 			t.Errorf("DialectFor(%s, %s, %s) = %q, want %q", c.harness, c.tool, c.goos, got, c.want)
 		}
 	}
-	if rows := hookrt.ShellDialects("antigravity", "darwin"); len(rows) != 0 {
+	if rows := shells.ShellDialects("antigravity", "darwin"); len(rows) != 0 {
 		t.Errorf("antigravity on macOS has no PowerShell row, got %+v", rows)
 	}
-	if rows := hookrt.ShellDialects("claude", "linux"); len(rows) != 1 || rows[0].Tool != "PowerShell" {
+	if rows := shells.ShellDialects("claude", "linux"); len(rows) != 1 || rows[0].Tool != "PowerShell" {
 		t.Errorf("claude has one row on every OS, got %+v", rows)
 	}
 }

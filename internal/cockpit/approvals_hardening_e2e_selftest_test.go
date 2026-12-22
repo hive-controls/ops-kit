@@ -103,7 +103,7 @@ func TestPhoneApprovalPanicInAPassStopsOnlyThePass(t *testing.T) {
 	f.pass() // no recover here: a panic that escapes the pass fails the test
 	f.wantState(id, approvals.StateApproved)
 	tr, _ := approvals.LoadTrust(f.data)
-	st, why := approvals.StateOfMachine(f.data, tr, nil, f.clock.now())
+	st, why := approvals.StateOfMachine(f.data, tr, nil, "windows", f.clock.now())
 	if st != approvals.StatePresentInert || !strings.Contains(why, "stopped in the pull") || strings.Contains(why, "test)") {
 		t.Fatalf("after the panic: %s (%s)", st, why)
 	}
@@ -162,7 +162,7 @@ func TestPhoneApprovalLinkedInboxDoesNothing(t *testing.T) {
 		t.Fatal("a request was taken in through the link")
 	}
 	tr, _ := approvals.LoadTrust(f.data)
-	st, why := approvals.StateOfMachine(f.data, tr, nil, f.clock.now())
+	st, why := approvals.StateOfMachine(f.data, tr, nil, "windows", f.clock.now())
 	if st != approvals.StatePresentInert || !strings.Contains(why, "approvals/inbox") || strings.Contains(why, target) || strings.Contains(why, f.data) {
 		t.Fatalf("the state with a linked inbox: %s (%s)", st, why)
 	}

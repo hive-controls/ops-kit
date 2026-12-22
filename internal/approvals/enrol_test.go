@@ -239,7 +239,7 @@ func TestEnrolPinsAfterBothConfirmations(t *testing.T) {
 			if st, why := StateOf(tr, nil); st != StateArmed || why != "" {
 				t.Fatalf("state after enrolment: %s (%s)", st, why)
 			}
-			if st, why := StateOfMachine(e.dataDir, tr, nil, vNow); st != StatePresentInert || why == "" {
+			if st, why := StateOfMachine(e.dataDir, tr, nil, "windows", vNow); st != StatePresentInert || why == "" {
 				t.Fatalf("the machine's state after enrolment: %s (%s)", st, why)
 			}
 			backups, _ := filepath.Glob(filepath.Join(Dir(e.dataDir), backupsDirName, "*approvals-trust.json.bak-*"))

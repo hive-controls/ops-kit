@@ -16,6 +16,7 @@ import (
 	pk "github.com/hive-controls/ops-kit/internal/approvals/passkeytest"
 	"github.com/hive-controls/ops-kit/internal/hookrt"
 	"github.com/hive-controls/ops-kit/internal/paths"
+	"github.com/hive-controls/ops-kit/internal/shells"
 )
 
 func loadDenyGoldens(t *testing.T) map[string]denyGolden {
@@ -84,13 +85,13 @@ func pinPhone(t *testing.T, dataDir string) {
 	}
 }
 
-// writeReport writes the daemon's report as a pass that just reached the Cockpit does; verified also records a
-// verified answer (live).
+// writeReport writes the daemon's report as a pass that just reached the Cockpit does, with the longest poll a
+// profile allows; verified also records a verified answer (live).
 func writeReport(t *testing.T, dataDir string, verified bool) {
 	t.Helper()
 	now := time.Now().UTC().Format(time.RFC3339)
 	if err := approvals.UpdateMachineState(dataDir, time.Now(), func(ms *approvals.MachineState) {
-		ms.PulledAt, ms.PollSeconds = now, 3600
+		ms.PulledAt, ms.PollSeconds = now, approvals.MaxReportPollSeconds
 		if verified {
 			ms.VerifiedAt = now
 		}
@@ -197,12 +198,29 @@ var approvalsModes = []approvalsMode{
 // runDenyCase runs the hook on one case as the binary would: nothing is forced, the state is read from the files.
 func runDenyCase(t *testing.T, e denyEnv, c denyCase, payload string) (int, string) {
 	t.Helper()
+	return runDenyCaseOn(t, e, c, payload, "")
+}
+
+// runDenyCaseOn is runDenyCase with the dialect OS dialectGOOS ("" for the case's own): the OS whose measured rows
+// the hook and the machine's state read (DialectGOOS), while paths stay the case's.
+func runDenyCaseOn(t *testing.T, e denyEnv, c denyCase, payload, dialectGOOS string) (int, string) {
+	t.Helper()
 	var out, errBuf bytes.Buffer
 	// DataDir is given outright: a resolver that plays another OS rewrites OPSKIT_DATA_DIR in that OS's spelling,
 	// which on this host is a different, relative path.
-	code := hookrt.Run(hookrt.Options{Harness: c.harness, Event: c.event, Resolver: machineResolver(e, c.goos), OverridesDir: e.over, DataDir: e.data},
+	code := hookrt.Run(hookrt.Options{Harness: c.harness, Event: c.event, Resolver: machineResolver(e, c.goos), OverridesDir: e.over, DataDir: e.data, DialectGOOS: dialectGOOS},
 		strings.NewReader(payload), &out, &errBuf)
 	return code, e.normalise(out.String())
+}
+
+// unmeasuredWhy is why an armed machine's call on goos whose shell is not measured is not offered: on a host where
+// no harness's shell is measured the machine is present-inert with the shell line (review M1); on a host where one
+// is, the call's own shell is the reason.
+func unmeasuredWhy(goos string) string {
+	if len(shells.MeasuredShells(goos)) == 0 {
+		return "no harness's shell is measured on " + goos
+	}
+	return "the shell that runs this call is not known"
 }
 
 // With a trust file, a refusal is today's refusal plus exactly one line about phone approval, in every harness and
@@ -267,7 +285,9 @@ func TestPhoneApprovalNeverChangesARefusal(t *testing.T) {
 
 // Which calls an armed machine offers: only the force push, a listed rule, in plain text, from a named session, on
 // the one measured shell (Antigravity's run_command on Windows). Everything else names its reason; a refusal no
-// phone may release (a rule on the never list, override-tamper among them) names that before anything else.
+// phone may release (a rule on the never list, override-tamper among them) names that before anything else. Each
+// case runs on a host where a shell is measured (the dialect OS Windows), so the machine is armed and every check
+// is reached; on its own OS, where that has no measured shell, the machine is present-inert with the shell line.
 func TestArmedOffersOnlyEligibleCalls(t *testing.T) {
 	const notMeasured = "the shell that runs this call is not known for certain"
 	want := map[string]string{
@@ -298,10 +318,21 @@ func TestArmedOffersOnlyEligibleCalls(t *testing.T) {
 		}
 		e := newDenyEnv(t)
 		armMachine(t, e, false, "git-force-push", "destructive-fs")
-		_, stdout := runDenyCase(t, e, c, e.payload(t, c))
+		_, stdout := runDenyCaseOn(t, e, c, e.payload(t, c), "windows")
 		reason, _ := reasonOf(t, c.harness, stdout)
 		if !strings.Contains(reason, w) {
-			t.Errorf("%s: %q does not contain %q", c.name, reason, w)
+			t.Errorf("%s on an armed host: %q does not contain %q", c.name, reason, w)
+		}
+		if len(shells.MeasuredShells(c.goos)) == 0 {
+			e := newDenyEnv(t)
+			armMachine(t, e, false, "git-force-push", "destructive-fs")
+			_, stdout := runDenyCase(t, e, c, e.payload(t, c))
+			if reason, _ := reasonOf(t, c.harness, stdout); !strings.Contains(reason, "phone approval: not offered (not offered on this host: "+unmeasuredWhy(c.goos)) {
+				t.Errorf("%s on %s: %q", c.name, c.goos, reason)
+			}
+			if _, err := os.Stat(approvals.InboxDir(e.data)); !os.IsNotExist(err) {
+				t.Errorf("%s on %s: an inbox was made", c.name, c.goos)
+			}
 		}
 	}
 }
@@ -344,7 +375,7 @@ func TestPhoneApprovalSessionBinding(t *testing.T) {
 			if tc.wantSession == "" {
 				wantWhy := "session"
 				if c.harness != "antigravity" {
-					wantWhy = "the shell that runs this call is not known"
+					wantWhy = unmeasuredWhy(c.goos)
 				}
 				if len(files) != 0 || !strings.Contains(reason, "not offered (") || !strings.Contains(reason, wantWhy) {
 					t.Fatalf("offered without a session: %q, %d files", reason, len(files))
@@ -478,7 +509,11 @@ func TestPhoneApprovalNeedsAMeasuredShell(t *testing.T) {
 		armMachine(t, e, false, approvals.PhoneRules()...)
 		code, stdout := runDenyCase(t, e, dc, e.payload(t, dc))
 		reason, _ := reasonOf(t, dc.harness, stdout)
-		if code != 2 && c.harness != "antigravity" || !strings.Contains(reason, c.want) {
+		want := c.want
+		if want == "the shell that runs this call is not known" {
+			want = unmeasuredWhy(c.goos)
+		}
+		if code != 2 && c.harness != "antigravity" || !strings.Contains(reason, want) {
 			t.Errorf("%s/%s %.60s: exit %d, %q", c.harness, c.goos, c.payload, code, reason)
 		}
 		_, err := os.Stat(approvals.InboxDir(e.data))
@@ -508,7 +543,7 @@ func TestPhoneApprovalOnlyForListedCommands(t *testing.T) {
 	} {
 		dc := denyCase{"off-list-" + c.name, "claude", "PreToolUse", "linux",
 			`{"hook_event_name":"PreToolUse","session_id":"session-claude","tool_name":"` + c.tool + `","tool_input":{"command":"` + c.command + `"},"cwd":{{CWD}}}`}
-		wantCode, wantWhy := 2, "the shell that runs this call is not known for certain"
+		wantCode, wantWhy := 2, "not offered on this host: "+unmeasuredWhy("linux")
 		if c.tool == "run_command" {
 			dc = denyCase{"off-list-" + c.name, "antigravity", "PreToolUse", "windows",
 				`{"hookEventName":"PreToolUse","conversationId":"conversation-agy","cwd":{{CWD}},"toolCall":{"id":"tc1","name":"run_command","args":{"CommandLine":"` + c.command + `"}}}`}

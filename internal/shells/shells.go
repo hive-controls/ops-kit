@@ -1,4 +1,7 @@
-package hookrt
+// Package shells is the table of which shell runs a harness tool's command text (ADR-0009 Decision 3), and how
+// each row is known. The hook reads it to pick the dialect; phone approval reads it to know where a command's text
+// is known to be what runs (only a measured row).
+package shells
 
 import (
 	"fmt"

@@ -23,6 +23,7 @@ import (
 	"github.com/hive-controls/ops-kit/internal/paths"
 	"github.com/hive-controls/ops-kit/internal/policy"
 	"github.com/hive-controls/ops-kit/internal/redact"
+	"github.com/hive-controls/ops-kit/internal/shells"
 	"github.com/hive-controls/ops-kit/internal/store"
 )
 
@@ -183,7 +184,7 @@ func Run(opts Options, stdin io.Reader, stdout, stderr io.Writer) (code int) {
 
 	// Decide consumes nothing; the overrides it relies on are consumed only after the lifecycle hooks pass, so a
 	// call the hooks block never spends a token.
-	dialect := DialectFor(harnessName, payload.ToolName, dialectOS(opts, res))
+	dialect := shells.DialectFor(harnessName, payload.ToolName, dialectOS(opts, res))
 	decision := policy.Decide(policy.Request{
 		ToolName:     payload.ToolName,
 		Command:      payload.Command,
@@ -698,7 +699,7 @@ func withLine(reason, line string) string {
 // refusal into anything else. The state also checks the overrides folder the hook reads tokens from (review S-5).
 func phoneApprovalLine(opts Options, res paths.Resolver, cache *hookConfigCache, dataDir, overridesDir, harnessName string, dialect policy.Dialect, payload parsedHookPayload, cwd, repoRoot string, decision policy.Decision, now func() time.Time) string {
 	trust, terr := approvals.LoadTrust(dataDir)
-	state, why := approvals.StateOfMachineWith(dataDir, overridesDir, trust, terr, now())
+	state, why := approvals.StateOfMachineWith(dataDir, overridesDir, trust, terr, dialectOS(opts, res), now())
 	if state == approvals.StateAbsent {
 		return ""
 	}
@@ -706,7 +707,7 @@ func phoneApprovalLine(opts Options, res paths.Resolver, cache *hookConfigCache,
 		State: state, StateReason: why, Trust: trust, Findings: decision.Findings(), Dialect: dialect,
 		Tool: payload.ToolName, Command: payload.Command, Paths: payload.Paths, Cwd: cwd, RepoRoot: repoRoot,
 		Harness: harnessName, SessionID: payload.SessionID, Now: now(),
-		ShellMeasured: ShellMeasured(harnessName, payload.ToolName, dialectOS(opts, res)),
+		ShellMeasured: shells.ShellMeasured(harnessName, payload.ToolName, dialectOS(opts, res)),
 	}
 	if state == approvals.StateArmed || state == approvals.StateLive {
 		in.MachineID, in.DaemonSession = machineFacts(res, cache)
@@ -768,7 +769,7 @@ func Rederive(opts Options) approvals.DeriveFunc {
 		repoRoot := findRepoRoot(cwd)
 		cache := &hookConfigCache{}
 		polCfg, approval, _ := loadEffectivePolicy(opts, res, cache, dataDir, repoRoot)
-		dialect := DialectFor(call.Harness, call.Tool, dialectOS(opts, res))
+		dialect := shells.DialectFor(call.Harness, call.Tool, dialectOS(opts, res))
 		decision := policy.Decide(policy.Request{
 			ToolName:     call.Tool,
 			Command:      call.Command,
@@ -788,6 +789,6 @@ func Rederive(opts Options) approvals.DeriveFunc {
 		if _, denied := decision.Denied(); !denied {
 			return approvals.Derived{}, fmt.Errorf("the policy floor does not refuse the call")
 		}
-		return approvals.Derived{Findings: decision.Findings(), Dialect: dialect, ShellMeasured: ShellMeasured(call.Harness, call.Tool, dialectOS(opts, res)), RepoRoot: repoRoot}, nil
+		return approvals.Derived{Findings: decision.Findings(), Dialect: dialect, ShellMeasured: shells.ShellMeasured(call.Harness, call.Tool, dialectOS(opts, res)), RepoRoot: repoRoot}, nil
 	}
 }
