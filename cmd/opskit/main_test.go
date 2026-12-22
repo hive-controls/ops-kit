@@ -36,9 +36,9 @@ func isolateEnv(t *testing.T, base string) (homeDir, cfgDir, dataDir string) {
 }
 
 // hermeticPATH is the PATH tests run with: only the tools the suite shells out
-// to (git; go for the git-gate test commands; bash and sh because adopt resolves
-// a hook command's interpreter on PATH, so its plan evidence differs without
-// them). Harness adapters probe PATH
+// to (git; bash and sh because adopt resolves a hook command's interpreter on
+// PATH, so its plan evidence differs without them). It leaves out go on purpose
+// (see TestHermeticPATHHasNoGoTool). Harness adapters probe PATH
 // for their CLIs (claude, codex, hermes, ...), so inheriting the developer's PATH
 // made sync plans, and every golden built from them, depend on which agents
 // happen to be installed on the machine.
@@ -46,12 +46,12 @@ func isolateEnv(t *testing.T, base string) (homeDir, cfgDir, dataDir string) {
 // On Unix the tools are symlinked into an otherwise empty directory under base,
 // because the directory holding git (/usr/bin, /opt/homebrew/bin) usually holds
 // agent CLIs too. On Windows Git for Windows cannot be relocated, so the PATH is
-// the directories of git and go plus Git's own mingw64/usr bin directories, none
+// the directory of git plus Git's own mingw64/usr bin directories, none
 // of which hold agent CLIs.
 func hermeticPATH(t *testing.T, base string) string {
 	t.Helper()
 	tools := map[string]string{}
-	for _, tool := range []string{"git", "go", "bash", "sh"} {
+	for _, tool := range []string{"git", "bash", "sh"} {
 		bin, err := exec.LookPath(tool)
 		if err != nil {
 			t.Logf("hermeticPATH: %s not found on PATH", tool)
@@ -478,10 +478,36 @@ func TestCLIEquipSecretAndExecEnvProfileFallbackAndValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The child is this test binary (see TestMain), not `go`: the go command leaves a
+	// detached telemetry process that writes under HOME after it exits, so the
+	// temporary folder's removal raced it.
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(testPrintEnvVar, "DEMO_API_KEY")
 	out.Reset()
 	errBuf.Reset()
-	if code := run([]string{"exec-env", "--secret", "DEMO_API_KEY", "--", "go", "env", "GOOS"}, &out, &errBuf); code != 0 {
+	if code := run([]string{"exec-env", "--secret", "DEMO_API_KEY", "--", exe}, &out, &errBuf); code != 0 {
 		t.Fatalf("exec-env fallback via profile.yaml failed: code=%d stdout=%s stderr=%s", code, out.String(), errBuf.String())
+	}
+	if out.String() != "val2" {
+		t.Fatalf("exec-env child saw DEMO_API_KEY=%q, want the value resolved through profile.yaml (%q)", out.String(), "val2")
+	}
+}
+
+// testPrintEnvVar makes the test binary print one variable and exit (see TestMain).
+const testPrintEnvVar = "OPSKIT_TEST_PRINT_ENV"
+
+// TestHermeticPATHHasNoGoTool guards the cleanup of every test that uses isolateEnv:
+// the go command starts a detached telemetry process that writes under HOME after
+// the command returns, so a test that ran it under a temporary HOME failed its
+// folder's removal at random ("directory not empty"). Without go on the test PATH,
+// such a test fails every time instead.
+func TestHermeticPATHHasNoGoTool(t *testing.T) {
+	isolateEnv(t, t.TempDir())
+	if p, err := exec.LookPath("go"); err == nil {
+		t.Fatalf("the hermetic test PATH holds the go command (%s); a test that runs it races its own temporary folder's removal", p)
 	}
 }
 

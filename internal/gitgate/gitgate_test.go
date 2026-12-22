@@ -434,9 +434,10 @@ func TestGitGatePrePushCommandsTrustExecutionEnvStripAndRefs(t *testing.T) {
 	dataDir := t.TempDir()
 	overDir := t.TempDir()
 
-	// Seed a pinned pre_commit_commands v1 repo first.
+	// Seed a pinned pre_commit_commands v1 repo first. The command is git, not go: the go
+	// command leaves a detached telemetry process that writes under the temporary HOME.
 	preCommitCmds := []formats.PreCommitCommandSpec{
-		{Name: "go-ver", Argv: []string{"go", "version"}, TimeoutSeconds: 15},
+		{Name: "git-ver", Argv: []string{"git", "--version"}, TimeoutSeconds: 15},
 	}
 	if _, err := gitgate.RecordTrustedHooks(dataDir, repo, preCommitCmds); err != nil {
 		t.Fatalf("RecordTrustedHooks: %v", err)
@@ -453,8 +454,8 @@ profile: standard
 policy:
   git_gate: true
   pre_commit_commands:
-    - name: go-ver
-      argv: ["go", "version"]
+    - name: git-ver
+      argv: ["git", "--version"]
       timeout_seconds: 15
 `), 0o644); err != nil {
 		t.Fatal(err)
@@ -487,8 +488,8 @@ policy:
   allow_direct_main: false
   git_gate: true
   pre_commit_commands:
-    - name: go-ver
-      argv: ["go", "version"]
+    - name: git-ver
+      argv: ["git", "--version"]
       timeout_seconds: 15
   pre_push_commands:
     - name: push-check
@@ -616,7 +617,7 @@ policy:
   allow_direct_main: false
   git_gate: true
   pre_commit_commands:
-    - name: go-ver
+    - name: git-ver
       argv: ["sh", "-c", "echo tampered-commit"]
       timeout_seconds: 15
   pre_push_commands:
