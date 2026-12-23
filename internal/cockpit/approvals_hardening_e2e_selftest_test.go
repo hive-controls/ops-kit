@@ -76,11 +76,9 @@ func TestPhoneApprovalJunkReplyCostsOneLine(t *testing.T) {
 	if len(after) != events+1 || after[len(after)-1].Event != "ignored" || !strings.HasPrefix(after[len(after)-1].Reason, fmt.Sprintf("%d decided request(s)", n)) {
 		t.Fatalf("the audit after the junk pull: %d new events, last %+v", len(after)-events, after[len(after)-1])
 	}
+	// The cost is counted in what the pass wrote (one line); the time is logged, never asserted.
 	if wrote > 512 {
 		t.Fatalf("the junk pull wrote %d audit bytes, want one line", wrote)
-	}
-	if took > 30*time.Second {
-		t.Fatalf("the junk pull took %s", took)
 	}
 	f.wantState(id, approvals.StatePending)
 

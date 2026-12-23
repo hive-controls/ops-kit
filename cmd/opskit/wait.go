@@ -130,7 +130,7 @@ func waitForSeat(
 	stderr io.Writer,
 ) (waitOutcome, error) {
 	timeout := time.Duration(timeoutSec) * time.Second
-	deadline := time.Now().Add(timeout)
+	deadline := waitClock.now().Add(timeout)
 	share := waitDaemonShare(timeout)
 	configured := cpClient != nil && cpClient.Configured()
 	var cockpitErr error
@@ -145,7 +145,7 @@ func waitForSeat(
 			}
 			cockpitErr = err
 			if isNotFound(err) {
-				rctx, cancel := context.WithDeadline(ctx, earlier(deadline, time.Now().Add(cockpit.HandshakeProbeTimeout)))
+				rctx, cancel := context.WithDeadline(ctx, earlier(deadline, waitClock.now().Add(cockpit.HandshakeProbeTimeout)))
 				_, _, _ = cockpit.FetchHandshake(rctx, cpClient, dataDir, time.Now())
 				cancel()
 			}
@@ -154,7 +154,7 @@ func waitForSeat(
 			}
 		}
 	}
-	localRes, err := daemon.WaitForLocalSeat(ctx, dataDir, seat, since, max(time.Until(deadline), 0), rt)
+	localRes, err := daemon.WaitForLocalSeat(ctx, dataDir, seat, since, max(deadline.Sub(waitClock.now()), 0), rt)
 	if err == nil {
 		return waitOutcome{
 			Source:   "daemon",
@@ -193,6 +193,14 @@ func waitDaemonShare(timeout time.Duration) time.Duration {
 // loop never spins.
 var waitMinRound = time.Second
 
+// waitClock is the clock a wait keeps its deadline and its rounds by: time.Now and time.After. A test in this
+// package gives it a clock of its own, to read the rounds and the end the code decides instead of timing the wait
+// on the wall clock, which the machine decides.
+var waitClock = struct {
+	now   func() time.Time
+	after func(time.Duration) <-chan time.Time
+}{time.Now, time.After}
+
 // waitCallGrace is how long after the hold it asked for a wait call may take to
 // be answered before it is given up.
 const waitCallGrace = 500 * time.Millisecond
@@ -208,7 +216,7 @@ const waitCallGrace = 500 * time.Millisecond
 func waitOnCockpit(ctx context.Context, c *cockpit.Client, seat string, deadline time.Time, share time.Duration) (waitOutcome, error) {
 	answered := false
 	for first := true; ; first = false {
-		now := time.Now()
+		now := waitClock.now()
 		end := deadline
 		if !answered {
 			end = deadline.Add(-share)
@@ -222,7 +230,7 @@ func waitOnCockpit(ctx context.Context, c *cockpit.Client, seat string, deadline
 		info, err := c.WaitRoom(cctx, seat, secs)
 		cancel()
 		if err != nil {
-			if ctx.Err() == nil && !time.Now().Before(deadline) {
+			if ctx.Err() == nil && !waitClock.now().Before(deadline) {
 				return waitOutcome{Source: "cockpit", Seat: seat, TimedOut: true}, nil
 			}
 			return waitOutcome{}, err
@@ -231,14 +239,14 @@ func waitOnCockpit(ctx context.Context, c *cockpit.Client, seat string, deadline
 		if len(info.Waiting) > 0 || info.PollState == "woken" {
 			return waitOutcome{Source: "cockpit", Woken: true, Seat: seat, Waiting: info.Waiting}, nil
 		}
-		left := time.Until(deadline)
-		if spent := time.Since(now); left > 0 && spent < waitMinRound {
+		left := deadline.Sub(waitClock.now())
+		if spent := waitClock.now().Sub(now); left > 0 && spent < waitMinRound {
 			select {
 			case <-ctx.Done():
 				return waitOutcome{}, ctx.Err()
-			case <-time.After(min(waitMinRound-spent, left)):
+			case <-waitClock.after(min(waitMinRound-spent, left)):
 			}
-			left = time.Until(deadline)
+			left = deadline.Sub(waitClock.now())
 		}
 		if left <= 0 {
 			return waitOutcome{Source: "cockpit", Seat: seat, TimedOut: true}, nil

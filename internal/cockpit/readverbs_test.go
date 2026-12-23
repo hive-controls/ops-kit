@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -90,29 +91,116 @@ func TestListNodesAndGetNode(t *testing.T) {
 	}
 }
 
-func TestReadVerbsAreBoundedByTheReadDeadline(t *testing.T) {
-	release := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
-	defer srv.Close()
-	defer close(release)
-	c := metaClient(t, srv.URL, readEnv, func(cfg *cockpit.Config) {
-		cfg.ReadTimeout = 150 * time.Millisecond
-		cfg.Timeout = time.Minute // the shared HTTP client's own limit must not be what stops these
-	})
-	calls := map[string]func() error{
-		"GetMemoryEntry": func() error { _, err := c.GetMemoryEntry(context.Background(), "id-1"); return err },
-		"ListNodes":      func() error { _, err := c.ListNodes(context.Background()); return err },
-		"GetNode":        func() error { _, err := c.GetNode(context.Background(), "m-1"); return err },
+// sentCall is one request a deadlineTransport saw: its path, its context's deadline, when it was sent and what
+// ended it (nil for an answer).
+type sentCall struct {
+	path     string
+	deadline time.Time
+	sent     time.Time
+	ended    error
+}
+
+// errNoDeadline ends a request that carries no deadline of its own.
+var errNoDeadline = errors.New("the request carried no deadline")
+
+// deadlineTransport records each request's deadline, when it was sent and what ended it, and fails at once a
+// request that has no deadline, so a call without a deadline of its own fails the test instead of hanging it. With
+// base it sends each request on through base; without one it is a Cockpit that never answers: each request waits
+// until its own context ends and fails with that context's error.
+type deadlineTransport struct {
+	base  http.RoundTripper
+	mu    sync.Mutex
+	calls []sentCall
+}
+
+func (d *deadlineTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	c := sentCall{path: r.URL.Path, sent: time.Now()}
+	ctx := r.Context()
+	var ok bool
+	if c.deadline, ok = ctx.Deadline(); !ok {
+		c.ended = errNoDeadline
+		d.record(c)
+		return nil, errNoDeadline
 	}
-	for name, call := range calls {
-		start := time.Now()
-		err := call()
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Errorf("%s: want a deadline error, got %v", name, err)
-		}
-		if took := time.Since(start); took > 3*time.Second {
-			t.Errorf("%s: took %v, the read deadline did not bound it", name, took)
-		}
+	if d.base != nil {
+		resp, err := d.base.RoundTrip(r)
+		c.ended = err
+		d.record(c)
+		return resp, err
+	}
+	<-ctx.Done()
+	c.ended = ctx.Err()
+	d.record(c)
+	return nil, ctx.Err()
+}
+
+func (d *deadlineTransport) record(c sentCall) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.calls = append(d.calls, c)
+}
+
+func (d *deadlineTransport) sentCalls() []sentCall {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]sentCall(nil), d.calls...)
+}
+
+// wantDeadline fails the test unless c carried the deadline timeout after a moment between before (when the call
+// began) and its send: the deadline the code set, not how long the machine took.
+func wantDeadline(t *testing.T, what string, c sentCall, before time.Time, timeout time.Duration) {
+	t.Helper()
+	if lo, hi := before.Add(timeout), c.sent.Add(timeout); c.deadline.Before(lo) || c.deadline.After(hi) {
+		t.Fatalf("%s: the call to %s had the deadline %v (ended by %v), want %s after a moment between the call's start and the send (between %v and %v)",
+			what, c.path, c.deadline, c.ended, timeout, lo, hi)
+	}
+}
+
+// The read verbs run under the read deadline: Config.ReadTimeout when set, which
+// ends a call to a Cockpit that never answers, and DefaultReadTimeout otherwise.
+// The test reads the deadline each call carried and what ended it, not how long
+// the machine took.
+func TestReadVerbsAreBoundedByTheReadDeadline(t *testing.T) {
+	const readTimeout = 150 * time.Millisecond
+	for _, c := range []struct {
+		name    string
+		timeout time.Duration // Config.ReadTimeout
+		want    time.Duration
+		base    http.RoundTripper
+	}{
+		// A Cockpit that never answers: the configured read deadline ends each call.
+		{"configured", readTimeout, readTimeout, nil},
+		// No timeout configured: each call carries DefaultReadTimeout, read from a Cockpit that refuses at once.
+		{"default", 0, cockpit.DefaultReadTimeout, roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, errors.New("refused") })},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rec := &deadlineTransport{base: c.base}
+			cl := metaClient(t, "http://127.0.0.1:1", readEnv, func(cfg *cockpit.Config) {
+				cfg.ReadTimeout = c.timeout
+				// The shared HTTP client's own limit must not be what stops these.
+				cfg.HTTPClient = &http.Client{Transport: rec, Timeout: hangGuard}
+			})
+			calls := []struct {
+				name string
+				call func() error
+			}{
+				{"GetMemoryEntry", func() error { _, err := cl.GetMemoryEntry(context.Background(), "id-1"); return err }},
+				{"ListNodes", func() error { _, err := cl.ListNodes(context.Background()); return err }},
+				{"GetNode", func() error { _, err := cl.GetNode(context.Background(), "m-1"); return err }},
+			}
+			for i, call := range calls {
+				before := time.Now()
+				err := call.call()
+				sent := rec.sentCalls()
+				if len(sent) != i+1 {
+					t.Fatalf("%s: %d Cockpit call(s) in all, want one more", call.name, len(sent))
+				}
+				wantDeadline(t, call.name, sent[i], before, c.want)
+				if c.base == nil && (!errors.Is(err, context.DeadlineExceeded) || !errors.Is(sent[i].ended, context.DeadlineExceeded)) {
+					t.Errorf("%s: want the call ended by its deadline and a deadline error, got %v (call ended by %v)", call.name, err, sent[i].ended)
+				}
+			}
+		})
 	}
 }
 
