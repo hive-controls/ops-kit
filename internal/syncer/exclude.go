@@ -21,6 +21,10 @@ const (
 	repoLocalRulesEntry  = ".opskit/local-rules/"
 	repoLocalSkillsEntry = ".opskit/local-skills/"
 	repoLocalAgentsEntry = ".opskit/local-agents/"
+	// repoTempLine keeps every temporary file opskit writes (atomicfile's ".opskit-tmp-" prefix) out
+	// of git, in any folder: one left by an interrupted write holds the text it was writing. It is
+	// opskit's own prefix, so the line hides nothing of the person's. A pattern line, unlike the rest.
+	repoTempLine = ".opskit-tmp-*"
 )
 
 // EnsurePublicRepoExcludes idempotently updates <git-dir>/info/exclude (never .gitignore)
@@ -97,11 +101,11 @@ func normalizeExcludeEntries(entries []string, excludeLocalAuthored bool) []stri
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	out := make([]string, len(keys))
+	out := make([]string, len(keys), len(keys)+1)
 	for i, k := range keys {
 		out[i] = excludeLine(k)
 	}
-	return out
+	return append(out, repoTempLine)
 }
 
 // excludeLine is key as an exclude line that matches exactly that path from the top of the

@@ -44,6 +44,8 @@ type PlanItem struct {
 	Reason  string                `json:"reason,omitempty"`
 	Fix     string                `json:"fix,omitempty"` // refuse_private: the one step past the refusal
 	Change  harness.PlannedChange `json:"-"`
+
+	refusal *refusalCause // refuse_private: why, so refusals that share a cause are reported once
 }
 
 // PlanResult aggregates all repo-scope and machine-scope decisions before execution.

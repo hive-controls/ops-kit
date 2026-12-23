@@ -54,12 +54,13 @@ If you find a command that gets past the floor, please report it privately as ab
 
 ## What the public-repository guard does not promise
 
-In a repository whose `.opskit.yaml` sets `public_repo: true`, `opskit sync` refuses to write text from a private source, such as an overlay, a pack in the config folder or an untracked local file, into a repository file git would publish. It writes opskit's block in `.git/info/exclude` first, then writes such a file only when git reports it ignored. These cases are not covered yet; a follow-up change closes them:
+In a repository whose `.opskit.yaml` sets `public_repo: true`, `opskit sync` refuses to write text from a private source, such as an overlay, a pack in the config folder or an untracked local file, into a file git would publish. It writes opskit's block in `.git/info/exclude` first, then writes such a file only when git reports it ignored. Every part of the file's path must be stored on disk under exactly the name git is asked about: a folder that differs only in letter case, a short name, or a name the system stores in another form is refused, and a part that does not exist yet is made empty and checked before any text is written. The block also keeps opskit's own temporary files out. Machine-scope files that lie inside the repository (a home folder that is the repository) are judged too, and need the person's own ignore rule. When opskit's data folder lies inside the repository, its kit.lock and backups are judged the same way. What the guard does not promise:
 
-1. **The name on disk can differ from the name judged.** The guard judges the name opskit writes. Where the file system stores the file under another name (a name the operating system rewrites, or an existing folder that differs only in letter case in a repository with `core.ignorecase=false`), the file on disk is not the one judged.
-2. **A source's letter case is not compared.** A repository file used as a source counts as tracked, and so as public, without regard to letter case.
-3. **Temporary files.** A temporary file left by an interrupted write is not in the exclude block.
-4. **Machine-scope files are not judged**, also when the home folder is itself the public repository.
+1. **A machine-only sync runs no guard.** `opskit sync --machine-only`, or a sync with no repository in play, judges nothing, even when the home folder is a public repository.
+2. **Plan and sync can differ about a name that does not exist yet.** Plan, `--dry-run` and doctor cannot know how the file system will store a folder or file that is not there yet, so they show it as written; `sync` then refuses it when the system stores the name otherwise. The difference is always in the safe direction.
+3. **A negation before opskit's block can refuse in plan only.** On the first sync, before opskit's block is on disk, a negation in `.git/info/exclude` makes plan, `--dry-run` and doctor refuse a file that `sync` then writes, because `sync` writes the block after it and git goes by the last line that matches. This is a false refusal in the safe direction, and it happens once.
+4. **The rest of the data folder is not judged.** When opskit's data folder lies inside the public repository, the guard judges only its kit.lock and backups, not the other files there (such as the list of enrolled repositories).
+5. **Changes made while sync runs.** A process that renames or creates a folder on the way to a target between the guard's check and the write is not covered.
 
 ## Details of limits 6 to 9 and of the human-approval checks
 

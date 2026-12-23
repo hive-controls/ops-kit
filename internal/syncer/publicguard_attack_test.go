@@ -323,7 +323,7 @@ func TestPublicGuardGitFailureNamesNoPath(t *testing.T) {
 	f.opskit(true, "")
 	f.writeAt(f.ov, "rules/private-a.md", privateRule("Overlay Rule"))
 	f.writeAt(f.repo, ".git/index", "this is not a git index\n")
-	plan, err := f.realGitEngine(claude.New()).Plan(ctx, f.opts(false))
+	plan, err := f.engine(claude.New()).Plan(ctx, f.opts(false))
 	if err != nil {
 		t.Fatalf("Plan: %v", err)
 	}
