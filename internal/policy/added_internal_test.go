@@ -278,10 +278,16 @@ func TestMainResolverHasTheDecisionsTimeLimit(t *testing.T) {
 			t.Errorf("main's resolver with the limit %v: %+v, want understood %v (else past the deadline)", c.timeout, r, c.understood)
 		}
 	}
-	// Decide gives the request's limit to the scan: spent, a removal is refused for taking too long.
-	res := Evaluate(Request{ToolName: "Bash", Command: "rm -f build/old.txt", Dialect: DialectBash, Cwd: dir, RepoRoot: dir, AnalysisTimeout: -time.Second})
-	if res.Decision != DecisionDeny || res.RuleID != ruleAnalysisBudget || !strings.Contains(res.Reason, analysisTimeReason) {
-		t.Errorf("a spent limit: want the analysis-budget refusal for taking too long, got %s %s (%s)", res.Decision, res.RuleID, res.Reason)
+	// Decide gives the request's limit to the scan: spent, a removal is refused for taking too long. The secret-file
+	// checks have the same limit, and past it the path counts as secret, a permanent finding that leads the refusal;
+	// the analysis-budget finding is the other.
+	d := Decide(Request{ToolName: "Bash", Command: "rm -f build/old.txt", Dialect: DialectBash, Cwd: dir, RepoRoot: dir, AnalysisTimeout: -time.Second})
+	rules := map[string]bool{}
+	for _, f := range d.Findings() {
+		rules[f.RuleID] = true
+	}
+	if res := d.Commit(); res.Decision != DecisionDeny || !rules[ruleAnalysisBudget] || !rules[ruleSecretFileAccess] {
+		t.Errorf("a spent limit: want a refusal with the analysis-budget and the secret-file-access findings, got %s %s (%s), findings %v", res.Decision, res.RuleID, res.Reason, d.Findings())
 	}
 	if res := Evaluate(Request{ToolName: "Bash", Command: "rm -f build/old.txt", Dialect: DialectBash, Cwd: dir, RepoRoot: dir, AnalysisTimeout: testAnalysisTimeout}); res.Decision != DecisionAllow {
 		t.Errorf("a lifted limit: want allowed, got %s %s (%s)", res.Decision, res.RuleID, res.Reason)

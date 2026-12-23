@@ -123,7 +123,7 @@ func TestIsSecretPathResolvedThroughChains(t *testing.T) {
 		{"c6", 2, 200, filepath.Join(base, "plain.txt"), true, "200 links: not shown safe"},
 	} {
 		link := chain(c.name, c.depth, c.n, c.to)
-		if got := isSecretPathResolved(nil, base, link, time.Hour); got != c.want {
+		if got := IsSecretPathResolvedWithin(nil, base, link, time.Hour); got != c.want {
 			t.Errorf("%s: IsSecretPathResolved = %v, want %v", c.whyTheAnswer, got, c.want)
 		}
 	}
@@ -141,7 +141,7 @@ func TestIsSecretPathResolvedThroughChains(t *testing.T) {
 	if err := os.Symlink(filepath.Join(base, ".env"), filepath.Join(deep, "lnk")); err != nil {
 		t.Skipf("cannot create a symbolic link here: %v", err)
 	}
-	if !isSecretPathResolved(nil, base, filepath.Join(deep, "lnk"), time.Hour) {
+	if !IsSecretPathResolvedWithin(nil, base, filepath.Join(deep, "lnk"), time.Hour) {
 		t.Error("a link to .env at the end of 140 nested directories was not reported secret")
 	}
 }

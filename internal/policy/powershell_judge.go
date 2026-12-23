@@ -1464,7 +1464,7 @@ func (s *scan) literalNames(t psText, baseDir string) {
 	if !s.spend(n + psCostName*len(toks)) {
 		return
 	}
-	isSecret := func(c string) bool { return isNamedSecret(baseDir, c, s.pol.ExtraSecretPaths) }
+	isSecret := func(c string) bool { return isNamedSecret(baseDir, c, s.pol.ExtraSecretPaths, s.timeout) }
 	for _, tok := range toks {
 		if hit, ok := inlineSecretToken(tok, isSecret, s.pol.ExtraSecretPaths); ok {
 			s.add(&ruleFinding{

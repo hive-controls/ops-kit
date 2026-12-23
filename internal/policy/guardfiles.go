@@ -700,7 +700,7 @@ func (s *scan) globOne(baseDir, alt string) (names []string, listed, cut bool) {
 	if s.canon(baseDir).Canonicalize(globDir(pattern)).Reason == paths.ReasonNetwork {
 		return []string{alt}, false, false
 	}
-	matches, err := filepath.Glob(pattern)
+	matches, err := listGlob(pattern)
 	if err != nil || len(matches) == 0 {
 		return []string{alt}, false, false
 	}
@@ -1229,6 +1229,9 @@ func isDir(baseDir, p string) bool {
 
 // statDir is os.Stat, a variable only so that a test can see which paths isDir looks at.
 var statDir = os.Stat
+
+// listGlob is filepath.Glob, a variable only so that a test can see which patterns globOne lists.
+var listGlob = filepath.Glob
 
 // localDir is isDir for a path not on the network: a network path (the resolver's rule, as for a glob) is never
 // looked at, so that text cannot make the hook wait on, or send credentials to, another host.

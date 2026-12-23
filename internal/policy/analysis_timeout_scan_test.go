@@ -15,9 +15,10 @@ import (
 // their own limit (spent, lifted, or a machine's own), each with why. Each must still set one, so the list cannot go
 // stale.
 var limitTests = map[string]string{
-	"internal/hookrt/analysis_budget_test.go:TestSpentAnalysisTimeRefusesOnEveryPath": "a spent limit refuses on every path, and Rederive",
-	"internal/hookrt/approvals_net_test.go:run":                                       "a differential machine's own limit, testAnalysisTimeout unless a limit test sets it",
-	"internal/policy/added_internal_test.go:TestMainResolverHasTheDecisionsTimeLimit": "a spent and a lifted limit reach the resolver",
+	"internal/hookrt/analysis_budget_test.go:TestSpentAnalysisTimeRefusesOnEveryPath":           "a spent limit refuses on every path, and Rederive",
+	"internal/hookrt/approvals_net_test.go:run":                                                 "a differential machine's own limit, testAnalysisTimeout unless a limit test sets it",
+	"internal/policy/added_internal_test.go:TestMainResolverHasTheDecisionsTimeLimit":           "a spent and a lifted limit reach the resolver",
+	"internal/policy/secret_timeout_internal_test.go:TestSecretChecksHaveTheDecisionsTimeLimit": "a lifted limit and the binary's reach every secret check, under a stall",
 }
 
 // TestDecisionTestsLiftTheAnalysisTime holds every test of the module to a time limit no test run reaches, so that no

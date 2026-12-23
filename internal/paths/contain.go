@@ -217,6 +217,12 @@ func NewDefaultCanonicalizer(cwd string) *Canonicalizer {
 	return newDefaultCanonicalizer(cwd, nil, DefaultTimeout)
 }
 
+// NewDefaultCanonicalizerWithin is NewDefaultCanonicalizer with its deadline timeout from now, for a caller whose
+// decision has a time limit of its own (the policy floor's analysis budget).
+func NewDefaultCanonicalizerWithin(cwd string, timeout time.Duration) *Canonicalizer {
+	return newDefaultCanonicalizer(cwd, nil, timeout)
+}
+
 func newDefaultCanonicalizer(cwd string, m *Memo, timeout time.Duration) *Canonicalizer {
 	key := cwd
 	if m != nil {
@@ -256,12 +262,14 @@ func IsSecretPathResolved(baseDir, p string) bool { return IsSecretPathResolvedM
 // IsSecretPathResolvedMemo is IsSecretPathResolved with the lookups' answers kept in m (nil: none kept), for the
 // many paths of one decision.
 func IsSecretPathResolvedMemo(m *Memo, baseDir, p string) bool {
-	return isSecretPathResolved(m, baseDir, p, DefaultTimeout)
+	return IsSecretPathResolvedWithin(m, baseDir, p, DefaultTimeout)
 }
 
-// isSecretPathResolved is IsSecretPathResolvedMemo with the lookups' deadline timeout from now. A test gives one no
-// run reaches, so that its answer is the walk's, not the machine's speed: past the deadline every path is secret.
-func isSecretPathResolved(m *Memo, baseDir, p string, timeout time.Duration) bool {
+// IsSecretPathResolvedWithin is IsSecretPathResolvedMemo with the lookups' deadline timeout from now, for a caller
+// whose decision has a time limit of its own (the policy floor's analysis budget). Each call starts its own deadline.
+// Past it the path is secret, so a test that gives a limit no run reaches gets the walk's answer, not the machine's
+// speed.
+func IsSecretPathResolvedWithin(m *Memo, baseDir, p string, timeout time.Duration) bool {
 	if IsSecretPath(p) {
 		return true
 	}

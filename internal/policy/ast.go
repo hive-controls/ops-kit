@@ -73,7 +73,8 @@ type scan struct {
 	memo        *paths.Memo // file-system answers for this decision, shared by every path it resolves
 	memoCharged int         // the memo's lookups already charged to work
 	// timeout is the analysis budget's time limit for main's resolver of each working folder and for the added
-	// phase, each from when it starts (Request.AnalysisTimeout; paths.DefaultTimeout unless a test sets it).
+	// phase, each from when it starts (Request.AnalysisTimeout; paths.DefaultTimeout unless a test sets it). Every
+	// secret-file check has the same limit, each from when it starts.
 	timeout time.Duration
 
 	// The added phase (added.go): extra is set while it runs; x holds its queue and its own resolver.
@@ -226,7 +227,7 @@ func (s *scan) checkRedirTarget(baseDir, target string, ok bool, pos guardPositi
 	} else {
 		s.laterGuardFile(baseDir, target, pos, found)
 	}
-	if ok && isSecretTargetMemo(s.lookups(), baseDir, target, s.pol.ExtraSecretPaths) {
+	if ok && isSecretTargetMemo(s.lookups(), baseDir, target, s.pol.ExtraSecretPaths, s.timeout) {
 		s.add(&ruleFinding{
 			RuleID:    ruleSecretFileAccess,
 			Reason:    fmt.Sprintf("shell redirection references protected secret file %q", target),
