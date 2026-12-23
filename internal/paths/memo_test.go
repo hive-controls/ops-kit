@@ -201,9 +201,22 @@ func TestNothingIsReadAfterALookupWasAbandoned(t *testing.T) {
 	f := linuxFS().dir("/srv/proj")
 	f.block = make(chan struct{})
 	t.Cleanup(func() { close(f.block) })
-	c := newCanonicalizer(Options{GOOS: "linux", Cwd: "/srv/proj", Deadline: time.Now().Add(80 * time.Millisecond)}, f.ops())
-	if got := c.Canonicalize("a/b"); got.Reason != ReasonDeadline {
-		t.Fatalf("got %+v, want the deadline's refusal", got)
+	c := newCanonicalizer(Options{GOOS: "linux", Cwd: "/srv/proj", Deadline: time.Now().Add(time.Hour)}, f.ops())
+	// Until a lookup of c is left running: a call is also refused before any lookup starts when this goroutine
+	// stalled past the deadline, or while other lookups are still stuck. Each call is a refusal; a refusal for a
+	// lookup left running without the mark is the failure, whatever the timing.
+	for i := 0; !c.abandoned; i++ {
+		if i == 1000 {
+			t.Fatal("no lookup was left running in 1,000 calls")
+		}
+		c.deadline = time.Now().Add(80 * time.Millisecond)
+		got := c.Canonicalize("a/b")
+		if got.Reason != ReasonDeadline {
+			t.Fatalf("got %+v, want the deadline's refusal", got)
+		}
+		if got.Detail == "a lookup did not finish before the deadline" && !c.abandoned {
+			t.Fatalf("a lookup was left running and the Canonicalizer is not marked: %+v", got)
+		}
 	}
 	before := f.lookupCount()
 	c.deadline = time.Now().Add(300 * time.Millisecond) // as if the clock stepped back
