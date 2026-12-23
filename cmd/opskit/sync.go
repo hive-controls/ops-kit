@@ -173,6 +173,9 @@ func runSync(args []string, stdout, stderr io.Writer) (code int) {
 				}
 			}
 		}
+		if opts.Check && plan.Refused > 0 {
+			return failSyncRefused(env, stderr, plan.Items, *jsonOut)
+		}
 		if opts.Check && plan.NeedsApply {
 			return env.fail(1, errCodeSyncDrift, "sync changes are needed", "run `opskit sync` to apply them")
 		}
@@ -198,7 +201,32 @@ func runSync(args []string, stdout, stderr io.Writer) (code int) {
 			return env.fail(1, errCodeSyncConflict, "one or more targets changed concurrently (CAS conflict)", "re-run `opskit sync`")
 		}
 	}
+	if res.Refused > 0 {
+		return failSyncRefused(env, stderr, res.Items, *jsonOut)
+	}
 	return 0
+}
+
+// failSyncRefused ends a sync that refused a target (refuse_private): exit 1, never a silent skip.
+// Text mode prints each refusal to stderr, since the apply summary line does not show reasons.
+func failSyncRefused(env *envelopeRun, stderr io.Writer, items []syncer.PlanItem, jsonOut bool) int {
+	n := 0
+	first := ""
+	for _, it := range items {
+		if it.Action != syncer.ActionRefusePrivate {
+			continue
+		}
+		n++
+		if first == "" {
+			first = it.LockKey
+		}
+		if !jsonOut {
+			fmt.Fprintf(stderr, "opskit sync: %s: %s\n", it.LockKey, it.Reason)
+		}
+	}
+	return env.fail(1, errCodeSyncRefused,
+		fmt.Sprintf("%d target(s) refused: private text would go into a file git tracks in this public repository", n),
+		syncer.RefusalFix(first))
 }
 
 func renderPlanText(w io.Writer, plan syncer.PlanResult, hookCaps *doctor.HookCapabilitiesSummary) {
@@ -208,7 +236,11 @@ func renderPlanText(w io.Writer, plan syncer.PlanResult, hookCaps *doctor.HookCa
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", it.Action, it.Scope, it.LockKey, it.Reason)
 	}
 	_ = tw.Flush()
-	fmt.Fprintf(w, "needs_apply=%t protected=%d total=%d\n", plan.NeedsApply, plan.Protected, len(plan.Items))
+	if plan.Refused > 0 {
+		fmt.Fprintf(w, "needs_apply=%t protected=%d refused=%d total=%d\n", plan.NeedsApply, plan.Protected, plan.Refused, len(plan.Items))
+	} else {
+		fmt.Fprintf(w, "needs_apply=%t protected=%d total=%d\n", plan.NeedsApply, plan.Protected, len(plan.Items))
+	}
 	if hookCaps != nil {
 		for _, line := range hookCaps.FormatSummaryLines() {
 			fmt.Fprintln(w, line)
@@ -408,7 +440,11 @@ func runSyncAll(ctx context.Context, resolver paths.Resolver, homeDir string, dr
 				if p := provenance.Build(nil, nil, &plan); provenance.HasChanges(p) {
 					rs.Provenance = &p
 				}
-				if plan.NeedsApply {
+				if plan.Refused > 0 && checkMode {
+					rs.Status = "refused"
+					report.Summary.FailedRepos++
+					hasError = true
+				} else if plan.NeedsApply {
 					report.NeedsApply = true
 					if checkMode {
 						rs.Status = "drift"
@@ -446,6 +482,10 @@ func runSyncAll(ctx context.Context, resolver paths.Resolver, homeDir string, dr
 					rs.Status = "conflict_cas"
 					report.Summary.FailedRepos++
 					hasError = true
+				} else if res.Refused > 0 {
+					rs.Status = "refused"
+					report.Summary.FailedRepos++
+					hasError = true
 				} else {
 					rs.Status = "ok"
 					report.Summary.SyncedRepos++
@@ -480,7 +520,7 @@ func runSyncAll(ctx context.Context, resolver paths.Resolver, homeDir string, dr
 	}
 
 	if hasError {
-		return env.fail(1, errCodeSyncFailed, fmt.Sprintf("sync --all: %d repository(ies) failed or conflicted", report.Summary.FailedRepos), "see data.repos for per-repository status")
+		return env.fail(1, errCodeSyncFailed, fmt.Sprintf("sync --all: %d repository(ies) failed, conflicted or refused a target", report.Summary.FailedRepos), "see data.repos for per-repository status")
 	}
 	if checkMode && report.NeedsApply {
 		return env.fail(1, errCodeSyncDrift, "sync changes are needed", "run `opskit sync --all` to apply them")

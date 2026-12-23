@@ -28,6 +28,9 @@ type DefaultEngine struct {
 	resolver paths.Resolver
 	store    LedgerStore
 	Now      func() time.Time
+	// TrackedFiles lists the files git tracks under a repository root; the public-repo guard asks
+	// it. nil means repos.TrackedFiles.
+	TrackedFiles func(ctx context.Context, repoRoot string) ([]string, error)
 }
 
 // NewEngine constructs a DefaultEngine with injected adapters, path resolver, and ledger store.
@@ -114,6 +117,8 @@ func (e *DefaultEngine) Apply(ctx context.Context, opts Options) (ApplyResult, e
 				res.Protected++
 			case ActionPrune:
 				res.Pruned++
+			case ActionRefusePrivate:
+				res.Refused++
 			}
 		}
 		return res, nil
@@ -143,6 +148,9 @@ func (e *DefaultEngine) Apply(ctx context.Context, opts Options) (ApplyResult, e
 		switch item.Action {
 		case ActionProtectModified:
 			res.Protected++
+
+		case ActionRefusePrivate:
+			res.Refused++
 
 		case ActionSkipUnchanged:
 			res.Skipped++
@@ -462,9 +470,16 @@ func (e *DefaultEngine) planInternal(ctx context.Context, opts Options) (*planne
 		}
 	}
 
-	// Classify deduplicated changes using 3-way heal-vs-protect logic.
+	// Classify deduplicated changes using 3-way heal-vs-protect logic, after the public-repo guard:
+	// a refusal wins over every other decision, --force included.
+	lister := e.TrackedFiles
+	if lister == nil {
+		lister = repos.TrackedFiles
+	}
+	guard := newPublicGuard(ctx, bundle, target, allAdapters, lister)
 	items := make([]PlanItem, 0, len(dedupChanges))
 	protected := 0
+	refused := 0
 	needsApply := false
 	repoExcludeEntries := make([]string, 0)
 
@@ -489,6 +504,11 @@ func (e *DefaultEngine) planInternal(ctx context.Context, opts Options) (*planne
 			ledger = machineLock
 		}
 
+		if item, ok := guard.refusal(ch); ok {
+			refused++
+			items = append(items, item)
+			continue
+		}
 		lockEntry, hasLock := ledger.Entries[ch.LockKey]
 		item := classifyChange(ch, lockEntry, hasLock, opts.Force)
 		if item.Action == ActionProtectModified {
@@ -678,6 +698,7 @@ func (e *DefaultEngine) planInternal(ctx context.Context, opts Options) (*planne
 			Items:      items,
 			NeedsApply: needsApply,
 			Protected:  protected,
+			Refused:    refused,
 		},
 		bundle:             bundle,
 		target:             target,
@@ -787,6 +808,11 @@ func compileIRBundle(ctx context.Context, resolver paths.Resolver, repoRoot stri
 		return harness.IRBundle{}, "", err
 	}
 
+	repoMCPOrigins := make(map[string]string, len(opskitCfg.MCPs))
+	for name := range opskitCfg.MCPs {
+		repoMCPOrigins[name] = harness.OriginRepoConfig
+	}
+
 	var repoSlug string
 	var ovRepo overlay.RepoOverrideBundle
 	if wantRepo && strings.TrimSpace(repoRoot) != "" {
@@ -802,6 +828,9 @@ func compileIRBundle(ctx context.Context, resolver paths.Resolver, repoRoot stri
 			ovRepo = loadedOvRepo
 			if ovRepo.Config != nil {
 				opskitCfg = overlay.MergeRepoOverrideIntoOpskit(opskitCfg, *ovRepo.Config)
+				for name := range ovRepo.Config.MCPs {
+					repoMCPOrigins[name] = harness.OriginOverlay
+				}
 			}
 		}
 	}
@@ -822,6 +851,7 @@ func compileIRBundle(ctx context.Context, resolver paths.Resolver, repoRoot stri
 		machineRules = append(machineRules, harness.RuleDoc{
 			Name:    r.Name,
 			Content: r.Content,
+			Origin:  harness.OriginKit,
 		})
 	}
 	ovRules, err := overlay.LoadRules(overlays)
@@ -835,6 +865,7 @@ func compileIRBundle(ctx context.Context, resolver paths.Resolver, repoRoot stri
 		machineRules = append(machineRules, harness.RuleDoc{
 			Name:    r.Name,
 			Content: r.Content,
+			Origin:  harness.OriginOverlay,
 		})
 	}
 
@@ -848,6 +879,7 @@ func compileIRBundle(ctx context.Context, resolver paths.Resolver, repoRoot stri
 			rules = append(rules, harness.RuleDoc{
 				Name:    r.Name,
 				Content: r.Content,
+				Origin:  harness.OriginKit,
 			})
 		}
 		for _, r := range ovRules {
@@ -857,6 +889,7 @@ func compileIRBundle(ctx context.Context, resolver paths.Resolver, repoRoot stri
 			rules = append(rules, harness.RuleDoc{
 				Name:    r.Name,
 				Content: r.Content,
+				Origin:  harness.OriginOverlay,
 			})
 		}
 		if strings.TrimSpace(repoRoot) != "" {
@@ -867,6 +900,7 @@ func compileIRBundle(ctx context.Context, resolver paths.Resolver, repoRoot stri
 				rules = append(rules, harness.RuleDoc{
 					Name:    r.Name,
 					Content: r.Content,
+					Origin:  harness.OriginOverlay,
 				})
 			}
 			localRules, err := LoadLocalRules(filepath.Join(repoRoot, ".opskit", "local-rules"))
@@ -889,7 +923,7 @@ func compileIRBundle(ctx context.Context, resolver paths.Resolver, repoRoot stri
 			continue
 		}
 		skillIdx[s.Name] = len(skills)
-		skills = append(skills, toHarnessSkillDoc(s))
+		skills = append(skills, toHarnessSkillDoc(s, harness.OriginKit))
 		seenSkills[s.Name] = "core"
 	}
 
@@ -898,7 +932,7 @@ func compileIRBundle(ctx context.Context, resolver paths.Resolver, repoRoot stri
 		return harness.IRBundle{}, "", err
 	}
 	for _, s := range ovSkills {
-		doc := toHarnessSkillDoc(s)
+		doc := toHarnessSkillDoc(s, harness.OriginOverlay)
 		if src, exists := seenSkills[s.Name]; exists && src == "core" {
 			skills[skillIdx[s.Name]] = doc
 			seenSkills[s.Name] = "overlay"
@@ -918,7 +952,7 @@ func compileIRBundle(ctx context.Context, resolver paths.Resolver, repoRoot stri
 	agents := make([]harness.AgentDoc, 0, len(ovAgents))
 	seenAgents := make(map[string]string, len(ovAgents))
 	for _, ag := range ovAgents {
-		agents = append(agents, toHarnessAgentDoc(ag))
+		agents = append(agents, toHarnessAgentDoc(ag, harness.OriginOverlay))
 		seenAgents[ag.Name] = "overlay"
 	}
 
@@ -969,7 +1003,7 @@ func compileIRBundle(ctx context.Context, resolver paths.Resolver, repoRoot stri
 	var includeInstructions []harness.IncludedInstruction
 	if wantRepo && strings.TrimSpace(repoRoot) != "" {
 		for _, s := range ovRepo.Skills {
-			doc := toHarnessSkillDoc(s)
+			doc := toHarnessSkillDoc(s, harness.OriginOverlay)
 			if prevSrc, dup := seenSkills[doc.Name]; dup {
 				return harness.IRBundle{}, "", fmt.Errorf("overlay repo skill %q collides with %s", doc.Name, prevSrc)
 			}
@@ -990,7 +1024,7 @@ func compileIRBundle(ctx context.Context, resolver paths.Resolver, repoRoot stri
 		}
 
 		for _, a := range ovRepo.Agents {
-			doc := toHarnessAgentDoc(a)
+			doc := toHarnessAgentDoc(a, harness.OriginOverlay)
 			if prevSrc, dup := seenAgents[doc.Name]; dup {
 				return harness.IRBundle{}, "", fmt.Errorf("overlay repo agent %q collides with %s", doc.Name, prevSrc)
 			}
@@ -1033,6 +1067,7 @@ func compileIRBundle(ctx context.Context, resolver paths.Resolver, repoRoot stri
 		RepoAgents:          repoAgents,
 		UserMCPs:            filterEnabledMCPs(profileCfg.MCPs),
 		RepoMCPs:            repoMCPs,
+		RepoMCPOrigins:      repoMCPOrigins,
 	}, repoSlug, nil
 }
 
@@ -1144,10 +1179,15 @@ func ResolveConfiguredExtras(resolver paths.Resolver, profileCfg formats.Profile
 			pk  content.Pack
 			err error
 		)
-		if dir, _, ok, rerr := overlay.ResolvePackDir(overlays, cfgDir, req.name); rerr != nil {
+		origin := harness.OriginKit
+		if dir, source, ok, rerr := overlay.ResolvePackDir(overlays, cfgDir, req.name); rerr != nil {
 			return ConfiguredExtras{}, fmt.Errorf("resolve pack %q: %w", req.name, rerr)
 		} else if ok {
 			pk, err = content.LoadPackDir(req.name, dir)
+			origin = harness.OriginOverlay
+			if strings.HasPrefix(source, "local:") {
+				origin = harness.OriginConfigPack
+			}
 		} else {
 			pk, err = content.LoadPack(req.name)
 		}
@@ -1162,6 +1202,7 @@ func ResolveConfiguredExtras(resolver paths.Resolver, profileCfg formats.Profile
 				res.MachinePackRules = append(res.MachinePackRules, harness.RuleDoc{
 					Name:    r.Name,
 					Content: r.Content,
+					Origin:  origin,
 				})
 			}
 		}
@@ -1173,6 +1214,7 @@ func ResolveConfiguredExtras(resolver paths.Resolver, profileCfg formats.Profile
 				doc := harness.RuleDoc{
 					Name:    r.Name,
 					Content: r.Content,
+					Origin:  origin,
 				}
 				res.PackRules = append(res.PackRules, doc)
 				if res.PackRulesByPack == nil {
@@ -1190,7 +1232,7 @@ func ResolveConfiguredExtras(resolver paths.Resolver, profileCfg formats.Profile
 				scopeLabel = "pack:" + req.name
 			}
 			seenSkills[s.Name] = scopeLabel
-			doc := toHarnessSkillDoc(s)
+			doc := toHarnessSkillDoc(s, origin)
 			if req.machine {
 				res.PackSkills = append(res.PackSkills, doc)
 			}
@@ -1211,7 +1253,7 @@ func ResolveConfiguredExtras(resolver paths.Resolver, profileCfg formats.Profile
 				scopeLabel = "pack:" + req.name
 			}
 			seenAgents[ag.Name] = scopeLabel
-			doc := toHarnessAgentDoc(ag)
+			doc := toHarnessAgentDoc(ag, origin)
 			if req.machine {
 				res.PackAgents = append(res.PackAgents, doc)
 			}
@@ -1287,6 +1329,7 @@ func ResolveConfiguredExtras(resolver paths.Resolver, profileCfg formats.Profile
 			Description: desc,
 			Content:     string(raw),
 			Assets:      assets,
+			Origin:      harness.OriginExternal,
 		})
 	}
 
@@ -1345,16 +1388,17 @@ func toHarnessSkillAssets(in []content.SkillAsset) []harness.SkillAsset {
 	return out
 }
 
-func toHarnessSkillDoc(s content.Skill) harness.SkillDoc {
+func toHarnessSkillDoc(s content.Skill, origin string) harness.SkillDoc {
 	return harness.SkillDoc{
 		Name:        s.Name,
 		Description: s.Description,
 		Content:     s.Content,
 		Assets:      toHarnessSkillAssets(s.Assets),
+		Origin:      origin,
 	}
 }
 
-func toHarnessAgentDoc(a content.Agent) harness.AgentDoc {
+func toHarnessAgentDoc(a content.Agent, origin string) harness.AgentDoc {
 	return harness.AgentDoc{
 		Name:        a.Name,
 		Description: a.Description,
@@ -1366,6 +1410,7 @@ func toHarnessAgentDoc(a content.Agent) harness.AgentDoc {
 		Skills:      append([]string(nil), a.Skills...),
 		Body:        a.Body,
 		Raw:         a.Raw,
+		Origin:      origin,
 	}
 }
 
@@ -1377,7 +1422,7 @@ func LoadLocalAgents(repoRoot string) ([]harness.AgentDoc, error) {
 	}
 	out := make([]harness.AgentDoc, 0, len(agents))
 	for _, ag := range agents {
-		out = append(out, toHarnessAgentDoc(ag))
+		out = append(out, toHarnessAgentDoc(ag, harness.OriginLocal))
 	}
 	return out, nil
 }
@@ -1389,7 +1434,7 @@ func loadLocalSkills(repoRoot string) ([]harness.SkillDoc, error) {
 	}
 	out := make([]harness.SkillDoc, 0, len(skills))
 	for _, sk := range skills {
-		doc := toHarnessSkillDoc(sk)
+		doc := toHarnessSkillDoc(sk, harness.OriginLocal)
 		dirName := sk.DirName
 		if dirName == "" {
 			dirName = sk.Name
@@ -1458,6 +1503,7 @@ func LoadLocalRules(dir string) ([]harness.RuleDoc, error) {
 		out = append(out, harness.RuleDoc{
 			Name:    "local/" + name,
 			Content: string(raw),
+			Origin:  harness.OriginLocal,
 		})
 	}
 	return out, nil

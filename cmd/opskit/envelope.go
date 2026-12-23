@@ -89,6 +89,7 @@ const (
 	errCodeSyncDrift           = "sync_drift"            // sync --check found changes to apply
 	errCodeSyncConflict        = "sync_conflict"         // a target changed during apply (CAS conflict)
 	errCodeSyncFailed          = "sync_failed"           // sync --all: at least one repository failed
+	errCodeSyncRefused         = "sync_refused"          // a target was refused: private text into a tracked file of a public repository
 	errCodeAdoptStage2Failed   = "adopt_stage2_failed"   // adopt --apply Stage 2 step failed
 	errCodeDocsLintFailed      = "docs_lint_failed"      // docs lint reported problems
 	errCodeDocsLLMsStale       = "docs_llms_stale"       // docs llms --check: llms.txt would change
