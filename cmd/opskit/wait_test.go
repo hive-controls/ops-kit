@@ -135,6 +135,10 @@ func ownWaitClock(t *testing.T) (moved func() time.Duration) {
 	}
 }
 
+// hangGuard is how long a test in this package waits before it calls the code hung. It only catches a hang: no test
+// asserts how fast the code is.
+const hangGuard = time.Minute
+
 // waitIn runs waitForSeat and returns what it answered. Its timer only catches a hang.
 func waitIn(t *testing.T, what string, wait func() (waitOutcome, error)) (waitOutcome, error) {
 	t.Helper()
@@ -150,7 +154,7 @@ func waitIn(t *testing.T, what string, wait func() (waitOutcome, error)) (waitOu
 	select {
 	case a := <-done:
 		return a.res, a.err
-	case <-time.After(time.Minute):
+	case <-time.After(hangGuard):
 		t.Fatalf("the wait hung: %s", what)
 		return waitOutcome{}, nil
 	}
@@ -274,14 +278,20 @@ func TestWaitReportsACockpitRefusal(t *testing.T) {
 }
 
 // A Cockpit that takes the connection and never answers: a 4 s wait still
-// reaches the daemon within the 4 s, because each call is cut before the time
-// kept for the daemon (1 s of 4). The test reads what the code decided, not how
-// long the machine took: the Cockpit's call asked for a 2 s hold (the 3 s left
-// before the daemon's second, less the half second of grace, in whole seconds),
-// carried the deadline 2.5 s from the wait's start (the hold and its grace) and
-// was ended by it; the daemon was asked for what was left (at most 1.5 s), and
-// its wake ended the wait. Without the daemon's second the deadline would be
-// 3.5 s, with two seconds 1.5 s.
+// reaches the daemon within the 4 s, because the Cockpit's call is cut before
+// the time kept for the daemon (1 s of 4). The test reads what the code decided,
+// not how long the machine took, and what the code decides is a window, not a
+// moment: a call asks for a hold in whole seconds (the time left before the
+// daemon's second, less the half second of grace, rounded down) and is cut at
+// that hold and its grace or at the daemon's second, whichever comes first.
+// With T0 the wait's start and e the time the code takes before the call (it
+// reads the cached handshake from disk), the hold is 2 s while e is under half a
+// second and 1 s after, so the cut is at T0+e+2.5 s, then at the earlier of
+// T0+e+1.5 s and T0+3 s: for every e under the 3 s before the daemon's second it
+// lies from T0+2 s to T0+3 s. Without the daemon's second it would come later
+// (T0+3.5 s with no delay), with two seconds earlier (T0+1.5 s). The call was
+// ended by that deadline, the daemon was asked once for what was left (2 s at
+// most, never less than nothing), and its wake ended the wait.
 func TestWaitReachesTheDaemonWithinTheTimeoutWhenTheCockpitHangs(t *testing.T) {
 	dir := t.TempDir()
 	rt, daemonCalls := runningDaemon(t, dir, "poll-seat")
@@ -308,14 +318,17 @@ func TestWaitReachesTheDaemonWithinTheTimeoutWhenTheCockpitHangs(t *testing.T) {
 	if len(calls) != 1 || !errors.Is(calls[0].ended, context.DeadlineExceeded) {
 		t.Fatalf("Cockpit calls %+v; want one wait call, ended by its deadline", calls)
 	}
-	wantDeadlines(t, "the Cockpit's wait call", calls, 1, before, 2500*time.Millisecond)
+	if c := calls[0]; c.deadline.Before(before.Add(2*time.Second)) || c.deadline.After(c.sent.Add(3*time.Second)) {
+		t.Fatalf("the Cockpit's wait call was cut at %v, want 2 s to 3 s after the wait's start, inside the time the daemon's second leaves (between %v and %v)",
+			c.deadline, before.Add(2*time.Second), c.sent.Add(3*time.Second))
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	if len(asked) != 1 {
 		t.Fatalf("the daemon was asked %d time(s), want once", len(asked))
 	}
-	if left, perr := strconv.ParseFloat(asked[0], 64); perr != nil || left < 0 || left > 1.5 {
-		t.Errorf("the daemon was asked for %q s, want what was left of the wait after the Cockpit's call: at most 1.5 s", asked[0])
+	if left, perr := strconv.ParseFloat(asked[0], 64); perr != nil || left < 0 || left > 2 {
+		t.Errorf("the daemon was asked for %q s, want what was left of the wait after the Cockpit's call was cut: 0 to 2 s", asked[0])
 	}
 	if !strings.Contains(note.String(), "asking the local daemon") {
 		t.Errorf("stderr %q does not say the daemon was asked", note.String())

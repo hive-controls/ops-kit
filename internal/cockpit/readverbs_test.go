@@ -178,7 +178,7 @@ func TestReadVerbsAreBoundedByTheReadDeadline(t *testing.T) {
 			cl := metaClient(t, "http://127.0.0.1:1", readEnv, func(cfg *cockpit.Config) {
 				cfg.ReadTimeout = c.timeout
 				// The shared HTTP client's own limit must not be what stops these.
-				cfg.HTTPClient = &http.Client{Transport: rec, Timeout: time.Minute}
+				cfg.HTTPClient = &http.Client{Transport: rec, Timeout: hangGuard}
 			})
 			calls := []struct {
 				name string

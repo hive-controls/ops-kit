@@ -20,6 +20,10 @@ import (
 	"github.com/hive-controls/ops-kit/internal/store"
 )
 
+// hangGuard is how long a test in this package waits before it calls the code hung. It only catches a hang: no test
+// asserts how fast the code is.
+const hangGuard = time.Minute
+
 func TestCockpitLoopbackGuardAndZeroSecretErrorLeak(t *testing.T) {
 	secret := "tok_test_" + "supersecretvalue123"
 	c := cockpit.NewClient(cockpit.Config{
@@ -366,9 +370,13 @@ func TestCockpitAdminTokenCacheRefreshAndUnlockDuringResolve(t *testing.T) {
 		_, _ = c.ListRooms(ctx, "", false)
 	}()
 
-	// No time limit of its own: only a ListRooms that never reaches the resolver keeps this waiting, and go test's
-	// own limit then names it.
-	<-slowEntered
+	// The timer only catches a ListRooms that never reaches the resolver.
+	select {
+	case <-slowEntered:
+	case <-time.After(hangGuard):
+		close(slowRelease)
+		t.Fatal("ListRooms hung: it never reached the resolver")
+	}
 
 	// The slow resolver is not released before AdminToken answers, so an AdminToken blocked behind it never answers:
 	// the timer only catches that hang.
@@ -382,7 +390,7 @@ func TestCockpitAdminTokenCacheRefreshAndUnlockDuringResolve(t *testing.T) {
 		if err != nil {
 			t.Fatalf("concurrent AdminToken failed: %v", err)
 		}
-	case <-time.After(time.Minute):
+	case <-time.After(hangGuard):
 		close(slowRelease)
 		t.Fatal("concurrent AdminToken hung while the slow resolver ran (c.mu was held across Resolve)")
 	}
