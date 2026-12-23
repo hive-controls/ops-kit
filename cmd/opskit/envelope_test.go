@@ -28,8 +28,14 @@ import (
 
 // TestMain lets a test re-exec the test binary as a stand-in `opskit` that prints
 // a canned stdout, so the upgrade preview consumer can be tested through a real
-// child process.
+// child process. With OPSKIT_TEST_PRINT_ENV=NAME it prints the value of NAME and
+// exits, so an exec-env test can see what reached its child without running a
+// tool from PATH.
 func TestMain(m *testing.M) {
+	if name := os.Getenv(testPrintEnvVar); name != "" {
+		_, _ = os.Stdout.WriteString(os.Getenv(name))
+		os.Exit(0)
+	}
 	if stub := os.Getenv("OPSKIT_TEST_STUB_STDOUT_FILE"); stub != "" {
 		data, err := os.ReadFile(stub)
 		if err != nil {
