@@ -70,6 +70,10 @@ func EnrollRepo(repoRoot string, opts EnrollOptions) (string, error) {
 		PublicRepo: opts.PublicRepo,
 		Packs:      packs,
 	}
+	if opts.PublicRepo {
+		// Rules go to untracked local files from the first sync, so no tracked file takes private text.
+		cfg.Projection = "local"
+	}
 	data, err := encodeYAML(cfg)
 	if err != nil {
 		return "", fmt.Errorf("enroll repo: encode .opskit.yaml: %w", err)

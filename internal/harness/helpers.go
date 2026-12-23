@@ -950,6 +950,9 @@ const (
 	// RuleBeginMarker and RuleEndMarker delimit ops-kit-owned rules spliced into shared markdown files.
 	RuleBeginMarker = "<!-- opskit:begin -->"
 	RuleEndMarker   = "<!-- opskit:end -->"
+	// ClaudeMDPointer is the whole CLAUDE.md opskit writes beside a spliced AGENTS.md: a fixed
+	// pointer that carries no rule text.
+	ClaudeMDPointer = "@AGENTS.md\n"
 	// RuleManagedKey is recorded in kit.lock ManagedKeys for marker-spliced rule files.
 	RuleManagedKey = "opskit-rules"
 )

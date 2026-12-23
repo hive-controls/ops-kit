@@ -70,6 +70,9 @@ type RuleDoc struct {
 	Name    string
 	Content string
 	Origin  string
+	// SourcePath is the repo-relative file a repository's own rule came from (OriginLocal); the
+	// public-repo guard counts it public exactly when git tracks that file.
+	SourcePath string
 }
 
 // SkillAsset represents an auxiliary file bundled inside a skill directory (e.g., references/, scripts/).
@@ -89,6 +92,7 @@ type SkillDoc struct {
 	Assets       []SkillAsset
 	CanonicalDir string
 	Origin       string
+	SourcePath   string // repo-relative folder of a repository's own skill (OriginLocal)
 }
 
 // AgentDoc represents one canonical portable subagent definition in the IR bundle.
@@ -104,6 +108,7 @@ type AgentDoc struct {
 	Body        string
 	Raw         string
 	Origin      string
+	SourcePath  string // repo-relative file of a repository's own agent (OriginLocal)
 }
 
 // IncludedInstruction represents a read-only repository instruction file included at sync time.

@@ -9,8 +9,8 @@ import (
 )
 
 // TestTrackedFilesFailsClosedInsideARepository: a git that fails or never answers inside a
-// repository is an error (the caller then treats every file as tracked), never an empty list;
-// outside any repository there is nothing git could publish.
+// repository is an error (the caller then treats every file as tracked), never an empty list, and
+// says which kind of failure it was; outside any repository the error is ErrNoRepository.
 func TestTrackedFilesFailsClosedInsideARepository(t *testing.T) {
 	notStarted := errors.New(`exec: "git": executable file not found in $PATH`)
 	timedOut := errors.Join(ErrGitUnanswered, errors.New("no answer within 5s"))
@@ -22,13 +22,13 @@ func TestTrackedFilesFailsClosedInsideARepository(t *testing.T) {
 		git        answers
 		want       []string
 		wantErr    bool
+		refused    bool
 	}{
-		{"index listed", true, answers{"ls-files --cached": {out: "AGENTS.md\x00docs/a b.md\x00"}}, []string{"AGENTS.md", "docs/a b.md"}, false},
-		{"empty index", true, answers{"ls-files --cached": {out: ""}}, nil, false},
-		{"git refuses the repository", true, answers{"ls-files --cached": dubious}, nil, true},
-		{"git missing inside a repository", true, answers{"ls-files --cached": {fail: notStarted}}, nil, true},
-		{"git does not answer", true, answers{"ls-files --cached": {fail: timedOut}}, nil, true},
-		{"no repository at all", false, answers{"ls-files --cached": {code: 128, errOut: "fatal: not a git repository"}}, nil, false},
+		{"index listed", true, answers{"ls-files --cached": {out: "AGENTS.md\x00docs/a b.md\x00"}}, []string{"AGENTS.md", "docs/a b.md"}, false, false},
+		{"empty index", true, answers{"ls-files --cached": {out: ""}}, nil, false, false},
+		{"git refuses the repository", true, answers{"ls-files --cached": dubious}, nil, true, true},
+		{"git missing inside a repository", true, answers{"ls-files --cached": {fail: notStarted}}, nil, true, false},
+		{"git does not answer", true, answers{"ls-files --cached": {fail: timedOut}}, nil, true, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -43,6 +43,9 @@ func TestTrackedFilesFailsClosedInsideARepository(t *testing.T) {
 				if err == nil || !errors.Is(err, ErrGitUnanswered) || !strings.Contains(err.Error(), "list tracked files") {
 					t.Fatalf("want an ErrGitUnanswered error, got %v (files %v)", err, got)
 				}
+				if errors.Is(err, ErrGitRefused) != tc.refused || errors.Is(err, ErrNoRepository) {
+					t.Fatalf("refused=%t, want %t: %v", errors.Is(err, ErrGitRefused), tc.refused, err)
+				}
 				return
 			}
 			if err != nil {
@@ -52,5 +55,15 @@ func TestTrackedFilesFailsClosedInsideARepository(t *testing.T) {
 				t.Fatalf("got %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestTrackedFilesNoRepository: with no .git at or above the folder there is no index, which is not
+// the same as an empty one, so the answer is ErrNoRepository.
+func TestTrackedFilesNoRepository(t *testing.T) {
+	root := slugTestRoot(t, false)
+	git := scriptedGit(map[string]fakeAnswer{"ls-files --cached": {code: 128, errOut: "fatal: not a git repository"}})
+	if got, err := trackedFiles(context.Background(), git, root); !errors.Is(err, ErrNoRepository) || got != nil {
+		t.Fatalf("got %q, %v; want ErrNoRepository", got, err)
 	}
 }

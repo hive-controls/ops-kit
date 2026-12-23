@@ -1276,8 +1276,13 @@ func runStage2Finalization(ctx context.Context, opts ApplyOptions, plan Plan, da
 			RepoOnly:    opts.Scope == ScopeRepo,
 			MachineOnly: opts.Scope == ScopeMachine,
 		}
-		if _, err := eng.Apply(ctx, syncOpts); err != nil {
+		res, err := eng.Apply(ctx, syncOpts)
+		if err != nil {
 			rep.Stage2Error = fmt.Sprintf("Stage 2 sync failed (Stage 1 committed; run `opskit sync` or `opskit adopt --restore %s`): %v", rep.QuarantineID, err)
+			return rep, nil
+		}
+		if lines := syncer.RefusalLines(res.Items); len(lines) > 0 {
+			rep.Stage2Error = fmt.Sprintf("Stage 2 sync refused %d target(s) (Stage 1 committed; the rest was synced): %s", len(lines), strings.Join(lines, "; "))
 			return rep, nil
 		}
 	}

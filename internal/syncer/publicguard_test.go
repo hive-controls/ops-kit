@@ -19,6 +19,7 @@ import (
 	"github.com/hive-controls/ops-kit/internal/harness/kimi"
 	"github.com/hive-controls/ops-kit/internal/harness/opencode"
 	"github.com/hive-controls/ops-kit/internal/paths"
+	"github.com/hive-controls/ops-kit/internal/repos"
 	"github.com/hive-controls/ops-kit/internal/syncer"
 )
 
@@ -26,7 +27,8 @@ import (
 const privateText = "Private marker: this sentence must never reach a public file."
 
 // pubFixture is a temporary git repository ("pubrepo", so its overlay slug is pubrepo) with an
-// overlay and a config folder of its own: nothing on this machine is read.
+// overlay and a config folder of its own: nothing on this machine is read, git included (no global
+// or system git config).
 type pubFixture struct {
 	t      *testing.T
 	res    paths.Resolver
@@ -39,6 +41,12 @@ type pubFixture struct {
 func newPubFixture(t *testing.T, harnesses ...string) *pubFixture {
 	t.Helper()
 	tmp := t.TempDir()
+	gitCfg := filepath.Join(tmp, "gitconfig")
+	if err := os.WriteFile(gitCfg, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", gitCfg)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	res, _, home := newTestResolver(t, tmp)
 	cfgDir, err := res.ConfigDir()
 	if err != nil {
@@ -115,7 +123,32 @@ func (f *pubFixture) read(rel string) string {
 	return string(raw)
 }
 
+// engine is an engine whose guard reads git's index as listed once, now, by the fixture: no row
+// depends on the time bound of the real lookup (realGitEngine and the CLI test cover that path).
 func (f *pubFixture) engine(adapters ...harness.HarnessAdapter) *syncer.DefaultEngine {
+	f.t.Helper()
+	eng := f.realGitEngine(adapters...)
+	var files []string
+	var err error
+	if _, statErr := os.Lstat(filepath.Join(f.repo, ".git")); statErr != nil {
+		err = repos.ErrNoRepository
+	} else {
+		out, gitErr := exec.Command("git", "-C", f.repo, "ls-files", "--cached", "-z").Output()
+		if gitErr != nil {
+			f.t.Fatalf("git ls-files: %v", gitErr)
+		}
+		for _, p := range strings.Split(string(out), "\x00") {
+			if p != "" {
+				files = append(files, p)
+			}
+		}
+	}
+	eng.TrackedFiles = func(context.Context, string) ([]string, error) { return files, err }
+	return eng
+}
+
+// realGitEngine is an engine whose guard asks git itself (repos.TrackedFiles).
+func (f *pubFixture) realGitEngine(adapters ...harness.HarnessAdapter) *syncer.DefaultEngine {
 	return syncer.NewEngine(adapters, f.res, syncer.NewFileLedgerStore())
 }
 
@@ -183,6 +216,14 @@ func guardRows() []guardRow {
 			}},
 		{name: "rules/local-rule", harness: "claude", adapter: claudeAdapter, target: "AGENTS.md", private: true, label: ".opskit/local-*",
 			setup: func(f *pubFixture) { f.writeAt(f.repo, ".opskit/local-rules/l.md", privateRule("Local Rule")) }},
+		// A repository's own source file is public exactly when git has it in its index.
+		{name: "rules/tracked-local-rule", harness: "claude", adapter: claudeAdapter, target: "AGENTS.md", yaml: "track_local_authored: true\n",
+			setup: func(f *pubFixture) {
+				f.writeAt(f.repo, ".opskit/local-rules/l.md", "# Local\n\nCommitted on purpose.\n")
+				f.git("add", "--", ".opskit/local-rules/l.md")
+			}},
+		{name: "rules/untracked-local-rule-track-authored", harness: "claude", adapter: claudeAdapter, target: "AGENTS.md", yaml: "track_local_authored: true\n", private: true, label: ".opskit/local-*",
+			setup: func(f *pubFixture) { f.writeAt(f.repo, ".opskit/local-rules/l.md", privateRule("Local Rule")) }},
 		{name: "rules/untracked-include", harness: "claude", adapter: claudeAdapter, target: "AGENTS.md", yaml: "include_instructions:\n  - docs/notes.md\n", private: true, label: "untracked include_instructions",
 			setup: func(f *pubFixture) { f.writeAt(f.repo, "docs/notes.md", "notes\n") }},
 		{name: "rules/tracked-include", harness: "claude", adapter: claudeAdapter, target: "AGENTS.md", yaml: "include_instructions:\n  - docs/notes.md\n",
@@ -206,11 +247,32 @@ func guardRows() []guardRow {
 			setup: func(f *pubFixture) {
 				f.writeAt(f.repo, ".opskit/local-skills/local-skill/SKILL.md", "---\nname: local-skill\ndescription: Local skill.\n---\n"+privateText+"\n")
 			}},
+		{name: "skill/tracked-local-skill", harness: "claude", adapter: claudeAdapter, target: ".claude/skills/local-skill/SKILL.md", yaml: "track_local_authored: true\n",
+			setup: func(f *pubFixture) {
+				f.writeAt(f.repo, ".opskit/local-skills/local-skill/SKILL.md", "---\nname: local-skill\ndescription: Local skill.\n---\nCommitted on purpose.\n")
+				f.writeAt(f.repo, ".opskit/local-skills/local-skill/references/notes.md", "notes\n")
+				f.git("add", "--", ".opskit/local-skills/local-skill")
+			}},
+		{name: "skill/partly-tracked-local-skill", harness: "claude", adapter: claudeAdapter, target: ".claude/skills/local-skill/SKILL.md", yaml: "track_local_authored: true\n", private: true, label: ".opskit/local-*",
+			setup: func(f *pubFixture) {
+				f.writeAt(f.repo, ".opskit/local-skills/local-skill/SKILL.md", "---\nname: local-skill\ndescription: Local skill.\n---\nCommitted on purpose.\n")
+				f.git("add", "--", ".opskit/local-skills/local-skill/SKILL.md")
+				f.writeAt(f.repo, ".opskit/local-skills/local-skill/references/private.md", privateText+"\n")
+			}},
 		{name: "skill/embedded-pack-skill", harness: "claude", adapter: claudeAdapter, target: ".claude/skills/decide/SKILL.md", yaml: "packs:\n  - decide\n"},
 		// Agents folder and agent manifest.
 		{name: "agent/overlay-repo-agent", harness: "claude", adapter: claudeAdapter, target: ".claude/agents/private-agent.md", private: true, label: "the overlay",
 			setup: func(f *pubFixture) {
 				f.writeAt(f.ov, "repos/pubrepo/agents/private-agent.md", "---\nname: private-agent\ndescription: Overlay agent.\nmode: subagent\n---\n"+privateText+"\n")
+			}},
+		{name: "agent/tracked-local-agent", harness: "claude", adapter: claudeAdapter, target: ".claude/agents/local-agent.md", yaml: "track_local_authored: true\n",
+			setup: func(f *pubFixture) {
+				f.writeAt(f.repo, ".opskit/local-agents/local-agent.md", "---\nname: local-agent\ndescription: Local agent.\nmode: subagent\n---\nCommitted on purpose.\n")
+				f.git("add", "--", ".opskit/local-agents/local-agent.md")
+			}},
+		{name: "agent/untracked-local-agent", harness: "claude", adapter: claudeAdapter, target: ".claude/agents/local-agent.md", private: true, label: ".opskit/local-*",
+			setup: func(f *pubFixture) {
+				f.writeAt(f.repo, ".opskit/local-agents/local-agent.md", "---\nname: local-agent\ndescription: Local agent.\nmode: subagent\n---\n"+privateText+"\n")
 			}},
 		{name: "agent/embedded-pack-agent", harness: "claude", adapter: claudeAdapter, target: ".claude/agents/design-advisor.md", yaml: "packs:\n  - design-review\n"},
 		{name: "agent-manifest/overlay-repo-agent", harness: "antigravity", adapter: func() harness.HarnessAdapter { return antigravity.New() }, target: ".agents/plugins/opskit-agents/plugin.json", private: true, label: "the overlay",
@@ -226,6 +288,11 @@ func guardRows() []guardRow {
 		{name: "mcp/repo-config-mcp", harness: "claude", adapter: claudeAdapter, target: ".mcp.json", yaml: "mcps:\n  repo-mcp:\n    command: repo-mcp-bin\n"},
 		{name: "mcp/untracked-repo-config-mcp", harness: "claude", adapter: claudeAdapter, target: ".mcp.json", yaml: "mcps:\n  repo-mcp:\n    command: repo-mcp-bin\n", private: true, label: "untracked .opskit.yaml",
 			setup: func(f *pubFixture) { f.git("rm", "-q", "--cached", "--", ".opskit.yaml") }},
+		// .gemini/settings.json is both an MCP and a hook surface: it is judged as MCP.
+		{name: "mcp/gemini-settings-overlay-mcp", harness: "gemini", adapter: func() harness.HarnessAdapter { return gemini.New() }, target: ".gemini/settings.json", private: true, label: "the overlay",
+			setup: func(f *pubFixture) {
+				f.writeAt(f.ov, "repos/pubrepo/repo.yaml", "version: 1\nmcps:\n  private-mcp:\n    command: private-mcp-bin\n")
+			}},
 		// Hook config holds only opskit's fixed commands.
 		{name: "hooks/antigravity-hooks", harness: "antigravity", adapter: func() harness.HarnessAdapter { return antigravity.New() }, target: ".agents/hooks.json",
 			setup: func(f *pubFixture) { f.writeAt(f.ov, "rules/private-a.md", privateRule("Overlay Rule")) }},
@@ -337,7 +404,7 @@ func TestPublicGuardEveryAdapterRulesFile(t *testing.T) {
 	}
 }
 
-// TestPublicGuardGitUnansweredRefuses: when git cannot say what it tracks in a public repository,
+// TestPublicGuardGitUnansweredRefuses: when git does not answer what it tracks in a public repository,
 // every file counts as tracked, so a private target is refused even though git never tracked it,
 // and the reason says why. Public-only content is still written.
 func TestPublicGuardGitUnansweredRefuses(t *testing.T) {
@@ -360,7 +427,7 @@ func TestPublicGuardGitUnansweredRefuses(t *testing.T) {
 		if got := item.Action == syncer.ActionRefusePrivate; got != private {
 			t.Fatalf("private=%t: refused=%t (%s)", private, got, item.Reason)
 		}
-		if private && !strings.Contains(item.Reason, "git could not say whether AGENTS.md is tracked") {
+		if private && !strings.Contains(item.Reason, "git did not answer, so it cannot say whether AGENTS.md is tracked") {
 			t.Fatalf("reason does not say git could not answer: %s", item.Reason)
 		}
 		if private && plan.Refused != 1 {
@@ -410,7 +477,7 @@ func TestPublicGuardMessageAndFix(t *testing.T) {
 			t.Fatal(err)
 		}
 		item, _ := findItem(plan.Items, "AGENTS.md")
-		want := "refused: git tracks AGENTS.md in this public repository (public_repo: true), and the content would include text from the overlay; writing it would publish that text, so nothing was written. Fix: add AGENTS.md to preserve_paths in .opskit.yaml, or set projection: local for this repository; opskit then writes the rules to untracked local files instead."
+		want := "refused: git tracks AGENTS.md in this public repository (public_repo: true). The content would include text from the overlay; writing it would publish that text, so nothing was written. Fix: add AGENTS.md to preserve_paths in .opskit.yaml, or set projection: local for this repository; opskit then writes the rules to untracked local files instead."
 		if item.Action != syncer.ActionRefusePrivate || item.Reason != want {
 			t.Fatalf("row:\n got %s %q\nwant refuse_private %q", item.Action, item.Reason, want)
 		}

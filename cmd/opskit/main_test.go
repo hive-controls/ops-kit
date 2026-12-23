@@ -294,10 +294,13 @@ func TestCLIEndToEndEnrollProfileSyncDoctorAll9Adapters(t *testing.T) {
 		t.Fatalf("expected Applied > 0, got %+v", applyRes)
 	}
 
-	// Verify key outputs and zero symlinks.
-	claudeMD, err := os.ReadFile(filepath.Join(repoDir, "CLAUDE.md"))
-	if err != nil || string(claudeMD) != "@AGENTS.md\n" {
-		t.Fatalf("CLAUDE.md = (%q, %v), want @AGENTS.md\\n", string(claudeMD), err)
+	// Verify key outputs and zero symlinks. enroll --public-repo writes projection: local, so the
+	// rules go to the untracked CLAUDE.local.md and no CLAUDE.md pointer is written.
+	if claudeLocal, err := os.ReadFile(filepath.Join(repoDir, "CLAUDE.local.md")); err != nil || !strings.Contains(string(claudeLocal), "# ") {
+		t.Fatalf("CLAUDE.local.md = (%q, %v), want the compiled rules", string(claudeLocal), err)
+	}
+	if _, err := os.Stat(filepath.Join(repoDir, "CLAUDE.md")); !os.IsNotExist(err) {
+		t.Fatalf("expected no CLAUDE.md pointer with projection: local, got err=%v", err)
 	}
 	if _, err := os.Stat(filepath.Join(repoDir, "GEMINI.md")); !os.IsNotExist(err) {
 		t.Fatalf("expected repo GEMINI.md not to be emitted, got err=%v", err)

@@ -174,7 +174,7 @@ func runSync(args []string, stdout, stderr io.Writer) (code int) {
 			}
 		}
 		if opts.Check && plan.Refused > 0 {
-			return failSyncRefused(env, stderr, plan.Items, *jsonOut)
+			return reportRefusals(env, stderr, "opskit sync", plan.Items)
 		}
 		if opts.Check && plan.NeedsApply {
 			return env.fail(1, errCodeSyncDrift, "sync changes are needed", "run `opskit sync` to apply them")
@@ -202,31 +202,22 @@ func runSync(args []string, stdout, stderr io.Writer) (code int) {
 		}
 	}
 	if res.Refused > 0 {
-		return failSyncRefused(env, stderr, res.Items, *jsonOut)
+		return reportRefusals(env, stderr, "opskit sync", res.Items)
 	}
 	return 0
 }
 
-// failSyncRefused ends a sync that refused a target (refuse_private): exit 1, never a silent skip.
-// Text mode prints each refusal to stderr, since the apply summary line does not show reasons.
-func failSyncRefused(env *envelopeRun, stderr io.Writer, items []syncer.PlanItem, jsonOut bool) int {
-	n := 0
-	first := ""
-	for _, it := range items {
-		if it.Action != syncer.ActionRefusePrivate {
-			continue
-		}
-		n++
-		if first == "" {
-			first = it.LockKey
-		}
-		if !jsonOut {
-			fmt.Fprintf(stderr, "opskit sync: %s: %s\n", it.LockKey, it.Reason)
-		}
+// reportRefusals ends a command whose sync refused a target (refuse_private): each refusal goes
+// to stderr (in JSON mode too, which keeps stdout a clean envelope, and reaches a caller that runs
+// sync with --json, such as fleet join), then exit 1 with sync_refused. Never a silent skip.
+func reportRefusals(env *envelopeRun, stderr io.Writer, command string, items []syncer.PlanItem) int {
+	lines := syncer.RefusalLines(items)
+	for _, l := range lines {
+		fmt.Fprintf(stderr, "%s: %s\n", command, l)
 	}
 	return env.fail(1, errCodeSyncRefused,
-		fmt.Sprintf("%d target(s) refused: private text would go into a file git tracks in this public repository", n),
-		syncer.RefusalFix(first))
+		fmt.Sprintf("%d target(s) refused: private text would go into a file git would publish in this public repository", len(lines)),
+		syncer.RefusalFix(items))
 }
 
 func renderPlanText(w io.Writer, plan syncer.PlanResult, hookCaps *doctor.HookCapabilitiesSummary) {
@@ -627,7 +618,7 @@ func runEnroll(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("enroll", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	profileFlag := fs.String("profile", "standard", "repo profile (solo|standard|team)")
-	publicRepo := fs.Bool("public-repo", false, "mark repo public (use .git/info/exclude instead of .gitignore)")
+	publicRepo := fs.Bool("public-repo", false, "mark repo public: writes public_repo: true and projection: local, so opskit's files stay out of git (.git/info/exclude)")
 	packsCSV := fs.String("packs", "", "comma-separated optional packs")
 	force := fs.Bool("force", false, "overwrite existing .opskit.yaml")
 	repoFlag := fs.String("repo", "", "repository root (defaults to detected repo root or cwd)")

@@ -476,7 +476,13 @@ func (e *DefaultEngine) planInternal(ctx context.Context, opts Options) (*planne
 	if lister == nil {
 		lister = repos.TrackedFiles
 	}
-	guard := newPublicGuard(ctx, bundle, target, allAdapters, lister)
+	var plannedRepoKeys []string
+	for k := range dedupChanges {
+		if k.scope == harness.ScopeRepo {
+			plannedRepoKeys = append(plannedRepoKeys, k.lockKey)
+		}
+	}
+	guard := newPublicGuard(ctx, bundle, target, allAdapters, lister, plannedRepoKeys)
 	items := make([]PlanItem, 0, len(dedupChanges))
 	protected := 0
 	refused := 0
@@ -1054,6 +1060,9 @@ func compileIRBundle(ctx context.Context, resolver paths.Resolver, repoRoot stri
 	if wantRepo {
 		repoMCPs = filterEnabledMCPs(opskitCfg.MCPs)
 	}
+	if err := rejectRuleEndMarker(machineRules, rules, includeInstructions); err != nil {
+		return harness.IRBundle{}, "", err
+	}
 
 	return harness.IRBundle{
 		Opskit:              opskitCfg,
@@ -1069,6 +1078,30 @@ func compileIRBundle(ctx context.Context, resolver paths.Resolver, repoRoot stri
 		RepoMCPs:            repoMCPs,
 		RepoMCPOrigins:      repoMCPOrigins,
 	}, repoSlug, nil
+}
+
+// rejectRuleEndMarker refuses a rule or include_instructions file that holds the end marker of
+// opskit's block in shared rules files. The splice ends the block at the first end marker, so the
+// next sync would see only part of its block and a removal would leave rule text behind.
+func rejectRuleEndMarker(machineRules, rules []harness.RuleDoc, includes []harness.IncludedInstruction) error {
+	const fix = "reword or remove that line (for example, write \"the opskit end marker\"), then run opskit sync again"
+	for _, group := range [][]harness.RuleDoc{machineRules, rules} {
+		for _, r := range group {
+			if strings.Contains(r.Content, harness.RuleEndMarker) {
+				name := r.SourcePath
+				if name == "" {
+					name = r.Name
+				}
+				return fmt.Errorf("rule %s from %s contains %s, the line that ends opskit's block in shared rules files; %s", name, originLabel(r.Origin), harness.RuleEndMarker, fix)
+			}
+		}
+	}
+	for _, inc := range includes {
+		if strings.Contains(inc.Content, harness.RuleEndMarker) {
+			return fmt.Errorf("include_instructions file %s contains %s, the line that ends opskit's block in shared rules files; %s", paths.NormalizeLockKey(inc.RelPath), harness.RuleEndMarker, fix)
+		}
+	}
+	return nil
 }
 
 // ConfiguredExtras holds resolved pack rules/skills/agents and user-declared external skills.
@@ -1179,7 +1212,7 @@ func ResolveConfiguredExtras(resolver paths.Resolver, profileCfg formats.Profile
 			pk  content.Pack
 			err error
 		)
-		origin := harness.OriginKit
+		origin := "" // private until a branch below shows it ships in the binary
 		if dir, source, ok, rerr := overlay.ResolvePackDir(overlays, cfgDir, req.name); rerr != nil {
 			return ConfiguredExtras{}, fmt.Errorf("resolve pack %q: %w", req.name, rerr)
 		} else if ok {
@@ -1190,6 +1223,7 @@ func ResolveConfiguredExtras(resolver paths.Resolver, profileCfg formats.Profile
 			}
 		} else {
 			pk, err = content.LoadPack(req.name)
+			origin = harness.OriginKit
 		}
 		if err != nil {
 			return ConfiguredExtras{}, fmt.Errorf("load pack %q: %w", req.name, err)
@@ -1422,7 +1456,9 @@ func LoadLocalAgents(repoRoot string) ([]harness.AgentDoc, error) {
 	}
 	out := make([]harness.AgentDoc, 0, len(agents))
 	for _, ag := range agents {
-		out = append(out, toHarnessAgentDoc(ag, harness.OriginLocal))
+		doc := toHarnessAgentDoc(ag, harness.OriginLocal)
+		doc.SourcePath = ag.RelPath
+		out = append(out, doc)
 	}
 	return out, nil
 }
@@ -1440,6 +1476,7 @@ func loadLocalSkills(repoRoot string) ([]harness.SkillDoc, error) {
 			dirName = sk.Name
 		}
 		doc.CanonicalDir = path.Join(".opskit", "local-skills", dirName)
+		doc.SourcePath = doc.CanonicalDir
 		doc.Assets = nil
 		out = append(out, doc)
 	}
@@ -1501,9 +1538,10 @@ func LoadLocalRules(dir string) ([]harness.RuleDoc, error) {
 			return nil, fmt.Errorf("read local rule %s: %w", full, err)
 		}
 		out = append(out, harness.RuleDoc{
-			Name:    "local/" + name,
-			Content: string(raw),
-			Origin:  harness.OriginLocal,
+			Name:       "local/" + name,
+			Content:    string(raw),
+			Origin:     harness.OriginLocal,
+			SourcePath: path.Join(".opskit", "local-rules", name),
 		})
 	}
 	return out, nil

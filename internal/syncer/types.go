@@ -42,6 +42,7 @@ type PlanItem struct {
 	LockKey string                `json:"lock_key"`
 	Path    string                `json:"path"`
 	Reason  string                `json:"reason,omitempty"`
+	Fix     string                `json:"fix,omitempty"` // refuse_private: the one step past the refusal
 	Change  harness.PlannedChange `json:"-"`
 }
 

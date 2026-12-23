@@ -10,53 +10,75 @@ import (
 	"testing"
 )
 
-// TestSyncRefusesPrivateTextIntoTrackedPublicFile drives the CLI: a public repository whose
-// tracked AGENTS.md would receive an overlay rule. --dry-run shows the row and exits 0, --check and
-// sync exit 1 with sync_refused and write nothing, and the one edit the message names clears it.
-func TestSyncRefusesPrivateTextIntoTrackedPublicFile(t *testing.T) {
+// refuseCLIFixture is a public repository whose tracked AGENTS.md would receive private rules,
+// with a config folder, data folder and home of its own; git reads no global or system config.
+type refuseCLIFixture struct {
+	t                        *testing.T
+	tmp, home, cfgDir, ovDir string
+	repo                     string
+}
+
+const refuseSecret = "Private marker: this sentence must never reach a public file."
+
+func newRefuseCLIFixture(t *testing.T, overlayRule bool) *refuseCLIFixture {
+	t.Helper()
 	tmp := t.TempDir()
-	home := filepath.Join(tmp, "home")
-	cfgDir := filepath.Join(tmp, "cfg")
+	f := &refuseCLIFixture{t: t, tmp: tmp, home: filepath.Join(tmp, "home"), cfgDir: filepath.Join(tmp, "cfg"),
+		ovDir: filepath.Join(tmp, "private-overlay"), repo: filepath.Join(tmp, "pubrepo")}
 	dataDir := filepath.Join(tmp, "data")
-	ovDir := filepath.Join(tmp, "private-overlay")
-	repo := filepath.Join(tmp, "pubrepo")
-	for _, d := range []string{home, cfgDir, dataDir, filepath.Join(ovDir, "rules"), repo} {
+	for _, d := range []string{f.home, f.cfgDir, dataDir, filepath.Join(f.ovDir, "rules"), f.repo} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	t.Setenv("OPSKIT_CONFIG_DIR", cfgDir)
+	gitCfg := filepath.Join(tmp, "gitconfig")
+	f.write(gitCfg, "")
+	t.Setenv("GIT_CONFIG_GLOBAL", gitCfg)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("HOME", f.home)
+	t.Setenv("USERPROFILE", f.home)
+	t.Setenv("OPSKIT_CONFIG_DIR", f.cfgDir)
 	t.Setenv("OPSKIT_DATA_DIR", dataDir)
+	f.write(filepath.Join(f.cfgDir, "profile.yaml"), "version: 1\noverlays:\n  - name: private-overlay\n    path: "+f.ovDir+"\nharnesses:\n  claude:\n    enabled: true\n")
+	if overlayRule {
+		f.write(filepath.Join(f.ovDir, "rules", "private.md"), "# Overlay Rule\n\n"+refuseSecret+"\n")
+	}
+	f.write(filepath.Join(f.repo, ".opskit.yaml"), "version: 1\nprofile: standard\npublic_repo: true\n")
+	f.write(filepath.Join(f.repo, "AGENTS.md"), "# Project\n")
+	f.git("init", "-q")
+	f.git("add", "--", ".opskit.yaml", "AGENTS.md")
+	return f
+}
 
-	write := func(p, body string) {
-		t.Helper()
-		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
+func (f *refuseCLIFixture) write(p, body string) {
+	f.t.Helper()
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		f.t.Fatal(err)
 	}
-	git := func(args ...string) {
-		t.Helper()
-		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-	}
-	const secret = "Private marker: this sentence must never reach a public file."
-	write(filepath.Join(cfgDir, "profile.yaml"), "version: 1\noverlays:\n  - name: private-overlay\n    path: "+ovDir+"\nharnesses:\n  claude:\n    enabled: true\n")
-	write(filepath.Join(ovDir, "rules", "private.md"), "# Overlay Rule\n\n"+secret+"\n")
-	write(filepath.Join(repo, ".opskit.yaml"), "version: 1\nprofile: standard\npublic_repo: true\n")
-	write(filepath.Join(repo, "AGENTS.md"), "# Project\n")
-	git("init", "-q")
-	git("add", "--", ".opskit.yaml", "AGENTS.md")
+}
 
-	agentsUnchanged := func(step string) {
-		t.Helper()
-		got, _ := os.ReadFile(filepath.Join(repo, "AGENTS.md"))
-		if string(got) != "# Project\n" {
-			t.Fatalf("%s wrote AGENTS.md:\n%s", step, got)
-		}
+func (f *refuseCLIFixture) git(args ...string) {
+	f.t.Helper()
+	if out, err := exec.Command("git", append([]string{"-C", f.repo}, args...)...).CombinedOutput(); err != nil {
+		f.t.Fatalf("git %v: %v\n%s", args, err, out)
 	}
+}
+
+// agentsUnchanged fails when step wrote the tracked AGENTS.md.
+func (f *refuseCLIFixture) agentsUnchanged(step string) {
+	f.t.Helper()
+	got, _ := os.ReadFile(filepath.Join(f.repo, "AGENTS.md"))
+	if string(got) != "# Project\n" {
+		f.t.Fatalf("%s wrote AGENTS.md:\n%s", step, got)
+	}
+}
+
+// TestSyncRefusesPrivateTextIntoTrackedPublicFile drives the CLI: a public repository whose
+// tracked AGENTS.md would receive an overlay rule. --dry-run shows the row and exits 0, --check and
+// sync exit 1 with sync_refused and write nothing, and the one edit the message names clears it.
+func TestSyncRefusesPrivateTextIntoTrackedPublicFile(t *testing.T) {
+	f := newRefuseCLIFixture(t, true)
+	repo, write, agentsUnchanged, secret := f.repo, f.write, f.agentsUnchanged, refuseSecret
 
 	// --dry-run: the row is shown, exit 0 (a preview), nothing written.
 	var out, errOut bytes.Buffer
@@ -114,4 +136,59 @@ func TestSyncRefusesPrivateTextIntoTrackedPublicFile(t *testing.T) {
 	if got, _ := os.ReadFile(filepath.Join(repo, "CLAUDE.local.md")); !strings.Contains(string(got), secret) {
 		t.Fatalf("rules did not reach CLAUDE.local.md:\n%s", got)
 	}
+}
+
+// TestLocalAddReportsRefusal: `opskit local add` syncs after scaffolding. A local rule is private
+// until git tracks it, so in a public repository with a tracked AGENTS.md that sync refuses, and
+// local add prints the reason and exits 1 like sync, in text and in JSON.
+func TestLocalAddReportsRefusal(t *testing.T) {
+	f := newRefuseCLIFixture(t, false)
+	var out, errOut bytes.Buffer
+	if code := run([]string{"local", "add", "rule", "private-note", "--repo", f.repo}, &out, &errOut); code != 1 {
+		t.Fatalf("local add = %d, want 1\n%s%s", code, out.String(), errOut.String())
+	}
+	for _, want := range []string{"AGENTS.md", "public_repo: true", "would publish that text", "Fix:"} {
+		if !strings.Contains(errOut.String(), want) {
+			t.Fatalf("stderr lacks %q:\n%s", want, errOut.String())
+		}
+	}
+	f.agentsUnchanged("local add")
+
+	out.Reset()
+	errOut.Reset()
+	if code := run([]string{"local", "add", "rule", "second-note", "--repo", f.repo, "--json"}, &out, &errOut); code != 1 {
+		t.Fatalf("local add --json = %d, want 1\n%s%s", code, out.String(), errOut.String())
+	}
+	var env struct {
+		OK    bool `json:"ok"`
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &env); err != nil || env.OK || env.Error.Code != "sync_refused" {
+		t.Fatalf("local add --json envelope: %v %+v\n%s", err, env, out.String())
+	}
+	f.agentsUnchanged("local add --json")
+}
+
+// TestFleetJoinPrintsRefusal: fleet join syncs after joining. When that sync refuses, text mode
+// prints the reason and the fix instead of only exiting 1.
+func TestFleetJoinPrintsRefusal(t *testing.T) {
+	f := newRefuseCLIFixture(t, false)
+	f.write(filepath.Join(f.cfgDir, "profile.yaml"), "version: 1\nharnesses:\n  claude:\n    enabled: true\n")
+	bare, _ := initBareCLIFleetRepo(t, "priv-fleet", map[string]string{
+		"fleet.yaml":       "version: 1\nname: priv-fleet\n",
+		"rules/private.md": "# Fleet Rule\n\n" + refuseSecret + "\n",
+	})
+	t.Chdir(f.repo)
+	var out, errOut bytes.Buffer
+	if code := run([]string{"fleet", "join", bare}, &out, &errOut); code != 1 {
+		t.Fatalf("fleet join = %d, want 1\n%s%s", code, out.String(), errOut.String())
+	}
+	for _, want := range []string{"AGENTS.md", "would publish that text", "Fix:"} {
+		if !strings.Contains(errOut.String(), want) {
+			t.Fatalf("stderr lacks %q:\nstdout:\n%s\nstderr:\n%s", want, out.String(), errOut.String())
+		}
+	}
+	f.agentsUnchanged("fleet join")
 }

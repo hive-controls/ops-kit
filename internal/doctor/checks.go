@@ -157,9 +157,9 @@ func NewSyncDriftCheck(engine syncer.Engine, opts syncer.Options) Check {
 					Name:      "Sync Drift",
 					Status:    StatusFail,
 					Mechanism: MechLive,
-					Message: fmt.Sprintf("refused %d target(s): private text would go into a file git tracks in this public repository (%s); nothing was written there",
+					Message: fmt.Sprintf("refused %d target(s): private text would go into a file git would publish in this public repository (%s); nothing was written there",
 						len(refusedKeys), strings.Join(refusedKeys, ", ")),
-					Hint:    syncer.RefusalFix(refusedKeys[0]),
+					Hint:    syncer.RefusalFix(plan.Items),
 					Details: details,
 				}
 			}
