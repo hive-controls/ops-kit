@@ -230,6 +230,16 @@ func runBusSend(
 	return 0
 }
 
+// busReadContext is what bus inbox and bus get run under: parent, the context
+// the read runs on, which only the person's cancellation ends, and prep, the
+// bound of the work before the read (finding the project). The read is never
+// bounded by the time that work took. A test in this package cancels parent or
+// shortens prep.
+var busReadContext = struct {
+	parent func() context.Context
+	prep   time.Duration
+}{context.Background, 10 * time.Second}
+
 func runBusInbox(
 	args []string,
 	stdout, stderr io.Writer,
@@ -268,12 +278,13 @@ func runBusInbox(
 		}
 	})
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	parent := busReadContext.parent()
+	prepCtx, cancel := context.WithTimeout(parent, busReadContext.prep)
 	defer cancel()
 
 	project := strings.TrimSpace(*projectFlag)
 	if !explicitProjectSet {
-		resolved, err := resolveBusDefaultProject(ctx, "", strings.TrimSpace(*repoFlag), envLookup, getwd)
+		resolved, err := resolveBusDefaultProject(prepCtx, "", strings.TrimSpace(*repoFlag), envLookup, getwd)
 		if err != nil {
 			fmt.Fprintf(stderr, "bus inbox: %v\n", err)
 			return 1
@@ -312,7 +323,7 @@ func runBusInbox(
 		}
 	}
 
-	res, err := bus.Inbox(ctx, msgStore, client, bus.InboxFilter{
+	res, err := bus.Inbox(parent, msgStore, client, bus.InboxFilter{
 		Project:     project,
 		IncludeRead: *includeReadFlag,
 		Status:      *statusFlag,
@@ -371,9 +382,10 @@ func runBusGet(
 		return env.fail(2, errCodeUsage, "exactly one message id is required", "usage: opskit bus get <id> [--project <slug>] [--json]")
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	parent := busReadContext.parent()
+	prepCtx, cancel := context.WithTimeout(parent, busReadContext.prep)
 	defer cancel()
-	project, err := resolveBusDefaultProject(ctx, strings.TrimSpace(*projectFlag), strings.TrimSpace(*repoFlag), envLookup, getwd)
+	project, err := resolveBusDefaultProject(prepCtx, strings.TrimSpace(*projectFlag), strings.TrimSpace(*repoFlag), envLookup, getwd)
 	if err != nil {
 		fmt.Fprintf(stderr, "bus get: %v\n", err)
 		return 1
@@ -400,7 +412,7 @@ func runBusGet(
 	}
 
 	// The Cockpit calls share one read deadline; the local read has its own context.
-	res, err := bus.Get(ctx, msgStore, client, project, positional[0], bus.WithFleetTimeout(client.ReadDeadline()), bus.WithBestEffortFleet())
+	res, err := bus.Get(parent, msgStore, client, project, positional[0], bus.WithFleetTimeout(client.ReadDeadline()), bus.WithBestEffortFleet())
 	if err != nil {
 		return readFailure(env, stderr, "bus get", bus.FleetMiss(res, err))
 	}
