@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -46,24 +47,41 @@ func TestAwaitStartAcceptsOnlyANewDaemonHoldingTheLock(t *testing.T) {
 		}
 	})
 
-	t.Run("new daemon takes the lock and rewrites daemon.json after a delay", func(t *testing.T) {
+	t.Run("new daemon takes the lock and rewrites daemon.json while the wait probes the lock", func(t *testing.T) {
 		dataDir := filepath.Join(t.TempDir(), "data")
 		writeStateForTest(t, dataDir, *prev)
-		locks := make(chan *DaemonLock, 1)
+		// The new daemon starts while AwaitStart probes daemon.lock every millisecond. When it cannot start, it says
+		// why and ends the wait, so the test reports that instead of a timeout; no time bound decides the result.
+		wctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		type started struct {
+			lock *DaemonLock
+			err  error
+		}
+		newDaemon := make(chan started, 1)
 		go func() {
-			time.Sleep(30 * time.Millisecond)
+			time.Sleep(10 * time.Millisecond) // lets the wait probe first; its length decides nothing
 			lock, err := AcquireDaemonLock(StatePaths(dataDir).Lock)
 			if err != nil {
-				locks <- nil
+				cancel()
+				newDaemon <- started{err: fmt.Errorf("the new daemon could not take daemon.lock: %w", err)}
 				return
 			}
-			_, _ = WriteTokenAndState(dataDir, DaemonState{PID: 200, StartedAt: "2026-01-01T00:05:00Z"})
-			locks <- lock
+			if _, err := WriteTokenAndState(dataDir, DaemonState{PID: 200, StartedAt: "2026-01-01T00:05:00Z"}); err != nil {
+				cancel()
+				newDaemon <- started{lock: lock, err: fmt.Errorf("the new daemon could not write daemon.json: %w", err)}
+				return
+			}
+			newDaemon <- started{lock: lock}
 		}()
 
-		st, err := AwaitStart(ctx, dataDir, prev, 5*time.Second, time.Millisecond)
-		if lock := <-locks; lock != nil {
-			defer func() { _ = lock.Release() }()
+		st, err := AwaitStart(wctx, dataDir, prev, time.Hour, time.Millisecond)
+		got := <-newDaemon
+		if got.lock != nil {
+			defer func() { _ = got.lock.Release() }()
+		}
+		if got.err != nil {
+			t.Fatalf("%v (AwaitStart returned %v)", got.err, err)
 		}
 		if err != nil || st.PID != 200 {
 			t.Fatalf("AwaitStart = %+v, %v; want the new daemon (pid 200)", st, err)
