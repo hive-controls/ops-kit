@@ -387,10 +387,11 @@ func TestPhoneApprovalRuleRemovedBeforeTheRetry(t *testing.T) {
 // only place the hook's run blocks on another process, so it is what the promise bounds: the waiting is added up on
 // the lock's own clock (approvals.SetRecordsLockClock), which the code decides, not timed on the wall clock, which
 // a loaded machine decides (a retry refused after 569 ms under -race on a CI runner, of which 250 ms were the
-// lock's wait, failed the wall-clock version of this test). A wait with no bound is stopped, not waited out: past
-// several budgets the test lets the lock go, so the wait ends and the test fails naming it.
+// lock's wait, failed the wall-clock version of this test). A wait with no bound is stopped, not waited out: at
+// giveUp, longer than any wait for the records lock in the code (2 s), the test lets the lock go, so the wait ends
+// and the test fails naming it. A wait of the code's that is only too long ends first and fails as too long.
 func TestPhoneApprovalHookWithTheLockHeld(t *testing.T) {
-	const budget = 250 * time.Millisecond
+	const budget, giveUp = 250 * time.Millisecond, 3 * time.Second
 	f := newPhoneFixture(t)
 	f.pass()
 	id := f.approvedAndApplied()
@@ -406,7 +407,7 @@ func TestPhoneApprovalHookWithTheLockHeld(t *testing.T) {
 	t.Cleanup(approvals.SetRecordsLockClock(func() time.Time { return at }, func(d time.Duration) {
 		waited += d
 		at = at.Add(d)
-		if waited > 8*budget && !stopped {
+		if waited >= giveUp && !stopped {
 			stopped = true
 			_ = held.Release()
 		}
@@ -416,7 +417,7 @@ func TestPhoneApprovalHookWithTheLockHeld(t *testing.T) {
 		a := f.hookAt(c.command, e2eSession, f.repo)
 		t.Logf("%s with the records lock held: %s after waiting %s for it", c.name, a.Decision, waited)
 		if stopped {
-			t.Fatalf("%s with the records lock held waited for it with no bound: the test let the lock go after %s (%+v)", c.name, waited, a)
+			t.Fatalf("%s with the records lock held was still waiting for it after %s, longer than any wait for it in the code, when the test let it go (%+v)", c.name, waited, a)
 		}
 		if waited < approvals.HookLockWait || waited > budget {
 			t.Fatalf("%s with the records lock held waited %s for it, want at least the hook's wait %s and at most %s in all", c.name, waited, approvals.HookLockWait, budget)
