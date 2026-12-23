@@ -53,9 +53,14 @@ type refusalCause struct {
 	via     string // the side file's name in the text, when the refusal is through one
 	viaRole refusalRole
 	subject string
+	link    string // the machine file's own name, when it is a symbolic link into the repository
 	sources []string
 	also    []*refusalCause
 }
+
+// linkFix is the fix of a machine file that is a symbolic link into the public repository: what
+// git would do with the file the link leads to is not the person's question; the link is.
+const linkFix = "this machine file is a link into the public repository: replace the link with a plain file, or take the private entries out of the profile; then run `opskit sync`."
 
 const publicRepoNote = "in this public repository (public_repo: true)"
 
@@ -157,11 +162,11 @@ var refusalTexts = map[refusalKind]refusalText{
 	kindNameClash: {
 		why: func(k, rule string, _ bool) string {
 			stored, part := splitRule(rule)
-			return fmt.Sprintf("the file system treats %q, on the way to %s %s, as %q, which this sync also writes for another skill or agent, so git would see the file under that name, which opskit's entry does not name",
+			return fmt.Sprintf("the file system treats %q, on the way to %s %s, as %q, which this sync also writes, so git would see the file under that name, which opskit's entry does not name",
 				part, k, publicRepoNote, stored)
 		},
 		fix: func(string, string, bool) string {
-			return "two skills or agents have names the file system treats as one (they differ only in letter case, or by a trailing dot or space): rename one of them (its name: line); then run `opskit sync`."
+			return "two names this sync writes are one name to the file system (they differ only in letter case, or by a trailing dot or space): rename one of them (a skill's or agent's name: line, or a file or folder in a skill); then run `opskit sync`."
 		},
 	},
 	kindOtherRepo: {
@@ -284,8 +289,8 @@ func folderName(rel string) string {
 }
 
 // dataFix is the fix for a file of opskit's data folder that lies inside the public repository. The
-// backups folder must be ignored as the folder itself: git reads a folder whose files only are
-// ignored.
+// backups folder must be ignored as the folder itself: opskit asks git about the folder, not about
+// each copy it may later write there.
 func dataFix(kind refusalKind, k, rule string, role refusalRole) string {
 	const away = "or set OPSKIT_DATA_DIR to a folder outside this repository; then run `opskit sync`."
 	switch kind {
@@ -295,7 +300,7 @@ func dataFix(kind refusalKind, k, rule string, role refusalRole) string {
 		return "stop tracking it with `git rm --cached " + k + "` and make git ignore it, " + away
 	}
 	if role == roleBackups {
-		return "make git ignore the folder " + k + " itself (for example with the line /" + k + " in .git/info/exclude; a rule for the files in it is not enough), " + away
+		return "make git ignore the folder " + k + " itself (for example with the line /" + k + " in .git/info/exclude; opskit needs the folder itself ignored, not only the files in it), " + away
 	}
 	return "make git ignore " + k + " (for example with a line for it in .git/info/exclude), " + away
 }
@@ -312,7 +317,10 @@ func trackedFix(key string) string {
 // cause is the reason and fix of c alone about subject (one file, or a list of n files).
 func (c *refusalCause) cause(subject string, n int) (why, fix string) {
 	if c.via == "" {
-		return explain(c.kind, subject, c.rule, c.role)
+		if why, fix = explain(c.kind, subject, c.rule, c.role); c.link != "" {
+			fix = linkFix
+		}
+		return why, fix
 	}
 	why, fix = explain(c.kind, c.via, c.rule, c.viaRole)
 	what := "its name"
@@ -323,7 +331,11 @@ func (c *refusalCause) cause(subject string, n int) (why, fix string) {
 	case roleBackups:
 		why += ", and opskit keeps earlier copies of " + subject + " there, so their text would be published"
 	case roleTemp:
-		why += ", and an interrupted write can leave the text opskit writes to " + subject + " there"
+		where := "beside it"
+		if n > 1 {
+			where = "beside them"
+		}
+		why += ", and an interrupted write can leave the text opskit writes to " + subject + " in such a file " + where
 	default:
 		why += ", and opskit would record " + subject + " there, so " + what + " would be published"
 	}
@@ -338,7 +350,12 @@ func (c *refusalCause) text(subject string, n int, sources []string) (reason, fi
 		w, f := a.cause(subject, n)
 		why, fix = why+"; also, "+w, fix+" Also: "+f
 	}
-	if c.role == roleMachine {
+	switch {
+	case c.link != "" && n > 1:
+		why += " (these are machine files of this machine, symbolic links into the public repository)"
+	case c.link != "":
+		why += " (" + c.link + " on this machine is a symbolic link to " + subject + ")"
+	case c.role == roleMachine:
 		what := subject + " is a machine file"
 		if n > 1 {
 			what = "these are machine files"
@@ -353,6 +370,9 @@ func refusalItem(p pendingTarget, kind refusalKind, rule string, via *sideFile) 
 	c := &refusalCause{kind: kind, rule: rule, role: roleTarget, subject: p.lockKey, sources: p.sources}
 	if p.machine {
 		c.role, c.subject = roleMachine, p.name
+	}
+	if p.linked {
+		c.link = p.lockKey
 	}
 	if via != nil {
 		c.via, c.viaRole = via.label(), via.role
@@ -387,16 +407,14 @@ func joinRefusals(items []PlanItem) PlanItem {
 }
 
 // label is the side file as a refusal names it: a folder by its path, a temporary file's name by
-// what it stands for.
+// what it stands for, without its folder (the text says they lie beside the refused files), so the
+// rows of every folder that share one rule are one refusal.
 func (s sideFile) label() string {
 	switch s.role {
 	case roleBackups:
 		return s.name + "/"
 	case roleTemp:
-		if s.dir == "." {
-			return "opskit's temporary files in the repository's top folder"
-		}
-		return "opskit's temporary files in " + s.dir + "/"
+		return "opskit's temporary files"
 	}
 	return s.name
 }
@@ -424,7 +442,7 @@ func refusalGroups(items []PlanItem) []*refusalGroup {
 		if c != nil {
 			id := ""
 			for _, x := range append([]*refusalCause{c}, c.also...) {
-				id += fmt.Sprintf("%d\x00%s\x00%d\x00%s\x00%d\x01", x.kind, x.rule, x.role, x.via, x.viaRole)
+				id += fmt.Sprintf("%d\x00%s\x00%d\x00%s\x00%d\x00%t\x01", x.kind, x.rule, x.role, x.via, x.viaRole, x.link != "")
 			}
 			g = byCause[id]
 			if g == nil {

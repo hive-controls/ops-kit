@@ -76,6 +76,7 @@ type pendingTarget struct {
 	base    string // the folder name is relative to: the root, or a folder that is the root by identity
 	name    string // the slash path that git is asked about
 	machine bool   // a machine-scope target inside the repository
+	linked  bool   // the machine file is a symbolic link the writer follows into the repository
 	sources []string
 }
 
@@ -136,14 +137,14 @@ func newPublicGuard(ctx context.Context, bundle harness.IRBundle, target harness
 	}
 	g.side = []sideFile{{base: target.RepoRoot, name: repoKitLockEntry, role: roleRepoLock}}
 	if lock, err := target.Paths.MachineLockPath(); err == nil {
-		if base, name, ok := g.locate(lock); ok {
+		if base, name, _, ok := g.locate(lock); ok {
 			g.side = append(g.side, sideFile{base: base, name: name, role: roleMachineLock})
 		}
 	}
 	if dir, err := target.Paths.DataDir(); err == nil {
 		// The backups folder is judged as the folder itself: only a rule that ignores the folder
 		// keeps git from reading what is in it.
-		if base, name, ok := g.locate(filepath.Join(dir, "backups")); ok {
+		if base, name, _, ok := g.locate(filepath.Join(dir, "backups")); ok {
 			g.side = append(g.side, sideFile{base: base, name: name, role: roleBackups})
 		}
 	}
@@ -178,15 +179,15 @@ func (g *publicGuard) judge(changes []harness.PlannedChange, predict bool) map[s
 		// The lock key as planInternal normalized it when it built the plan: the key Apply and
 		// place look the row up by.
 		key := ch.LockKey
-		base, name, abs, machine := g.target.RepoRoot, key, ch.Path, false
+		base, name, abs, machine, linked := g.target.RepoRoot, key, ch.Path, false, false
 		switch ch.Scope {
 		case harness.ScopeRepo:
 		case harness.ScopeMachine:
-			b, n, ok := g.locate(ch.Path)
+			b, n, l, ok := g.locate(ch.Path)
 			if !ok {
 				continue
 			}
-			base, name, abs, machine = b, n, filepath.Join(b, filepath.FromSlash(n)), true
+			base, name, abs, machine, linked = b, n, filepath.Join(b, filepath.FromSlash(n)), true, l
 		default:
 			continue
 		}
@@ -195,7 +196,7 @@ func (g *publicGuard) judge(changes []harness.PlannedChange, predict bool) map[s
 			continue
 		}
 		sk := scopeKey{scope: ch.Scope, lockKey: key}
-		p := pendingTarget{ch: ch, lockKey: key, base: base, name: name, machine: machine, sources: sources}
+		p := pendingTarget{ch: ch, lockKey: key, base: base, name: name, machine: machine, linked: linked, sources: sources}
 		if kind, rule := g.published(base, name, abs, machine); kind != kindNone {
 			out[sk] = refusalItem(p, kind, rule, nil)
 			continue

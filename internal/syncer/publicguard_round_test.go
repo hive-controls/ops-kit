@@ -392,28 +392,43 @@ func TestPublicGuardCommittedProjectionMachineFile(t *testing.T) {
 // TestPublicGuardMachineLockInsideTheRepository: with the data folder inside the public repository,
 // the machine kit.lock records the name of every machine file opskit writes. A private machine skill
 // that git ignores, beside a kit.lock git does not ignore, is refused through the kit.lock; ignoring
-// it syncs clean. Relies on no file system behavior.
+// it syncs clean. The second case reaches the home and data folders through a link to the
+// repository, so the machine kit.lock is found by identity, not by spelling. Relies on: a link to a
+// folder (a junction on Windows, a symbolic link elsewhere) in the second case.
 func TestPublicGuardMachineLockInsideTheRepository(t *testing.T) {
-	f := newPubFixture(t, "claude")
-	f.opskit(true, "")
-	f.withDataDir(filepath.Join(f.repo, "data"))
-	f.writeAt(f.repo, ".git/info/exclude", "/data/backups/\n/.claude/skills/private-machine/\n")
-	f.machineSkill()
-	// Nothing is staged before the fix: `git add -A` would put the kit.lock in git's index, and a
-	// tracked kit.lock is refused as published (rightly).
-	res, err := f.engine(claude.New()).Apply(context.Background(), f.homeOpts(f.repo))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if it, _ := refusedKey(res, machineSkillKey); !strings.Contains(it.Reason, "data/kit.lock") || !strings.Contains(it.Reason, "would record") {
-		t.Fatalf("not refused through the machine kit.lock: %s (%s)", it.Action, it.Reason)
-	}
-	f.writeAt(f.repo, ".git/info/exclude", f.read(".git/info/exclude")+"/data/kit.lock\n")
-	if res, err := f.engine(claude.New()).Apply(context.Background(), f.homeOpts(f.repo)); err != nil || res.Refused != 0 {
-		t.Fatalf("after the fix: refused=%d err=%v\n%s", res.Refused, err, strings.Join(syncer.RefusalLines(res.Items), "\n"))
-	}
-	if hits := f.stagedPrivate("private-machine"); len(hits) > 0 {
-		t.Fatalf("after the fix, `git add -A` stages private text: %v", hits)
+	for _, throughLink := range []bool{false, true} {
+		name := "home-is-the-repository"
+		if throughLink {
+			name = "home-and-data-through-a-link"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newPubFixture(t, "claude")
+			f.opskit(true, "")
+			home := f.repo
+			if throughLink {
+				home = filepath.Join(t.TempDir(), "home-link")
+				makeDirLink(t, home, f.repo)
+			}
+			f.withDataDir(filepath.Join(home, "data"))
+			f.writeAt(f.repo, ".git/info/exclude", "/data/backups/\n/.claude/skills/private-machine/\n")
+			f.machineSkill()
+			// Nothing is staged before the fix: `git add -A` would put the kit.lock in git's index,
+			// and a tracked kit.lock is refused as published (rightly).
+			res, err := f.engine(claude.New()).Apply(context.Background(), f.homeOpts(home))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if it, _ := refusedKey(res, machineSkillKey); !strings.Contains(it.Reason, "data/kit.lock") || !strings.Contains(it.Reason, "would record") {
+				t.Fatalf("not refused through the machine kit.lock: %s (%s)", it.Action, it.Reason)
+			}
+			f.writeAt(f.repo, ".git/info/exclude", f.read(".git/info/exclude")+"/data/kit.lock\n")
+			if res, err := f.engine(claude.New()).Apply(context.Background(), f.homeOpts(home)); err != nil || res.Refused != 0 {
+				t.Fatalf("after the fix: refused=%d err=%v\n%s", res.Refused, err, strings.Join(syncer.RefusalLines(res.Items), "\n"))
+			}
+			if hits := f.stagedPrivate("private-machine"); len(hits) > 0 {
+				t.Fatalf("after the fix, `git add -A` stages private text: %v", hits)
+			}
+		})
 	}
 }
 

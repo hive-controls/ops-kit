@@ -245,18 +245,27 @@ func (g *publicGuard) insideDir(dir string, hops int) located {
 	return l
 }
 
-// locate says whether the file at abs is a file of the repository as git sees it, and under which
-// name: spelled below the root as given with no symbolic link on the way (git walks into a junction
+// locate says whether the file the writer writes for abs is a file of the repository as git sees
+// it, and under which name. The file is the one atomicfile.ResolveWriteTarget names, the function
+// WriteAtomic itself calls: a symbolic link at abs is followed (linked), so a machine file linked
+// into the repository is judged as the repository's file. A link that leads nowhere is not located:
+// the writer refuses that write, and nothing is written. The file is then a file of the repository
+// when spelled below the root as given with no symbolic link on the way (git walks into a junction
 // and publishes what it leads to), or below a folder that is the root by identity (a home folder
 // reached through a link, a short name or another letter case). name is the slash path from base.
-func (g *publicGuard) locate(abs string) (base, name string, ok bool) {
-	if rel, ok := g.below(abs); ok && !symlinkOnTheWay(g.target.RepoRoot, abs) {
-		return g.target.RepoRoot, rel, true
+func (g *publicGuard) locate(abs string) (base, name string, linked, ok bool) {
+	to, err := atomicfile.ResolveWriteTarget(abs)
+	if err != nil {
+		return "", "", false, false
 	}
-	if l := g.insideDir(filepath.Dir(abs), 0); l.ok {
-		return l.base, path.Join(l.rel, filepath.Base(abs)), true
+	linked = to != abs
+	if rel, ok := g.below(to); ok && !symlinkOnTheWay(g.target.RepoRoot, to) {
+		return g.target.RepoRoot, rel, linked, true
 	}
-	return "", "", false
+	if l := g.insideDir(filepath.Dir(to), 0); l.ok {
+		return l.base, path.Join(l.rel, filepath.Base(to)), linked, true
+	}
+	return "", "", false, false
 }
 
 // place is called for a private row that passed every check, right before its write. For each part

@@ -35,6 +35,20 @@ func TestPublicGuardWalkCountsParts(t *testing.T) {
 	}
 }
 
+// TestPublicGuardLinkedRowsGroupApart: a machine file refused as a link into the repository and
+// one refused for the same cause without a link are two refusals: their fixes differ. Relies on no
+// file system behavior.
+func TestPublicGuardLinkedRowsGroupApart(t *testing.T) {
+	row := func(key string, linked bool) PlanItem {
+		p := pendingTarget{ch: harness.PlannedChange{Scope: harness.ScopeMachine, LockKey: key}, lockKey: key, name: strings.TrimPrefix(key, "~/"), machine: true, linked: linked, sources: []string{"profile"}}
+		return refusalItem(p, kindNotIgnored, "", nil)
+	}
+	gs := refusalGroups([]PlanItem{row("~/a.toml", true), row("~/b.toml", false)})
+	if len(gs) != 2 || gs[0].fix == gs[1].fix {
+		t.Fatalf("want two refusals with their own fixes, got %d: %+v", len(gs), gs)
+	}
+}
+
 // TestPublicGuardFixedTargetPathRefused: when the path check refuses the repository's own path (a $
 // in it reads as an unexpanded variable), a fixed target such as AGENTS.md is refused with a fix
 // about that path, never "rename the skill". Relies on no file system behavior.
