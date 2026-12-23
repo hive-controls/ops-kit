@@ -176,6 +176,7 @@ func TestDestinationOnTheNetworkIsNotLookedAt(t *testing.T) {
 		return was(p)
 	}
 	t.Cleanup(func() { statDir = was })
+	looked := recordLookups(t) // the resolver's lookups too
 	repo, data := linkedGuardEnv(t)
 	host := "h" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	dests := []string{"//" + host + "/share/y"}
@@ -185,22 +186,21 @@ func TestDestinationOnTheNetworkIsNotLookedAt(t *testing.T) {
 	for _, d := range dests {
 		for _, cmd := range []string{"Move-Item x -Destination ", "Copy-Item x -Destination "} {
 			seen = nil
-			start := time.Now()
 			addedScan(DialectPowerShell, cmd+d, repo, data)
 			for _, p := range seen {
 				if strings.HasPrefix(p, "//") {
 					t.Errorf("%s%s: looked at %s", cmd, d, p)
 				}
 			}
-			if el := time.Since(start); el > 500*time.Millisecond {
-				t.Errorf("%s%s took %v", cmd, d, el)
-			}
 		}
+	}
+	if all := looked(); lookedAt(all, host) {
+		t.Errorf("the resolver looked up a destination on the network: %q", all)
 	}
 	seen = nil
 	addedScan(DialectPowerShell, "Move-Item x -Destination build", repo, data)
-	if len(seen) == 0 {
-		t.Errorf("a local -Destination was not looked at: the check above sees nothing")
+	if len(seen) == 0 || !lookedAt(looked(), "/build") {
+		t.Errorf("a local -Destination was not looked at (by the guard: %d, by the resolver: %v): the checks above see nothing", len(seen), lookedAt(looked(), "/build"))
 	}
 }
 

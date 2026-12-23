@@ -26,6 +26,7 @@ var scanAllowed = map[string]string{
 var testOnlyFuncs = map[string]string{
 	"SetRecordsLockClock":   "replaces the records lock's clock: a caller could take away the hook's bound on its wait",
 	"SetBinaryProbeForTest": "replaces the MCP server's own executable and its start time, which tell it it is stale",
+	"StallLookupsForTest":   "replaces the file system and the deadline's timer of the resolver every secret check and guard uses",
 }
 
 // goneSeams were the seams that forced the phone-approval state past the switch the binary shipped off. The switch

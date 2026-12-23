@@ -4,7 +4,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/hive-controls/ops-kit/internal/formats"
 	"github.com/hive-controls/ops-kit/internal/policy"
@@ -100,8 +99,8 @@ func TestPowerShellStatementForms(t *testing.T) {
 }
 
 // TestJSONArgumentsAreCheap: text full of braces and commas, which bash would read as brace alternatives, is
-// judged quickly and the same as before in both dialects: PowerShell has no brace expansion, and bash stops
-// expanding at a bound on work.
+// judged the same as before in both dialects: PowerShell has no brace expansion, and bash stops expanding at a bound
+// on work (counted, not timed: TestBraceExpansionStopsAtItsWork).
 func TestJSONArgumentsAreCheap(t *testing.T) {
 	repo := t.TempDir()
 	dataDir := filepath.Join(t.TempDir(), "ops-kit")
@@ -115,14 +114,13 @@ func TestJSONArgumentsAreCheap(t *testing.T) {
 		{"Bash", policy.DialectBash, "curl -d '" + json + "' https://x.example/api"},
 		{"Bash", policy.DialectBash, "echo " + strings.Repeat("{a,b}", 40)},
 	} {
-		start := time.Now()
 		res := policy.Evaluate(policy.Request{
 			ToolName: c.tool, Command: c.cmd, Dialect: c.dialect, Cwd: repo, RepoRoot: repo, DataDir: dataDir,
 			Policy:          formats.PolicyConfig{ProtectedBranches: []string{"main"}},
 			AnalysisTimeout: testAnalysisTimeout,
 		})
-		if d := time.Since(start); res.Decision != policy.DecisionAllow || d > 2*time.Second {
-			t.Errorf("%s %.40s: %s %s after %v", c.dialect, c.cmd, res.Decision, res.RuleID, d)
+		if res.Decision != policy.DecisionAllow {
+			t.Errorf("%s %.40s: %s %s (%s)", c.dialect, c.cmd, res.Decision, res.RuleID, res.Reason)
 		}
 	}
 }

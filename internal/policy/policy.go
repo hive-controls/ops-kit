@@ -55,7 +55,8 @@ type Request struct {
 	Remote RemoteTokens
 	// AnalysisTimeout is the analysis budget's time limit (ADR-0009 Decision 6): how long main's resolver for each
 	// working folder, and the added phase, may take from when each starts. Past it the call is refused with
-	// analysis-budget, never allowed. Zero is the limit every caller in the opskit binary uses, paths.DefaultTimeout
+	// analysis-budget, never allowed. Each secret-file check has the same limit from when it starts; past it the
+	// path counts as secret. Zero is the limit every caller in the opskit binary uses, paths.DefaultTimeout
 	// (1 second). A test sets it so that its outcome does not depend on how fast the machine is: a limit no test run
 	// reaches for a test about decisions, and one spent before the call is read for a test of the refusal itself.
 	AnalysisTimeout time.Duration

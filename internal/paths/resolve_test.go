@@ -533,10 +533,10 @@ func TestIsSecretPathResolved(t *testing.T) {
 		t.Skipf("cannot create a symbolic link here: %v", err)
 	}
 	// A deadline no run reaches: past one every path is secret, which would hide whether the link was followed.
-	if !isSecretPathResolved(nil, base, "notes.txt", time.Hour) {
+	if !IsSecretPathResolvedWithin(nil, base, "notes.txt", time.Hour) {
 		t.Error("a link to .env was not reported secret")
 	}
-	if isSecretPathResolved(nil, base, "other.txt", time.Hour) {
+	if IsSecretPathResolvedWithin(nil, base, "other.txt", time.Hour) {
 		t.Error("a plain missing file was reported secret")
 	}
 	// A link to a network path is checked by name: nothing under it is looked up.

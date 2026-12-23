@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/hive-controls/ops-kit/internal/formats"
 	"github.com/hive-controls/ops-kit/internal/paths"
@@ -33,7 +34,7 @@ func (s *scan) toolPaths(toolName string, ps []string, baseDir string) {
 		} else {
 			s.laterGuardFile(baseDir, p, pos, found)
 		}
-		if isSecretTargetMemo(s.lookups(), baseDir, p, s.pol.ExtraSecretPaths) {
+		if isSecretTargetMemo(s.lookups(), baseDir, p, s.pol.ExtraSecretPaths, s.timeout) {
 			guidance := "reference secrets via equip.yaml secret refs instead of reading credential files directly"
 			if isSettingsLocalPath(p) {
 				guidance = "use 'opskit adopt --dry-run' or inspect settings.local.json directly as a human; direct agent reads are blocked because local settings may hold tokens"
@@ -54,11 +55,13 @@ func isSettingsLocalPath(p string) bool {
 }
 
 func isSecretTarget(baseDir, candidate string, extraSecrets []string) bool {
-	return isSecretTargetMemo(nil, baseDir, candidate, extraSecrets)
+	return isSecretTargetMemo(nil, baseDir, candidate, extraSecrets, paths.DefaultTimeout)
 }
 
-func isSecretTargetMemo(m *paths.Memo, baseDir, candidate string, extraSecrets []string) bool {
-	if paths.IsSecretPathResolvedMemo(m, baseDir, candidate) {
+// isSecretTargetMemo is whether candidate is a secret file, its lookups kept in m and bounded by timeout from now (the
+// decision's own time limit, scan.timeout).
+func isSecretTargetMemo(m *paths.Memo, baseDir, candidate string, extraSecrets []string, timeout time.Duration) bool {
+	if paths.IsSecretPathResolvedWithin(m, baseDir, candidate, timeout) {
 		return true
 	}
 	return matchesExtraSecret(candidate, extraSecrets)
@@ -123,7 +126,7 @@ secretLoop:
 			continue
 		}
 		for _, candidate := range extractPathCandidates(arg) {
-			if isSecretTargetMemo(s.lookups(), baseDir, candidate, s.pol.ExtraSecretPaths) && (isSecretAccessCommand(norm, arg) || s.psNames && psSecretReaders[norm]) {
+			if isSecretTargetMemo(s.lookups(), baseDir, candidate, s.pol.ExtraSecretPaths, s.timeout) && (isSecretAccessCommand(norm, arg) || s.psNames && psSecretReaders[norm]) {
 				guidance := "use 'opskit exec-env' or safe template files (.env.example) instead of reading plaintext secrets"
 				if isSettingsLocalPath(candidate) {
 					guidance = "use 'opskit adopt --dry-run' or inspect settings.local.json directly as a human; direct agent reads are blocked because local settings may hold tokens"
@@ -540,7 +543,7 @@ func (s *scan) interpreterSnippet(norm, snippet, baseDir string) {
 			ActionKey: norm + ":rmtree",
 		})
 	}
-	if hit, ok := findInlineSecretReference(s.lookups(), norm, snippet, baseDir, s.pol.ExtraSecretPaths); ok {
+	if hit, ok := findInlineSecretReference(s.lookups(), norm, snippet, baseDir, s.pol.ExtraSecretPaths, s.timeout); ok {
 		s.add(&ruleFinding{
 			RuleID:    ruleSecretFileAccess,
 			Reason:    fmt.Sprintf("%s inline script references secret material (%s)", norm, hit),
@@ -556,8 +559,8 @@ type inlineToken struct {
 	precededByExpr bool
 }
 
-func findInlineSecretReference(m *paths.Memo, norm, snippet, baseDir string, extraSecrets []string) (string, bool) {
-	isSecret := func(c string) bool { return isInlineSecretTarget(m, baseDir, c, extraSecrets) }
+func findInlineSecretReference(m *paths.Memo, norm, snippet, baseDir string, extraSecrets []string, timeout time.Duration) (string, bool) {
+	isSecret := func(c string) bool { return isInlineSecretTarget(m, baseDir, c, extraSecrets, timeout) }
 	for _, tok := range scanInlineSnippetTokens(norm, snippet) {
 		if hit, ok := inlineSecretToken(tok, isSecret, extraSecrets); ok {
 			return hit, true
@@ -604,26 +607,28 @@ func inlineSecretToken(tok inlineToken, isSecret func(string) bool, extraSecrets
 	return "", false
 }
 
-func isInlineSecretTarget(m *paths.Memo, baseDir, candidate string, extraSecrets []string) bool {
+func isInlineSecretTarget(m *paths.Memo, baseDir, candidate string, extraSecrets []string, timeout time.Duration) bool {
 	if matchesExtraSecret(candidate, extraSecrets) {
 		return true
 	}
-	if isExemptEnvTemplate(baseDir, candidate) {
+	if isExemptEnvTemplate(baseDir, candidate, timeout) {
 		return false
 	}
-	return paths.IsSecretPathResolvedMemo(m, baseDir, candidate)
+	return paths.IsSecretPathResolvedWithin(m, baseDir, candidate, timeout)
 }
 
 // isNamedSecret is isInlineSecretTarget by the name alone, with no file-system lookup: the literal-name scan
 // judges names, not where links lead.
-func isNamedSecret(baseDir, candidate string, extraSecrets []string) bool {
+func isNamedSecret(baseDir, candidate string, extraSecrets []string, timeout time.Duration) bool {
 	if matchesExtraSecret(candidate, extraSecrets) {
 		return true
 	}
-	return !isExemptEnvTemplate(baseDir, candidate) && paths.IsSecretPath(candidate)
+	return !isExemptEnvTemplate(baseDir, candidate, timeout) && paths.IsSecretPath(candidate)
 }
 
-func isExemptEnvTemplate(baseDir, candidate string) bool {
+// isExemptEnvTemplate is whether candidate is a dot-env template, and resolves there; its lookups are bounded by
+// timeout from now (the decision's own time limit, scan.timeout).
+func isExemptEnvTemplate(baseDir, candidate string, timeout time.Duration) bool {
 	s := strings.TrimSpace(candidate)
 	if len(s) >= 2 && ((s[0] == '"' && s[len(s)-1] == '"') || (s[0] == '\'' && s[len(s)-1] == '\'')) {
 		s = strings.TrimSpace(s[1 : len(s)-1])
@@ -646,7 +651,7 @@ func isExemptEnvTemplate(baseDir, candidate string) bool {
 		if !filepath.IsAbs(cand) {
 			cand = filepath.Join(baseDir, filepath.FromSlash(cand))
 		}
-		res := paths.NewDefaultCanonicalizer(baseDir).Canonicalize(cand)
+		res := paths.NewDefaultCanonicalizerWithin(baseDir, timeout).Canonicalize(cand)
 		if !res.Understood() {
 			// A path the resolver does not understand (a network location, a name rule, the lookup cap or the
 			// deadline) is not shown to be the template it is spelled as: not exempt, as for a link to a secret file.

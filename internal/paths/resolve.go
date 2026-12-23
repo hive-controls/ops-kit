@@ -218,7 +218,7 @@ type linkMemo struct {
 }
 
 // NewCanonicalizer returns a Canonicalizer that looks at the running system's file system.
-func NewCanonicalizer(o Options) *Canonicalizer { return newCanonicalizer(o, nativeFS()) }
+func NewCanonicalizer(o Options) *Canonicalizer { return newCanonicalizer(o, hostFS(o.Deadline)) }
 
 func newCanonicalizer(o Options, ops fsOps) *Canonicalizer {
 	c := &Canonicalizer{goos: o.GOOS, home: o.Home, limit: o.MaxLookups, deadline: o.Deadline, fs: ops, memo: o.Memo}
