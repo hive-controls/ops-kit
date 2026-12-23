@@ -267,3 +267,57 @@ func TestDoctorDenylistPrivateRepoAdvisoryAndBakSkipped(t *testing.T) {
 		t.Fatalf("expected ignored credential path to downgrade to StatusWarn, got %+v", chk)
 	}
 }
+
+// TestDoctorDenylistScansTheGitRepository proves doctor's denylist.repo check is wired to the git
+// listing of the repository it is pointed at: a clean repository passes, a planted finding fails
+// it, and a tracked file deleted from the working tree is reported as not scanned, not failed (the
+// false failed check a temporary file deleted mid-scan used to cause).
+func TestDoctorDenylistScansTheGitRepository(t *testing.T) {
+	tmp := t.TempDir()
+	isolateEnv(t, tmp)
+	repoDir := filepath.Join(tmp, "repo")
+	scanFixtureRepo(t, repoDir)
+
+	denylistCheck := func(step string) doctor.CheckResult {
+		t.Helper()
+		var out, errBuf bytes.Buffer
+		_ = run([]string{"doctor", "--repo", repoDir, "--json"}, &out, &errBuf)
+		var rep doctor.Report
+		if err := unmarshalEnvelopeData(out.Bytes(), &rep); err != nil {
+			t.Fatalf("%s: decode doctor JSON: %v\nstdout=%s\nstderr=%s", step, err, out.String(), errBuf.String())
+		}
+		for _, c := range rep.Checks {
+			if c.ID == "denylist.repo" {
+				return c
+			}
+		}
+		t.Fatalf("%s: missing denylist.repo check", step)
+		return doctor.CheckResult{}
+	}
+
+	if chk := denylistCheck("clean"); chk.Status != doctor.StatusPass || strings.Contains(chk.Message, "not scanned") {
+		t.Fatalf("clean repository: want a plain pass, got %+v", chk)
+	}
+
+	planted := filepath.Join(repoDir, "notes.md")
+	if err := os.WriteFile(planted, []byte("LAN host 192."+"168.1.50\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if chk := denylistCheck("planted"); chk.Status != doctor.StatusFail || !strings.Contains(chk.Message, "notes.md") {
+		t.Fatalf("planted private address in an untracked file: want a fail naming notes.md, got %+v", chk)
+	}
+	if err := os.Remove(planted); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Remove(filepath.Join(repoDir, "README.md")); err != nil {
+		t.Fatal(err)
+	}
+	chk := denylistCheck("gone")
+	if chk.Status != doctor.StatusPass || !strings.Contains(chk.Message, "1 listed file(s) no longer existed when read and were not scanned") {
+		t.Fatalf("tracked file gone from the working tree: want a pass that says it was not scanned, got %+v", chk)
+	}
+	if gone, _ := chk.Details["gone_files"].([]any); len(gone) != 1 || gone[0] != "README.md" {
+		t.Fatalf("details.gone_files = %#v, want [README.md]", chk.Details["gone_files"])
+	}
+}

@@ -131,12 +131,17 @@ func TestCLIRemovedCommandsAreUnknown(t *testing.T) {
 	}
 }
 
+// TestCLIDoctorCIJSON runs doctor --ci on a repository the test builds, not on this one's live
+// working tree: CI's "Doctor CI Smoke Check" step runs doctor --ci --json on the real repository,
+// and internal/denylist TestRepoDenylistClean scans it.
 func TestCLIDoctorCIJSON(t *testing.T) {
 	tmp := t.TempDir()
 	isolateEnv(t, tmp)
+	repoDir := filepath.Join(tmp, "repo")
+	scanFixtureRepo(t, repoDir)
 
 	var out, errBuf bytes.Buffer
-	code := run([]string{"doctor", "--ci", "--json"}, &out, &errBuf)
+	code := run([]string{"doctor", "--repo", repoDir, "--ci", "--json"}, &out, &errBuf)
 	if code != 0 {
 		t.Fatalf("doctor --ci --json exit=%d stdout=%s stderr=%s", code, out.String(), errBuf.String())
 	}
@@ -182,9 +187,11 @@ func TestCLIDoctorEquipMissingKeychainWarning(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cfgDir, "equip.yaml"), []byte("version: 1\nsecrets:\n  LOCAL_KEY: keychain:opskit-nonexistent-test\n"), 0o600); err != nil {
 		t.Fatalf("write equip.yaml: %v", err)
 	}
+	repoDir := filepath.Join(tmp, "repo")
+	scanFixtureRepo(t, repoDir)
 
 	var out, errBuf bytes.Buffer
-	code := run([]string{"doctor", "--json"}, &out, &errBuf)
+	code := run([]string{"doctor", "--repo", repoDir, "--json"}, &out, &errBuf)
 	if code != 0 {
 		t.Fatalf("doctor exit=%d stderr=%s", code, errBuf.String())
 	}

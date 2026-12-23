@@ -442,7 +442,7 @@ func buildDoctorRunner(repoRoot string, hasRepo bool, homeDir string, resolver p
 		},
 		doctor.CheckFunc{
 			CheckID: "denylist.repo",
-			Fn: func(_ context.Context) doctor.CheckResult {
+			Fn: func(_ context.Context) (res doctor.CheckResult) {
 				if !hasRepo {
 					return doctor.CheckResult{
 						Name:      "Repo PII & Secret Denylist",
@@ -495,7 +495,7 @@ func buildDoctorRunner(repoRoot string, hasRepo bool, homeDir string, resolver p
 						Hint:      "fix or unset private_terms_file in profile.yaml (or OPSKIT_DENYLIST_LITERALS); git-gate refuses while it is unusable",
 					}
 				}
-				findings, err := denylist.ScanGitRepo(repoRoot, denylist.Options{
+				scan, err := denylist.ScanGitRepo(repoRoot, denylist.Options{
 					StrictCredentials:  true,
 					AllowAIAttribution: allowAIAttribution,
 					Terms:              terms,
@@ -503,6 +503,18 @@ func buildDoctorRunner(repoRoot string, hasRepo bool, homeDir string, resolver p
 				if err != nil {
 					return doctor.CheckResult{Name: "Repo PII & Secret Denylist", Status: doctor.StatusFail, Mechanism: doctor.MechPresentInert, Message: err.Error()}
 				}
+				if len(scan.Gone) > 0 {
+					// A file deleted between git's listing and the read is not a finding, and not
+					// a failed check; say which files the privacy scan could not check.
+					defer func() {
+						res.Message += fmt.Sprintf("; %d listed file(s) no longer existed when read and were not scanned", len(scan.Gone))
+						if res.Details == nil {
+							res.Details = map[string]any{}
+						}
+						res.Details["gone_files"] = scan.Gone
+					}()
+				}
+				findings := scan.Findings
 				if len(findings) > 0 {
 					// In explicitly private enrolled repos (public_repo: false), hard-fail on
 					// credentials/keys/attribution/literals and warn on private-IP/path/email hits.
