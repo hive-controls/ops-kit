@@ -441,8 +441,10 @@ func (g *publicGuard) loadIndex() {
 }
 
 // isTracked reports whether git's index holds rel. Case-insensitive on purpose: on Windows and
-// macOS AGENTS.md and agents.md are one file, and treating a case twin as tracked can only refuse
-// more, never publish more. Callers check indexErr first.
+// macOS AGENTS.md and agents.md are one file. For a target, treating a case twin as tracked can
+// only refuse more. For a source (sourcePublic) it is not safe: an untracked file whose name
+// differs from a tracked one only in letter case counts as tracked, so as public. That is a known
+// gap, listed in SECURITY.md. Callers check indexErr first.
 func (g *publicGuard) isTracked(rel string) bool {
 	g.loadIndex()
 	return g.tracked[strings.ToLower(paths.NormalizeLockKey(rel))]
