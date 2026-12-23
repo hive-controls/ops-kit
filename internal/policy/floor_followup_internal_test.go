@@ -198,9 +198,14 @@ func TestDestinationOnTheNetworkIsNotLookedAt(t *testing.T) {
 		t.Errorf("the resolver looked up a destination on the network: %q", all)
 	}
 	seen = nil
+	k0 := len(looked())
 	addedScan(DialectPowerShell, "Move-Item x -Destination build", repo, data)
-	if len(seen) == 0 || !lookedAt(looked(), "/build") {
-		t.Errorf("a local -Destination was not looked at (by the guard: %d, by the resolver: %v): the checks above see nothing", len(seen), lookedAt(looked(), "/build"))
+	resolved := false // the resolver's lookups are slash-separated on every system (paths.fsOps)
+	for _, p := range looked()[k0:] {
+		resolved = resolved || strings.HasSuffix(strings.ToLower(p), "/build")
+	}
+	if len(seen) == 0 || !resolved {
+		t.Errorf("a local -Destination was not looked at (by the guard: %d, by the resolver: %v): the checks above see nothing", len(seen), resolved)
 	}
 }
 
