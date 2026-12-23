@@ -367,7 +367,9 @@ func TestListThroughALinkIntoTheRepositoryIsRefused(t *testing.T) {
 // files in nested directories, one planted term on the last line of the last file) is scanned
 // completely and found. The tree is small on purpose: the scan's cost is lines times regexes,
 // and CI runs this under the race detector, so the test must not scale with the repository's
-// size. The time bound only catches a hang; real timings are measured with a plain binary.
+// size. The time is logged, never asserted: the report counts no objects or bytes to bound, a
+// hang ends in the scan's own deadline (DefaultRangeTimeout) as an error, and real timings are
+// measured with a plain binary.
 func TestScanOneRootCommitOfAGeneratedTree(t *testing.T) {
 	f := newFixture(t, true, "")
 	f.git(nil, "", "-C", f.repo, "checkout", "-q", "--orphan", "gen")
@@ -396,7 +398,4 @@ func TestScanOneRootCommitOfAGeneratedTree(t *testing.T) {
 		t.Fatalf("the planted term must be found at %s:%d, got %s", last, lines, got)
 	}
 	t.Logf("scanned a %d-file root commit in %s", files, elapsed)
-	if elapsed > 30*time.Second {
-		t.Fatalf("scan took %s", elapsed)
-	}
 }

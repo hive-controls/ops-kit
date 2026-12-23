@@ -10,9 +10,10 @@ import (
 	"github.com/hive-controls/ops-kit/internal/paths"
 )
 
-// TestEventClockDeadlinePerConfiguredTimeout pins the exact budget for each configured timeout. It
-// reads the deadline instead of racing a real hook process against it: 2 s is less than a loaded
-// machine can need to start one.
+// TestEventClockDeadlinePerConfiguredTimeout pins the exact budget for each configured timeout, and
+// the linger grace a killed lifecycle hook's open pipes get: 500 ms whatever the timeout, never half
+// of a long timeout's reserve (7.5 s with 60 s). It reads the deadline and the grace instead of
+// racing a real hook process against them: 2 s is less than a loaded machine can need to start one.
 func TestEventClockDeadlinePerConfiguredTimeout(t *testing.T) {
 	for _, c := range []struct {
 		name           string
@@ -21,6 +22,7 @@ func TestEventClockDeadlinePerConfiguredTimeout(t *testing.T) {
 	}{
 		{"no profile: the 10 s default minus a quarter", 0, 7500 * time.Millisecond},
 		{"20 s minus a quarter", 20, 15 * time.Second},
+		{"60 s minus a quarter", 60, 45 * time.Second},
 		{"3 s minus the 1 s minimum reserve", 3, 2 * time.Second},
 		{"2 s acts as 3 s", 2, 2 * time.Second},
 		{"1 s acts as 3 s", 1, 2 * time.Second},
@@ -41,6 +43,9 @@ func TestEventClockDeadlinePerConfiguredTimeout(t *testing.T) {
 			deadline, ok := clock.ctx.Deadline()
 			if got := deadline.Sub(started); !ok || got != c.want {
 				t.Fatalf("budget = %v, want %v", got, c.want)
+			}
+			if clock.grace != 500*time.Millisecond {
+				t.Fatalf("linger grace = %v, want 500ms", clock.grace)
 			}
 		})
 	}

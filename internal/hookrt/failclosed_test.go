@@ -227,31 +227,57 @@ func TestUnreadableProfileRefusesInsteadOfHanging(t *testing.T) {
 }
 
 // TestLingerGraceDoesNotGrowWithTheTimeout: when a killed lifecycle hook's grandchild keeps the pipes
-// open, the process stops waiting after at most 500 ms however long the harness timeout is. With a
-// 60 s timeout the reserve is 15 s, so a grace of half the reserve (7.5 s) made a Stop event take
-// that long; the grandchild here holds the pipes for 3 s.
+// open, the process stops waiting for them after the linger grace, with a 60 s harness timeout too.
+// The grandchild holds the pipes until the test lets it go, which the test does only once the Stop
+// event has answered: the answer can then come only from the grace ending the wait, never from the
+// grandchild closing the pipes. The grace's length (500 ms, not half of a 60 s timeout's reserve) is
+// pinned by TestEventClockDeadlinePerConfiguredTimeout; this test reads what the run did, not how long
+// it took, and its timer only catches a hang.
 func TestLingerGraceDoesNotGrowWithTheTimeout(t *testing.T) {
 	if testing.Short() {
-		t.Skip("slow, left to make check and CI: the linger grace stays at 500 ms with a long timeout (waits for it)")
+		t.Skip("slow, left to make check and CI: a lingering hook's pipes are let go after the grace with a long timeout (waits for it)")
 	}
 	e := newFailClosedEnv(t)
 	e.profile(t, 60)
+	release := filepath.Join(t.TempDir(), "release")
 	cfg := &formats.LifecycleHooksConfig{Stop: []formats.LifecycleHookSpec{{
-		Name: "lingers", Argv: helperArgv(t, "linger", "3s"), TimeoutSeconds: 1, OnFailure: "warn",
+		Name: "lingers", Argv: helperArgv(t, "linger", release), TimeoutSeconds: 1, OnFailure: "warn",
 	}}}
 	writeOpskitLifecycleYAML(t, e.repo, cfg)
 	if _, err := hookrt.RecordTrustedLifecycleHooks(e.data, e.repo, cfg); err != nil {
 		t.Fatal(err)
 	}
-	begun := time.Now()
-	// Do not leave the grandchild holding the test binary open when the test directory is removed.
-	t.Cleanup(func() { time.Sleep(time.Until(begun.Add(3500 * time.Millisecond))) })
-	code, _, stderr, elapsed := e.run(t, "claude", `{"hook_event_name":"Stop","cwd":`+mustJSON(t, e.repo)+`}`, func(o *hookrt.Options) { o.Event = "Stop" })
-	if code != 0 || !strings.Contains(stderr, "timed out after 1s") {
-		t.Fatalf("expected the lingering hook to be reported as timed out, code=%d stderr=%s", code, stderr)
+	letGo := func() { _ = os.WriteFile(release, nil, 0o600) }
+	// Let the grandchild go and wait for it to say so, so it does not hold the test binary open
+	// when the test directory is removed.
+	t.Cleanup(func() {
+		letGo()
+		for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+			if _, err := os.Stat(release + ".gone"); err == nil {
+				return
+			}
+		}
+	})
+	type answer struct {
+		code   int
+		stderr string
 	}
-	if elapsed > 2500*time.Millisecond {
-		t.Fatalf("Stop took %v: the linger grace must be capped at 500 ms (1 s hook timeout + 0.5 s), not follow the 60 s timeout", elapsed)
+	done := make(chan answer, 1)
+	go func() {
+		code, _, stderr, _ := e.run(t, "claude", `{"hook_event_name":"Stop","cwd":`+mustJSON(t, e.repo)+`}`, func(o *hookrt.Options) { o.Event = "Stop" })
+		done <- answer{code, stderr}
+	}()
+	var got answer
+	select {
+	case got = <-done:
+	case <-time.After(90 * time.Second): // inside the grandchild's own two minutes
+		t.Fatal("Stop hung: it waited for the lingering grandchild's pipes instead of letting them go after the linger grace")
+	}
+	if _, err := os.Stat(release + ".gone"); err == nil {
+		t.Fatal("the grandchild was gone before Stop answered: the test proves nothing")
+	}
+	if got.code != 0 || !strings.Contains(got.stderr, "timed out after 1s") {
+		t.Fatalf("expected the lingering hook to be reported as timed out, code=%d stderr=%s", got.code, got.stderr)
 	}
 }
 
