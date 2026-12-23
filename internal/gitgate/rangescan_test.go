@@ -217,8 +217,9 @@ func TestRangeScanOversizedObjectIsAFinding(t *testing.T) {
 }
 
 // TestRangeScanTwoThousandCommitsIsBounded: the scan is one streaming git process, so a
-// large range finishes in seconds. The ceiling is generous for slow CI runners; the scan's
-// own deadline (DefaultRangeTimeout) is the hard limit.
+// large range finishes in seconds, and every commit is scanned once (the report counts
+// them). The time is logged, never asserted: a hang ends in the scan's own deadline
+// (DefaultRangeTimeout) as an error, and real timings are measured with a plain binary.
 func TestRangeScanTwoThousandCommitsIsBounded(t *testing.T) {
 	const n = 2000
 	f := newFixture(t, true, "")
@@ -241,11 +242,7 @@ func TestRangeScanTwoThousandCommitsIsBounded(t *testing.T) {
 	if err != nil || rep.Commits != n || len(rep.Findings) != 0 {
 		t.Fatalf("2000-commit range: err=%v %s", err, describe(rep))
 	}
-	const ceiling = 60 * time.Second
-	t.Logf("scanned %d commits in %s (ceiling %s)", n, elapsed, ceiling)
-	if elapsed > ceiling {
-		t.Fatalf("scan took %s, over the %s ceiling", elapsed, ceiling)
-	}
+	t.Logf("scanned %d commits in %s", n, elapsed)
 
 	// A single bad commit deep in the range is still found.
 	f.git(nil, "", "-C", f.repo, "checkout", "-q", "bulk")

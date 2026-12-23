@@ -765,7 +765,7 @@ func TestDaemon422ClockSkewDiagnostic(t *testing.T) {
 //     counted as an overlap.
 func TestDaemonPerSeatSerialization(t *testing.T) {
 	const (
-		overlapWait = 10 * time.Second       // how long a held turn waits for another seat's turn to start
+		overlapWait = hangGuard              // how long a held turn waits for another seat's turn to start
 		sameSeatWin = 250 * time.Millisecond // how long the held turn leaves a same-seat turn to (wrongly) start
 	)
 	var (
@@ -870,7 +870,7 @@ func TestDaemonPerSeatSerialization(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	if overlapNeverCame {
-		t.Fatalf("a turn of a distinct seat did not start within %v of the held turn: distinct seats are serialised", overlapWait)
+		t.Fatalf("hung: a turn of a distinct seat never started while the held turn waited %v for it: distinct seats are serialised", overlapWait)
 	}
 	if completedCount != 4 {
 		t.Fatalf("completedCount = %d, want 4", completedCount)
@@ -922,8 +922,8 @@ func TestStreamLoop401And404DegradeGracefully(t *testing.T) {
 
 			select {
 			case <-done:
-			case <-time.After(2 * time.Second):
-				t.Fatalf("runStreamLoop did not stop promptly on HTTP %d", code)
+			case <-time.After(hangGuard):
+				t.Fatalf("runStreamLoop hung: it did not stop after HTTP %d", code)
 			}
 			if calls.Load() != 1 {
 				t.Fatalf("expected exactly 1 SSE request before disabling, got %d", calls.Load())
@@ -996,8 +996,8 @@ func TestStreamLoopSSETriggersWakeChAndLastEventID(t *testing.T) {
 
 	select {
 	case <-d.wakeCh:
-	case <-time.After(3 * time.Second):
-		t.Fatalf("timed out waiting for SSE wake signal")
+	case <-time.After(hangGuard):
+		t.Fatalf("the stream loop hung: a relay event on the stream never woke the daemon")
 	}
 
 	// Wait briefly for reconnect to send Last-Event-ID.
@@ -1026,8 +1026,8 @@ func TestStreamLoopSSETriggersWakeChAndLastEventID(t *testing.T) {
 	cancel()
 	select {
 	case <-loopDone:
-	case <-time.After(2 * time.Second):
-		t.Fatalf("runStreamLoop did not exit cleanly after ctx cancel")
+	case <-time.After(hangGuard):
+		t.Fatalf("runStreamLoop hung: it did not return after its context was canceled")
 	}
 }
 
@@ -1091,12 +1091,14 @@ func TestDaemonContinuousLoopStreamWakeAndGracefulShutdown(t *testing.T) {
 		},
 	}
 
+	// The poll interval is five times the hang guard (the longest New allows), so
+	// inside the guard only the SSE wake can cause the second claim.
 	d, err := New(Options{
 		DataDir:        dataDir,
 		HomeDir:        homeDir,
 		MachineID:      "mac-test-1",
 		Cockpit:        cp,
-		PollSeconds:    60, // long poll interval proves SSE wake triggers immediate 2nd claim
+		PollSeconds:    int(5 * hangGuard / time.Second),
 		Adapters:       map[string]harness.WakeAdapter{"t3": adapter},
 		DisableWakeHub: true,
 	})
@@ -1111,8 +1113,8 @@ func TestDaemonContinuousLoopStreamWakeAndGracefulShutdown(t *testing.T) {
 
 	select {
 	case <-secondClaimSeen:
-	case <-time.After(3 * time.Second):
-		t.Fatalf("timed out waiting for SSE wake to trigger immediate second relay/claim")
+	case <-time.After(hangGuard):
+		t.Fatalf("the stream wake hung: a relay event on the stream never led to a second relay/claim")
 	}
 
 	// Cancel right after second claim; graceful shutdown must drain turn + upload done + release lock.
@@ -1124,8 +1126,8 @@ func TestDaemonContinuousLoopStreamWakeAndGracefulShutdown(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Run(once=false) returned err=%v, want nil on clean shutdown", err)
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatalf("Run(once=false) did not exit promptly")
+	case <-time.After(hangGuard):
+		t.Fatalf("Run(once=false) hung: it did not return after its context was canceled")
 	}
 
 	if doneCount.Load() < 1 {

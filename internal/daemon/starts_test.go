@@ -344,8 +344,8 @@ func TestDaemonStartDoesNotBlockTheClaimLoop(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the claim loop waited for the start")
+	case <-time.After(hangGuard):
+		t.Fatal("the claim loop hung: it waited for a start that does not end until the test lets it")
 	}
 	time.Sleep(50 * time.Millisecond) // longer than the turn timeout
 	close(st.block)

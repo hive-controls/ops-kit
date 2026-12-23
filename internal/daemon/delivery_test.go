@@ -27,7 +27,8 @@ type deliveryFixture struct {
 	pushed  []string // memory entry titles that reached the server, in order
 	sent    []string // bus message ids that reached the server
 	reply   func(path, key string) (int, http.Header)
-	hang    string // a route whose requests never answer until their context ends
+	hang    string      // a route whose requests never answer until their context ends
+	hung    deadlineLog // the requests held on that route: their deadlines and what ended them
 	started time.Time
 }
 
@@ -78,8 +79,7 @@ func newDeliveryFixture(t *testing.T, pre ...func(dataDir string)) *deliveryFixt
 		reply, hang := f.reply, f.hang
 		f.mu.Unlock()
 		if hang != "" && req.URL.Path == hang {
-			<-req.Context().Done()
-			return nil, req.Context().Err()
+			return f.hung.hang(req)
 		}
 		status, hdr := http.StatusOK, http.Header{}
 		if reply != nil {
@@ -424,7 +424,9 @@ func TestAMemoryStopDoesNotGateTheOutbox(t *testing.T) {
 
 // S-f: a route that never answers costs its queue the budget, not the tick: the
 // other queue's pass starts within it, and the hanging queue is stopped as
-// unreachable.
+// unreachable. The hanging call runs under the queue's deadline, the budget from
+// the moment the pass began, which ends it; the test reads that deadline, not how
+// long the machine took, and its timer only catches a hang.
 func TestAHangingRouteDoesNotHoldUpTheOtherQueue(t *testing.T) {
 	if testing.Short() {
 		t.Skip("slow, left to make check and CI: a hanging route costs its queue the budget, not the tick (waits for it)")
@@ -436,16 +438,14 @@ func TestAHangingRouteDoesNotHoldUpTheOtherQueue(t *testing.T) {
 	_, _ = f.mem.WriteEntry(ctx, store.Entry{ID: "e", Title: "e"})
 
 	done := make(chan struct{})
-	start := time.Now()
+	before := time.Now()
 	go func() { f.d.runJanitor(ctx); close(done) }()
 	select {
 	case <-done:
-	case <-time.After(outboxRedeliverBudget + 4*time.Second):
-		t.Fatal("the janitor tick is still held by the hanging route past its budget")
+	case <-time.After(hangGuard):
+		t.Fatal("the janitor tick hung: the hanging route held it past its budget")
 	}
-	if el := time.Since(start); el > outboxRedeliverBudget+3*time.Second {
-		t.Fatalf("tick took %v with one route hanging, want about the %v budget", el, outboxRedeliverBudget)
-	}
+	f.hung.wantDeadline(t, "the bus outbox's call", before, outboxRedeliverBudget)
 	f.mu.Lock()
 	pushed := fmt.Sprint(f.pushed)
 	f.mu.Unlock()

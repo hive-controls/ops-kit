@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -443,21 +444,49 @@ func TestNodePush5xxRecordsNoAckAndRetries(t *testing.T) {
 	}
 }
 
-func TestNodePushTimeoutRecordsNoAckAndDoesNotTightLoop(t *testing.T) {
-	f := newPushFixture(t, "", func(c *cockpit.Config) { c.NodePushTimeout = 100 * time.Millisecond })
-	f.ns.set(func(ns *nodeServer) { ns.hangPush = true })
-	start := time.Now()
-	f.step(0)
-	if el := time.Since(start); el > 5*time.Second {
-		t.Fatalf("hanging server held the push for %v", el)
+// stepOrHang is step, failing the test instead of hanging it when the tick never returns: its timer only catches a
+// hang.
+func (f *pushFixture) stepOrHang(after time.Duration, what string) {
+	f.t.Helper()
+	done := make(chan struct{})
+	go func() { defer close(done); f.step(after) }()
+	select {
+	case <-done:
+	case <-time.After(hangGuard):
+		f.t.Fatalf("%s hung: the tick never returned", what)
 	}
-	f.wantPushes(1, "hanging push")
+}
+
+// A Cockpit that never answers the push: the push runs under the client's push
+// deadline, NodePushTimeout from the moment the push began, which ends it; the
+// attempt is recorded without an acknowledgement and backed off, not retried on
+// every tick. The test reads the deadline the code set, not how long the machine
+// took. The held push never reaches the server, which counts only the later one.
+func TestNodePushTimeoutRecordsNoAckAndDoesNotTightLoop(t *testing.T) {
+	const pushTimeout = 100 * time.Millisecond
+	var hung deadlineLog
+	var hanging atomic.Bool
+	hanging.Store(true)
+	f := newPushFixture(t, "", func(c *cockpit.Config) {
+		c.NodePushTimeout = pushTimeout
+		c.HTTPClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if hanging.Load() && r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, cockpitapi.RouteFleetNodes) {
+				return hung.hang(r)
+			}
+			return http.DefaultTransport.RoundTrip(r)
+		})}
+	})
+	before := time.Now()
+	f.stepOrHang(0, "a push to a Cockpit that never answers")
+	hung.wantDeadline(t, "the hanging push", before, pushTimeout)
 	f.wantNoAckOutcome(cockpit.PushUnreachable)
 	f.step(2 * time.Second)
-	f.wantPushes(1, "inside the backoff")
-	f.ns.set(func(ns *nodeServer) { ns.hangPush = false })
+	if n := hung.count(); n != 1 {
+		t.Fatalf("%d push attempts inside the backoff, want the first one only", n)
+	}
+	hanging.Store(false)
 	f.step(time.Minute)
-	f.wantPushes(2, "later trigger pushes again")
+	f.wantPushes(1, "later trigger pushes again")
 	if _, ok := cockpit.ReadPushState(f.data, f.ns.srv.URL); !ok {
 		t.Fatal("recovered push not acknowledged")
 	}
@@ -526,19 +555,42 @@ func TestNodePushIncompatibleContractDoesNotPush(t *testing.T) {
 	g.wantPushes(1, "compatible minor")
 }
 
+// A doctor run that never returns, and ignores its context: the run is given the
+// doctor deadline, doctorTimeout from the moment the push began, and the push goes
+// on without a summary once that deadline ends. The test reads the deadline the
+// code set, not how long the machine took; its timers only catch a hang.
 func TestNodePushDeadlines(t *testing.T) {
 	f := newPushFixture(t, "", nil)
-	f.p.doctorTimeout = 50 * time.Millisecond
+	const doctorTimeout = 50 * time.Millisecond
+	f.p.doctorTimeout = doctorTimeout
 	hang := make(chan struct{})
 	t.Cleanup(func() { close(hang) })
-	f.d.doctorSummary = func(context.Context) (cockpitapi.DoctorSummary, error) {
+	var (
+		called      = make(chan struct{})
+		calledAt    time.Time
+		deadline    time.Time
+		hasDeadline bool
+	)
+	f.d.doctorSummary = func(ctx context.Context) (cockpitapi.DoctorSummary, error) {
+		calledAt = time.Now()
+		deadline, hasDeadline = ctx.Deadline()
+		close(called)
 		<-hang
 		return cockpitapi.DoctorSummary{}, nil
 	}
-	start := time.Now()
-	f.step(0)
-	if el := time.Since(start); el > 5*time.Second {
-		t.Fatalf("hanging doctor held the push for %v", el)
+	before := time.Now()
+	f.stepOrHang(0, "a push whose doctor run never returns")
+	select {
+	case <-called:
+	case <-time.After(hangGuard):
+		t.Fatal("the doctor run never started")
+	}
+	if !hasDeadline {
+		t.Fatal("the doctor run was given no deadline")
+	}
+	// The deadline was set once the push began and before the run started: doctorTimeout after a moment in between.
+	if lo, hi := before.Add(doctorTimeout), calledAt.Add(doctorTimeout); deadline.Before(lo) || deadline.After(hi) {
+		t.Fatalf("the doctor run's deadline %v is not %s after the push began (between %v and %v)", deadline, doctorTimeout, lo, hi)
 	}
 	f.wantPushes(1, "push proceeds without a summary")
 	if f.ns.pushes[0].Doctor != nil {
@@ -630,20 +682,37 @@ func TestNodePushWithoutMachineIDOrCredentialDoesNoNetworkPush(t *testing.T) {
 	g.wantPushes(0, "no machine credential")
 }
 
+// Under an owner a tick hands the push to a goroutine and returns while the push
+// is in flight, and a tick while it is in flight starts no second one. The push is
+// held, whatever its context says, until the test lets it go, so a tick that
+// waited for it would never return: the timers only catch that hang.
 func TestNodePushTickReturnsWithoutBlocking(t *testing.T) {
-	f := newPushFixture(t, "", func(c *cockpit.Config) { c.NodePushTimeout = 2 * time.Second })
-	f.ns.set(func(ns *nodeServer) { ns.hangPush = true })
+	gate := newGateTransport()
+	var letGoOnce sync.Once
+	letGo := func() { letGoOnce.Do(func() { close(gate.release) }) }
+	f := newPushFixture(t, "", func(c *cockpit.Config) { c.HTTPClient = &http.Client{Transport: gate} })
 	release := f.p.own() // a tick returns at once only under an owner
 	defer release()
-	start := time.Now()
-	f.p.tick(context.Background(), f.now)
-	if el := time.Since(start); el > 500*time.Millisecond {
-		t.Fatalf("janitor tick blocked %v on a hanging Cockpit", el)
+	defer letGo() // before release, which waits for the push
+	ticked := make(chan struct{})
+	go func() { f.p.tick(context.Background(), f.now); close(ticked) }()
+	select {
+	case <-ticked:
+	case <-time.After(hangGuard):
+		t.Fatal("the janitor tick hung on a push the Cockpit does not answer: under an owner it must hand the push to a goroutine")
+	}
+	select {
+	case <-gate.started:
+	case <-time.After(hangGuard):
+		t.Fatal("the push the tick handed off never started")
 	}
 	// While the push is in flight another tick does not start a second one.
 	f.p.tick(context.Background(), f.now.Add(time.Second))
+	letGo()
 	f.p.wait()
-	f.wantPushes(1, "single in-flight push")
+	if n := gate.pushes.Load(); n != 1 {
+		t.Fatalf("%d pushes, want a single in-flight push", n)
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -1067,11 +1136,13 @@ func pusherGoroutines() int {
 
 // gateTransport sends everything to the real server except the node push, which
 // it holds, ignoring the request's context, until release is closed: a push that
-// cannot be interrupted, so the test controls when it ends.
+// cannot be interrupted, so the test controls when it ends. pushes counts the
+// pushes it held.
 type gateTransport struct {
 	started chan struct{}
 	release chan struct{}
 	once    sync.Once
+	pushes  atomic.Int32
 }
 
 func newGateTransport() *gateTransport {
@@ -1080,6 +1151,7 @@ func newGateTransport() *gateTransport {
 
 func (g *gateTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, cockpitapi.RouteFleetNodes) {
+		g.pushes.Add(1)
 		g.once.Do(func() { close(g.started) })
 		<-g.release
 		return nil, r.Context().Err()
@@ -1150,9 +1222,9 @@ func TestRunOwnsThePusherAndLeavesNothingBehind(t *testing.T) {
 		go func() { done <- f.d.Run(ctx, false) }()
 		select {
 		case <-gate.started:
-		case <-time.After(10 * time.Second):
+		case <-time.After(hangGuard):
 			cancel()
-			t.Fatal("the push never started")
+			t.Fatal("Run hung: its first tick never started the node push")
 		}
 		cancel()
 		// Run owns the pusher: it must not return while the push is still in flight.
@@ -1165,8 +1237,8 @@ func TestRunOwnsThePusherAndLeavesNothingBehind(t *testing.T) {
 		releasePush()
 		select {
 		case <-done:
-		case <-time.After(15 * time.Second):
-			t.Fatal("Run did not return after cancellation")
+		case <-time.After(hangGuard):
+			t.Fatal("Run hung: it did not return after cancellation once its push had ended")
 		}
 		if n := pusherGoroutines(); n != 0 {
 			t.Fatalf("%d node push goroutine(s) outlived a cancelled Run", n)

@@ -314,7 +314,7 @@ func TestStartDetachedCommandRealSubprocess(t *testing.T) {
 		t.Fatalf("startDetachedCommand: %v", err)
 	}
 
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(hangGuard)
 	var content string
 	for time.Now().Before(deadline) {
 		if raw, rerr := os.ReadFile(logPath); rerr == nil && strings.Contains(string(raw), "data=") {
@@ -322,6 +322,9 @@ func TestStartDetachedCommandRealSubprocess(t *testing.T) {
 			break
 		}
 		time.Sleep(25 * time.Millisecond)
+	}
+	if content == "" {
+		t.Fatalf("the detached helper hung: %s held no line with data= after %v", logPath, hangGuard)
 	}
 	if !strings.Contains(content, "helper-started") || !strings.Contains(content, "bws= data="+dataDir) {
 		t.Fatalf("expected helper output with sanitized BWS token and propagated OPSKIT_DATA_DIR in %s, got:\n%s", logPath, content)
