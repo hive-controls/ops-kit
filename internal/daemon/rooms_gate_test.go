@@ -255,7 +255,7 @@ func TestPrimeHandshakeIsBoundedAndOnlyForOnce(t *testing.T) {
 	go func() { f.d.primeHandshake(context.Background()); close(done) }()
 	select {
 	case <-done:
-	case <-time.After(time.Minute):
+	case <-time.After(hangGuard):
 		t.Fatal("the prelude hung: a handshake the Cockpit never answers was waited for past its budget")
 	}
 	f.heldMeta.wantDeadline(t, "the prelude's handshake fetch", before, onceHandshakeBudget)
@@ -387,7 +387,7 @@ func TestFreshDataDirectoryFirstTickOfALongRunningDaemonKnowsWhatTheCockpitOffer
 	go func() { done <- f.d.Run(ctx, false) }()
 	select {
 	case <-f.pushed:
-	case <-time.After(time.Minute):
+	case <-time.After(hangGuard):
 		cancel()
 		t.Fatal("the first tick hung: it never reached its node inventory push")
 	}
@@ -397,7 +397,7 @@ func TestFreshDataDirectoryFirstTickOfALongRunningDaemonKnowsWhatTheCockpitOffer
 		if err != nil {
 			t.Fatalf("Run = %v", err)
 		}
-	case <-time.After(time.Minute):
+	case <-time.After(hangGuard):
 		t.Fatal("Run hung: it did not return after its context was canceled")
 	}
 	if n := f.hitCount("/v1/rooms"); n != 0 {

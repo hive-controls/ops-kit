@@ -442,7 +442,7 @@ func TestAHangingRouteDoesNotHoldUpTheOtherQueue(t *testing.T) {
 	go func() { f.d.runJanitor(ctx); close(done) }()
 	select {
 	case <-done:
-	case <-time.After(time.Minute):
+	case <-time.After(hangGuard):
 		t.Fatal("the janitor tick hung: the hanging route held it past its budget")
 	}
 	f.hung.wantDeadline(t, "the bus outbox's call", before, outboxRedeliverBudget)

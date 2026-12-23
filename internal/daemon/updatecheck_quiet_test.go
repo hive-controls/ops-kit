@@ -92,9 +92,13 @@ func (f *quietFixture) log() string {
 // whether to start the update check at all.
 func (f *quietFixture) runOnce() {
 	f.t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), hangGuard)
 	defer cancel()
-	if err := f.d.Run(ctx, true); err != nil {
+	err := f.d.Run(ctx, true)
+	if ctx.Err() != nil {
+		f.t.Fatalf("Run(once) hung: it had not finished its pass when its %v context ended (%v)", hangGuard, err)
+	}
+	if err != nil {
 		f.t.Fatalf("Run(once): %v", err)
 	}
 }

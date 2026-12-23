@@ -363,19 +363,19 @@ func TestDaemonLoopPeriodicUpdatePollingAndOptOut(t *testing.T) {
 
 		select {
 		case <-secondCallSeen:
-		case <-time.After(3 * time.Second):
-			t.Fatal("timed out waiting for periodic update check")
+		case <-time.After(hangGuard):
+			t.Fatal("the update check loop hung: the periodic second check never ran")
 		}
 
 		// Allow WriteUpdateCheck from call 2 to complete before cancelling.
-		deadline := time.Now().Add(2 * time.Second)
+		deadline := time.Now().Add(hangGuard)
 		for {
 			st, ok, lerr := LoadUpdateCheck(dataDir)
 			if lerr == nil && ok && st.UpdateAvailable && st.LatestVersion == "v0.2.0" {
 				break
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("expected cached update-check.json with v0.2.0, got st=%+v ok=%t err=%v", st, ok, lerr)
+				t.Fatalf("the update check write hung: update-check.json never held the second check's v0.2.0 (last read st=%+v ok=%t err=%v)", st, ok, lerr)
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
@@ -386,8 +386,8 @@ func TestDaemonLoopPeriodicUpdatePollingAndOptOut(t *testing.T) {
 			if err != nil {
 				t.Fatalf("daemon Run returned unexpected error: %v", err)
 			}
-		case <-time.After(3 * time.Second):
-			t.Fatal("daemon Run did not exit promptly")
+		case <-time.After(hangGuard):
+			t.Fatal("daemon Run hung: it did not return after its context was canceled")
 		}
 	})
 

@@ -47,7 +47,7 @@ func TestFollowConsoleHostEndsWhenHostIsKilled(t *testing.T) {
 	defer func() { _ = host.Process.Kill(); _, _ = host.Process.Wait() }()
 
 	readyPath := filepath.Join(dir, "ready")
-	raw := waitForFile(t, readyPath, 30*time.Second)
+	raw := waitForFile(t, readyPath, hangGuard)
 	helperPID, err := strconv.Atoi(strings.TrimSpace(string(raw)))
 	if err != nil {
 		t.Fatalf("helper pid %q: %v", raw, err)
@@ -62,7 +62,7 @@ func TestFollowConsoleHostEndsWhenHostIsKilled(t *testing.T) {
 		t.Fatalf("kill console host: %v", err)
 	}
 	_, _ = host.Process.Wait()
-	waitForFile(t, filepath.Join(dir, "done"), 10*time.Second)
+	waitForFile(t, filepath.Join(dir, "done"), hangGuard)
 }
 
 // TestFollowConsoleHostHelper runs only inside the console host started above.
@@ -111,7 +111,7 @@ func waitForFile(t *testing.T, p string, limit time.Duration) []byte {
 			return raw
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("%s did not appear within %s", filepath.Base(p), limit)
+			t.Fatalf("%s never appeared in %s: the helper that writes it hung", filepath.Base(p), limit)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}

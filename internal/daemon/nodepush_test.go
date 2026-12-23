@@ -452,7 +452,7 @@ func (f *pushFixture) stepOrHang(after time.Duration, what string) {
 	go func() { defer close(done); f.step(after) }()
 	select {
 	case <-done:
-	case <-time.After(time.Minute):
+	case <-time.After(hangGuard):
 		f.t.Fatalf("%s hung: the tick never returned", what)
 	}
 }
@@ -582,7 +582,7 @@ func TestNodePushDeadlines(t *testing.T) {
 	f.stepOrHang(0, "a push whose doctor run never returns")
 	select {
 	case <-called:
-	case <-time.After(time.Minute):
+	case <-time.After(hangGuard):
 		t.Fatal("the doctor run never started")
 	}
 	if !hasDeadline {
@@ -698,12 +698,12 @@ func TestNodePushTickReturnsWithoutBlocking(t *testing.T) {
 	go func() { f.p.tick(context.Background(), f.now); close(ticked) }()
 	select {
 	case <-ticked:
-	case <-time.After(time.Minute):
+	case <-time.After(hangGuard):
 		t.Fatal("the janitor tick hung on a push the Cockpit does not answer: under an owner it must hand the push to a goroutine")
 	}
 	select {
 	case <-gate.started:
-	case <-time.After(time.Minute):
+	case <-time.After(hangGuard):
 		t.Fatal("the push the tick handed off never started")
 	}
 	// While the push is in flight another tick does not start a second one.
@@ -1222,9 +1222,9 @@ func TestRunOwnsThePusherAndLeavesNothingBehind(t *testing.T) {
 		go func() { done <- f.d.Run(ctx, false) }()
 		select {
 		case <-gate.started:
-		case <-time.After(10 * time.Second):
+		case <-time.After(hangGuard):
 			cancel()
-			t.Fatal("the push never started")
+			t.Fatal("Run hung: its first tick never started the node push")
 		}
 		cancel()
 		// Run owns the pusher: it must not return while the push is still in flight.
@@ -1237,8 +1237,8 @@ func TestRunOwnsThePusherAndLeavesNothingBehind(t *testing.T) {
 		releasePush()
 		select {
 		case <-done:
-		case <-time.After(15 * time.Second):
-			t.Fatal("Run did not return after cancellation")
+		case <-time.After(hangGuard):
+			t.Fatal("Run hung: it did not return after cancellation once its push had ended")
 		}
 		if n := pusherGoroutines(); n != 0 {
 			t.Fatalf("%d node push goroutine(s) outlived a cancelled Run", n)

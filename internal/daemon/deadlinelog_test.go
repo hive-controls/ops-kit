@@ -9,6 +9,11 @@ import (
 	"time"
 )
 
+// hangGuard is how long a test waits for something it expects before it fails and says the code hung. It is long
+// enough that a slow machine never reaches it, so a test fails by it only when the code under test hangs; a test that
+// passes never waits for it.
+const hangGuard = time.Minute
+
 // deadlineLog is a server that never answers: each request it holds waits until its own context ends and fails with
 // that context's error. It records each request's deadline, when it was sent and what ended it, and fails at once a
 // request that has no deadline, so a call without a deadline of its own fails the test instead of hanging it. A test
