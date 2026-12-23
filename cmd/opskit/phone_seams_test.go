@@ -21,6 +21,13 @@ var scanAllowed = map[string]string{
 	"Dialect":         "a plain data field (the shell dialect of a call, a request or a table row), never an option",
 }
 
+// testOnlyFuncs are the exported functions that only tests may call, each with why. The source scan flags a use of
+// one in a non-test Go file; each must still be declared, so the list cannot go stale.
+var testOnlyFuncs = map[string]string{
+	"SetRecordsLockClock":   "replaces the records lock's clock: a caller could take away the hook's bound on its wait",
+	"SetBinaryProbeForTest": "replaces the MCP server's own executable and its start time, which tell it it is stale",
+}
+
 // goneSeams were the seams that forced the phone-approval state past the switch the binary shipped off. The switch
 // is gone, so they are too: the tests arm a machine the way a person does. None may come back under its old name.
 var goneSeams = []string{"ApprovalsInput", "ApprovalsState"}
@@ -67,6 +74,7 @@ func checkSeams(t *testing.T, name string, v any) int {
 // variable, a config key) sets a seam either. The policy floor's analysis-budget time limit (AnalysisTimeout, of
 // hookrt.Options and policy.Request) is a test seam too: the shipped options leave it zero (the production limit of
 // 1 second), and non-test code never assigns it and sets it as a key only to carry another AnalysisTimeout through.
+// No non-test file uses a function of testOnlyFuncs either.
 func TestShippedCommandsSetNoPhoneApprovalSeam(t *testing.T) {
 	home, data := t.TempDir(), t.TempDir()
 	hopts := shippedHookOptions("antigravity", "PreToolUse")
@@ -102,7 +110,12 @@ func TestShippedCommandsSetNoPhoneApprovalSeam(t *testing.T) {
 	}
 	fset := token.NewFileSet()
 	files := 0
-	used := map[string]int{}
+	used, declared := map[string]int{}, map[string]bool{}
+	testOnly := func(pos token.Pos, name string) {
+		if _, ok := testOnlyFuncs[name]; ok {
+			t.Errorf("%s: uses %s, a function only tests may call", fset.Position(pos), name)
+		}
+	}
 	seam := func(pos token.Pos, what, name string) {
 		if !strings.HasPrefix(name, "Approvals") && !strings.HasPrefix(name, "Dialect") {
 			return
@@ -152,6 +165,14 @@ func TestShippedCommandsSetNoPhoneApprovalSeam(t *testing.T) {
 		}
 		ast.Inspect(f, func(n ast.Node) bool {
 			switch x := n.(type) {
+			case *ast.FuncDecl:
+				declared[x.Name.Name] = true
+			case *ast.SelectorExpr: // pkg.F or a method, called or taken as a value
+				testOnly(x.Sel.Pos(), x.Sel.Name)
+			case *ast.CallExpr: // F called in its own package
+				if id, ok := x.Fun.(*ast.Ident); ok {
+					testOnly(id.Pos(), id.Name)
+				}
 			case *ast.CompositeLit:
 				for _, el := range x.Elts {
 					kv, ok := el.(*ast.KeyValueExpr)
@@ -195,6 +216,11 @@ func TestShippedCommandsSetNoPhoneApprovalSeam(t *testing.T) {
 	for name := range scanAllowed {
 		if used[name] == 0 {
 			t.Errorf("scanAllowed lists %s but no non-test code uses it any more", name)
+		}
+	}
+	for name := range testOnlyFuncs {
+		if !declared[name] {
+			t.Errorf("testOnlyFuncs lists %s but no non-test code declares it any more", name)
 		}
 	}
 }

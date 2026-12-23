@@ -298,12 +298,12 @@ func (c *Canonicalizer) Canonicalize(p string) Resolution {
 		}
 		done <- r
 	}()
-	t := time.NewTimer(wait)
-	defer t.Stop()
+	fired, stop := deadlineTimer(wait)
+	defer stop()
 	select {
 	case r := <-done:
 		return c.keep(p, r)
-	case <-t.C:
+	case <-fired:
 		if state.CompareAndSwap(0, 2) {
 			stuckLookups.Add(1)
 			c.abandoned = true
@@ -311,6 +311,14 @@ func (c *Canonicalizer) Canonicalize(p string) Resolution {
 		}
 		return c.keep(p, <-done) // it finished as the timer fired
 	}
+}
+
+// deadlineTimer starts a call's wait for its deadline: a timer of d, and the function that stops it. It is
+// time.NewTimer; a test gives it a timer of its own, to read what the wait was set to and to end it when the test
+// chooses, instead of timing the call on the wall clock, which the machine decides.
+var deadlineTimer = func(d time.Duration) (<-chan time.Time, func() bool) {
+	t := time.NewTimer(d)
+	return t.C, t.Stop
 }
 
 // keep records r as p's answer (answers) and returns it, unless the lookup cap or the deadline refused it: those

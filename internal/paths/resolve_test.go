@@ -322,29 +322,48 @@ func TestLookupCap(t *testing.T) {
 	}
 }
 
+// A call whose lookup hangs waits for its deadline and no longer: its wait is one timer of the time left to the
+// deadline, and when that timer fires the call returns, refused, with the lookup still running. The timer is the
+// test's (deadlineTimer), fired as soon as the lookup has started, so the test reads what the call waited for,
+// which the code decides, instead of timing the call on the wall clock, which a loaded machine decides.
 func TestDeadlineIsABackstop(t *testing.T) {
 	f := linuxFS().dir("/srv/proj")
 	f.block = make(chan struct{})
 	t.Cleanup(func() { close(f.block) })
-	const wait = 80 * time.Millisecond
 	waitStuck(t, 0)
-	c := newCanonicalizer(Options{GOOS: "linux", Cwd: "/srv/proj", Deadline: time.Now().Add(time.Hour)}, f.ops())
-	// Until a call starts the lookup and is left waiting on it: a call is also refused before any lookup when this
-	// goroutine stalled past the deadline. The lookup never returns, so a call that returns did not wait for it.
-	for i := 0; !c.abandoned; i++ {
-		if i == 1000 {
-			t.Fatal("no lookup was started and left running in 1,000 calls")
+	var timers []time.Duration
+	real := deadlineTimer
+	deadlineTimer = func(d time.Duration) (<-chan time.Time, func() bool) {
+		timers = append(timers, d)
+		// The walk runs on a goroutine of its own: the timer fires once its lookup has started, as a deadline
+		// passes only while one runs. It waits with no time limit of its own, as waitStuck does.
+		for f.lookupCount() == 0 {
+			time.Sleep(time.Millisecond)
 		}
-		start := time.Now()
-		c.deadline = start.Add(wait)
-		got := c.Canonicalize("a/b")
-		elapsed := time.Since(start)
-		if got.Reason != ReasonDeadline {
-			t.Fatalf("got %+v, want deadline", got)
-		}
-		if c.abandoned && (elapsed < wait || elapsed > wait+250*time.Millisecond) {
-			t.Fatalf("returned after %v, want about %v", elapsed, wait)
-		}
+		fired := make(chan time.Time, 1)
+		fired <- time.Time{}
+		return fired, func() bool { return false }
+	}
+	t.Cleanup(func() { deadlineTimer = real })
+	deadline := time.Now().Add(time.Hour)
+	c := newCanonicalizer(Options{GOOS: "linux", Cwd: "/srv/proj", Deadline: deadline}, f.ops())
+	// The lookup never returns, so a call that returns did not wait for it; one that waits for it hangs, and the
+	// test's own net names that instead of go test's time limit.
+	returned := make(chan Resolution, 1)
+	start := time.Now()
+	go func() { returned <- c.Canonicalize("a/b") }()
+	var got Resolution
+	select {
+	case got = <-returned:
+	case <-time.After(time.Minute):
+		t.Fatal("hung: the call waited for its stuck lookup after its deadline's timer fired")
+	}
+	end := time.Now()
+	if got.Reason != ReasonDeadline || !c.abandoned {
+		t.Fatalf("got %+v (lookup left running: %v), want deadline", got, c.abandoned)
+	}
+	if len(timers) != 1 || timers[0] > deadline.Sub(start) || timers[0] < deadline.Sub(end) {
+		t.Fatalf("the call waited on timers %v, want one of the time left to its deadline, between %v and %v", timers, deadline.Sub(end), deadline.Sub(start))
 	}
 	if n, s := f.lookupCount(), stuckLookups.Load(); n != 1 || s != 1 {
 		t.Fatalf("%d lookups started and %d left running, want the one hung lookup", n, s)
@@ -513,10 +532,11 @@ func TestIsSecretPathResolved(t *testing.T) {
 	if err := os.Symlink(filepath.Join(base, ".env"), filepath.Join(base, "notes.txt")); err != nil {
 		t.Skipf("cannot create a symbolic link here: %v", err)
 	}
-	if !IsSecretPathResolved(base, "notes.txt") {
+	// A deadline no run reaches: past one every path is secret, which would hide whether the link was followed.
+	if !isSecretPathResolved(nil, base, "notes.txt", time.Hour) {
 		t.Error("a link to .env was not reported secret")
 	}
-	if IsSecretPathResolved(base, "other.txt") {
+	if isSecretPathResolved(nil, base, "other.txt", time.Hour) {
 		t.Error("a plain missing file was reported secret")
 	}
 	// A link to a network path is checked by name: nothing under it is looked up.
