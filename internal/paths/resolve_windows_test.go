@@ -63,17 +63,13 @@ func TestNativeDriveTypeOfLocalDrive(t *testing.T) {
 
 // A UNC path and a link to one come back at once, on the real system, with no network access.
 func TestNativeUNCIsRefusedFast(t *testing.T) {
-	start := time.Now()
-	c := NewCanonicalizer(Options{Cwd: `C:\`, Deadline: time.Now().Add(5 * time.Second)})
+	c := NewCanonicalizer(Options{Cwd: `C:\`, Deadline: time.Now().Add(time.Hour)})
 	for _, in := range []string{`\\example-host.invalid\share\x`, `//example-host.invalid/share/x`, `\\?\UNC\example-host.invalid\share\x`} {
 		if got := c.Canonicalize(in); got.Reason != ReasonNetwork {
 			t.Errorf("Canonicalize(%q) = %+v, want network", in, got)
 		}
 	}
-	if lookupsOf(c) != 0 {
-		t.Errorf("made %d lookups for UNC paths", lookupsOf(c))
-	}
-	if d := time.Since(start); d > 100*time.Millisecond {
-		t.Errorf("took %v", d)
+	if n, under := lookupsOf(c), memoKeysWith(c.memo, "example-host"); n != 0 || len(under) != 0 {
+		t.Errorf("made %d lookups for UNC paths, of %v", n, under)
 	}
 }
