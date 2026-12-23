@@ -21,6 +21,12 @@ type roomsFixture struct {
 	mu     sync.Mutex
 	claims int
 	hits   map[string]int // requests by path
+	// hangMeta makes /v1/meta a server that never answers; heldMeta records those requests.
+	hangMeta bool
+	heldMeta deadlineLog
+	// pushed is closed when the first node inventory push arrives: the last call of a tick.
+	pushed     chan struct{}
+	pushedOnce sync.Once
 }
 
 // newRoomsFixture is a daemon against a fake V2 Cockpit that answers 404 to the
@@ -41,7 +47,7 @@ func newRoomsFixtureWithMeta(t *testing.T, metaReply func() (int, any)) *roomsFi
 func newRoomsFixtureServing(t *testing.T, meta *cockpitapi.Meta, legacy bool, metaReply func() (int, any)) *roomsFixture {
 	t.Helper()
 	tmp := t.TempDir()
-	f := &roomsFixture{data: filepath.Join(tmp, "data")}
+	f := &roomsFixture{data: filepath.Join(tmp, "data"), pushed: make(chan struct{})}
 	home, cfg := filepath.Join(tmp, "home"), filepath.Join(tmp, "cfg")
 	for _, dir := range []string{home, cfg, f.data} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -52,8 +58,11 @@ func newRoomsFixtureServing(t *testing.T, meta *cockpitapi.Meta, legacy bool, me
 	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		f.mu.Lock()
 		f.hits[req.URL.Path]++
+		hangMeta := f.hangMeta
 		f.mu.Unlock()
 		switch req.URL.Path {
+		case cockpitapi.RouteFleetNodes:
+			f.pushedOnce.Do(func() { close(f.pushed) })
 		case cockpitapi.RouteRoomsRelayClaim:
 			f.mu.Lock()
 			f.claims++
@@ -62,6 +71,9 @@ func newRoomsFixtureServing(t *testing.T, meta *cockpitapi.Meta, legacy bool, me
 		case cockpitapi.RouteFleetIndex:
 			return jsonResponse(http.StatusNotFound, map[string]string{"error": "not found"}), nil
 		case cockpitapi.RouteMeta:
+			if hangMeta {
+				return f.heldMeta.hang(req)
+			}
 			if metaReply != nil {
 				type reply struct {
 					status int
@@ -229,20 +241,24 @@ func TestOncePrimesTheHandshakeBeforeTheClaim(t *testing.T) {
 	}
 }
 
-// The long-running daemon's start-up is never blocked on a handshake fetch: only
-// Run(once) primes it.
+// The handshake fetch before the first tick is bounded: against a Cockpit that
+// never answers it, the fetch runs under onceHandshakeBudget from the moment the
+// prelude began, which ends it, and nothing is cached. The test reads the deadline
+// the code set, not how long the machine took; its timer only catches a hang.
 func TestPrimeHandshakeIsBoundedAndOnlyForOnce(t *testing.T) {
-	release := make(chan struct{})
-	f := newRoomsFixtureWithMeta(t, func() (int, any) {
-		<-release
-		return http.StatusOK, v2Meta(cockpitapi.CapabilityBus)
-	})
-	defer close(release)
-	start := time.Now()
-	f.d.primeHandshake(context.Background())
-	if el := time.Since(start); el > onceHandshakeBudget+2*time.Second {
-		t.Fatalf("prelude took %v, want about %v", el, onceHandshakeBudget)
+	f := newRoomsFixture(t, nil, false)
+	f.mu.Lock()
+	f.hangMeta = true
+	f.mu.Unlock()
+	done := make(chan struct{})
+	before := time.Now()
+	go func() { f.d.primeHandshake(context.Background()); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(time.Minute):
+		t.Fatal("the prelude hung: a handshake the Cockpit never answers was waited for past its budget")
 	}
+	f.heldMeta.wantDeadline(t, "the prelude's handshake fetch", before, onceHandshakeBudget)
 	if hs := cockpit.ReadMetaCache(f.data, f.d.cockpit.Config().APIURL); hs.Status != cockpit.HandshakeUnknown {
 		t.Fatalf("cache = %+v after a timed-out fetch, want none", hs)
 	}
@@ -351,10 +367,12 @@ func TestATickStillCallsAdvertisedFamiliesAndALegacyServersRoutes(t *testing.T) 
 // A long-running daemon on a fresh data directory has no cached handshake at its
 // first tick. It fetches one before that tick, so the first relay claim and the
 // first closed-room sweep already know the Cockpit offers no rooms: no 404 is
-// provoked and no warning is logged on start.
+// provoked and no warning is logged on start. Run is stopped once the first tick
+// has made its last call, the node inventory push (the Cockpit offers fleet nodes
+// for that), not after a set time; the timers only catch a hang.
 func TestFreshDataDirectoryFirstTickOfALongRunningDaemonKnowsWhatTheCockpitOffers(t *testing.T) {
 	f := newRoomsFixtureWithMeta(t, func() (int, any) {
-		return http.StatusOK, v2Meta(cockpitapi.CapabilityBus, cockpitapi.CapabilityMemory)
+		return http.StatusOK, v2Meta(cockpitapi.CapabilityBus, cockpitapi.CapabilityMemory, cockpitapi.CapabilityFleetNodes)
 	})
 	mem, err := store.OpenMemoryStore(filepath.Join(t.TempDir(), "mem.db"))
 	if err != nil {
@@ -363,10 +381,24 @@ func TestFreshDataDirectoryFirstTickOfALongRunningDaemonKnowsWhatTheCockpitOffer
 	t.Cleanup(func() { _ = mem.Close() })
 	f.d.memory = mem
 	f.d.briefingSweepInterval = time.Nanosecond
-	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if err := f.d.Run(ctx, false); err != nil {
-		t.Fatalf("Run = %v", err)
+	done := make(chan error, 1)
+	go func() { done <- f.d.Run(ctx, false) }()
+	select {
+	case <-f.pushed:
+	case <-time.After(time.Minute):
+		cancel()
+		t.Fatal("the first tick hung: it never reached its node inventory push")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Run = %v", err)
+		}
+	case <-time.After(time.Minute):
+		t.Fatal("Run hung: it did not return after its context was canceled")
 	}
 	if n := f.hitCount("/v1/rooms"); n != 0 {
 		t.Fatalf("%d request(s) to a rooms route on the first tick of a fresh data directory (hits %v)", n, f.hits)

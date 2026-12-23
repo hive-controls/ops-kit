@@ -229,22 +229,21 @@ func TestCheckLatestReleaseAuthTimeoutAndErrors(t *testing.T) {
 		t.Fatalf("expected no Authorization header without token, err=%v hasAuth=%t", err, hasAuth)
 	}
 
-	// Bounded timeout cancels slow transport promptly.
-	start := time.Now()
+	// A release source that never answers: the check runs under its own deadline,
+	// Timeout from the moment the check began, which ends it. The test reads the
+	// deadline the code set, not how long the machine took.
+	const checkTimeout = 40 * time.Millisecond
+	var hung deadlineLog
+	before := time.Now()
 	_, err = CheckLatestRelease(ctx, UpdateCheckOptions{
 		CurrentVersion: "0.1.0",
-		Timeout:        40 * time.Millisecond,
-		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-			<-r.Context().Done()
-			return nil, r.Context().Err()
-		}),
+		Timeout:        checkTimeout,
+		Transport:      roundTripFunc(hung.hang),
 	})
 	if err == nil {
 		t.Fatal("expected timeout error from slow transport")
 	}
-	if elapsed := time.Since(start); elapsed > time.Second {
-		t.Fatalf("expected bounded timeout quickly, took %v", elapsed)
-	}
+	hung.wantDeadline(t, "the release check", before, checkTimeout)
 
 	// Non-200 status (other than a 401/403/404 refusal) returns error and UpdateAvailable=false.
 	stErr, err := CheckLatestRelease(ctx, UpdateCheckOptions{
