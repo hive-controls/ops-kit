@@ -653,8 +653,7 @@ func isExemptEnvTemplate(baseDir, candidate string, timeout time.Duration) bool 
 			// deadline) is not shown to be the template it is spelled as: not exempt, as for a link to a secret file.
 			return false
 		}
-		resBase := path.Base(res.Path)
-		if !paths.IsEnvTemplate(resBase) && paths.IsSecretPath(res.Path) {
+		if paths.IsSecretPath(res.Path) {
 			return false
 		}
 	}
