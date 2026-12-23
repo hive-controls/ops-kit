@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,7 +25,8 @@ import (
 )
 
 // readFx is one hermetic machine for the read verbs: temp config and data dirs
-// behind an injected resolver, and an optional loopback Cockpit stub.
+// behind an injected resolver, and an optional loopback Cockpit stub. http, when
+// set, is the HTTP client the verbs reach the Cockpit with.
 type readFx struct {
 	t        *testing.T
 	res      paths.Resolver
@@ -31,6 +34,88 @@ type readFx struct {
 	srv      *httptest.Server
 	requests atomic.Int32
 	handler  func(w http.ResponseWriter, r *http.Request)
+	http     *http.Client
+}
+
+// sentCall is one request a deadlineTransport saw: its path, its context's deadline, when it was sent and what
+// ended it (nil for an answer).
+type sentCall struct {
+	path     string
+	deadline time.Time
+	sent     time.Time
+	ended    error
+}
+
+// errNoDeadline ends a request that carries no deadline of its own.
+var errNoDeadline = errors.New("the request carried no deadline")
+
+// deadlineTransport records each request's deadline, when it was sent and what ended it, and fails at once a
+// request that has no deadline, so a call without a deadline of its own fails the test instead of hanging it. With
+// base it sends each request on through base; without one it is a Cockpit that never answers: each request waits
+// until its own context ends and fails with that context's error.
+type deadlineTransport struct {
+	base  http.RoundTripper
+	mu    sync.Mutex
+	calls []sentCall
+}
+
+func (d *deadlineTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	c := sentCall{path: r.URL.Path, sent: time.Now()}
+	ctx := r.Context()
+	var ok bool
+	if c.deadline, ok = ctx.Deadline(); !ok {
+		c.ended = errNoDeadline
+		d.record(c)
+		return nil, errNoDeadline
+	}
+	if d.base != nil {
+		resp, err := d.base.RoundTrip(r)
+		c.ended = err
+		d.record(c)
+		return resp, err
+	}
+	<-ctx.Done()
+	c.ended = ctx.Err()
+	d.record(c)
+	return nil, ctx.Err()
+}
+
+func (d *deadlineTransport) record(c sentCall) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.calls = append(d.calls, c)
+}
+
+func (d *deadlineTransport) sentCalls() []sentCall {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]sentCall(nil), d.calls...)
+}
+
+// wantDeadlines fails the test unless the Cockpit was called n times and every call carried the deadline timeout
+// after a moment between before (when the verb began) and the call's send: the deadline the code set, not how long
+// the machine took to fail.
+func wantDeadlines(t *testing.T, what string, calls []sentCall, n int, before time.Time, timeout time.Duration) {
+	t.Helper()
+	if len(calls) != n {
+		t.Fatalf("%s: %d Cockpit call(s) %+v, want %d", what, len(calls), calls, n)
+	}
+	for _, c := range calls {
+		if lo, hi := before.Add(timeout), c.sent.Add(timeout); c.deadline.Before(lo) || c.deadline.After(hi) {
+			t.Fatalf("%s: the call to %s had the deadline %v (ended by %v), want %s after a moment between the verb's start and the send (between %v and %v)",
+				what, c.path, c.deadline, c.ended, timeout, lo, hi)
+		}
+	}
+}
+
+// unreachable points fx at a Cockpit that refuses the connection, through a transport that records each call's
+// deadline, and returns the env lookup and the transport.
+func (fx *readFx) unreachable() (func(string) (string, bool), *deadlineTransport) {
+	env := fx.withCockpit(func(http.ResponseWriter, *http.Request) {})
+	fx.srv.Close()
+	rec := &deadlineTransport{base: http.DefaultTransport}
+	fx.http = &http.Client{Transport: rec}
+	return env, rec
 }
 
 func newReadFx(t *testing.T) *readFx {
@@ -129,19 +214,19 @@ func runVerb(t *testing.T, name string, call func(args []string, out, errw *byte
 
 func (fx *readFx) nodes(env func(string) (string, bool), args ...string) verbResult {
 	return runVerb(fx.t, "fleet nodes", func(a []string, out, errw *bytes.Buffer) int {
-		return runFleetNodes(fx.res, a, out, errw, env, nil)
+		return runFleetNodes(fx.res, a, out, errw, env, fx.http)
 	}, args...)
 }
 
 func (fx *readFx) memory(env func(string) (string, bool), args ...string) verbResult {
 	return runVerb(fx.t, "memory", func(a []string, out, errw *bytes.Buffer) int {
-		return runMemoryWithDeps(a, out, errw, fx.res, env, nil)
+		return runMemoryWithDeps(a, out, errw, fx.res, env, fx.http)
 	}, args...)
 }
 
 func (fx *readFx) bus(env func(string) (string, bool), args ...string) verbResult {
 	return runVerb(fx.t, "bus", func(a []string, out, errw *bytes.Buffer) int {
-		return runBusWithDeps(a, nil, out, errw, fx.res, env, func() (string, error) { return fx.dataDir, nil }, nil)
+		return runBusWithDeps(a, nil, out, errw, fx.res, env, func() (string, error) { return fx.dataDir, nil }, fx.http)
 	}, args...)
 }
 
@@ -277,15 +362,13 @@ func TestFleetNodesFailureCodes(t *testing.T) {
 	env = fx.withCockpit(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) })
 	fx.nodes(env, "--json").failure(t, errCodeCockpitUnreachable)
 
-	// The network is down: a closed port fails fast with a clear code, in bounded time.
+	// The network is down: a closed port fails with a clear code, in bounded time:
+	// the read deadline bounds the call, whatever the machine takes to refuse it.
 	fx = newReadFx(t)
-	env = fx.withCockpit(func(http.ResponseWriter, *http.Request) {})
-	fx.srv.Close()
-	start := time.Now()
+	env, rec := fx.unreachable()
+	before := time.Now()
 	fx.nodes(env, "--json").failure(t, errCodeCockpitUnreachable)
-	if took := time.Since(start); took > 5*time.Second {
-		t.Fatalf("an unreachable Cockpit took %v to report", took)
-	}
+	wantDeadlines(t, "fleet nodes", rec.sentCalls(), 1, before, cockpit.DefaultReadTimeout)
 
 	// More than one machine id is a usage error.
 	fx = newReadFx(t)
@@ -511,32 +594,32 @@ func TestBusInboxCursorPagesAndGates(t *testing.T) {
 	fx2 := newReadFx(t)
 	fx2.bus(noEnv, "inbox", "--project", "repo-a", "--cursor", "c", "--json").failure(t, errCodeCockpitUnconfigured)
 
-	// Unreachable.
+	// Unreachable: the bus pager's own Cockpit deadline bounds the call.
 	fx3 := newReadFx(t)
-	env3 := fx3.withCockpit(func(http.ResponseWriter, *http.Request) {})
-	fx3.srv.Close()
-	start := time.Now()
+	env3, rec := fx3.unreachable()
+	before := time.Now()
 	fx3.bus(env3, "inbox", "--project", "repo-a", "--cursor", "c", "--json").failure(t, errCodeCockpitUnreachable)
-	if took := time.Since(start); took > 5*time.Second {
-		t.Fatalf("unreachable took %v", took)
-	}
+	wantDeadlines(t, "bus inbox --cursor", rec.sentCalls(), 1, before, busInboxFleetTimeout)
 }
 
+// busInboxFleetTimeout is the deadline bus.Inbox gives its Cockpit calls.
+const busInboxFleetTimeout = 2 * time.Second
+
+// An unreachable Cockpit is reported in bounded time: each call carries the read
+// deadline the code set (for bus get one deadline over its calls, from the
+// verb's start), whatever the machine takes to refuse a connection.
 func TestMemoryShowAndBusGetUnreachableAreBounded(t *testing.T) {
 	fx := newReadFx(t)
-	env := fx.withCockpit(func(http.ResponseWriter, *http.Request) {})
-	fx.srv.Close()
-	start := time.Now()
+	env, rec := fx.unreachable()
+	before := time.Now()
 	fx.memory(env, "show", "some-id", "--fleet", "--json").failure(t, errCodeCockpitUnreachable)
-	if took := time.Since(start); took > 5*time.Second {
-		t.Fatalf("memory show --fleet took %v", took)
-	}
+	wantDeadlines(t, "memory show --fleet", rec.sentCalls(), 1, before, cockpit.DefaultReadTimeout)
 	// bus get falls back to the local store; a miss there, with the Cockpit down, says so.
-	start = time.Now()
+	rec = &deadlineTransport{base: http.DefaultTransport}
+	fx.http = &http.Client{Transport: rec}
+	before = time.Now()
 	fx.bus(env, "get", "some-id", "--json").failure(t, errCodeCockpitUnreachable)
-	if took := time.Since(start); took > 12*time.Second {
-		t.Fatalf("bus get took %v", took)
-	}
+	wantDeadlines(t, "bus get", rec.sentCalls(), 1, before, cockpit.DefaultReadTimeout)
 }
 
 func TestClassifyCockpitError(t *testing.T) {
@@ -656,18 +739,23 @@ func TestTextOutputOfServerAndLocalStringsIsTerminalSafeAndJSONIsNot(t *testing.
 }
 
 // A hung Cockpit must not break a local answer, and every Cockpit read of the
-// CLI sits under the one read deadline.
+// CLI sits under the one read deadline (the bus pager under its own, shorter
+// one). Each verb makes one read, which its deadline ends. The test reads the
+// number of reads, the deadline each carried and what ended it, not how long the
+// machine took: the local work around the read (opening a store, finding the
+// project) is not the read's.
 func TestAHungCockpitDoesNotBreakLocalAnswersAndEveryReadIsBounded(t *testing.T) {
 	if testing.Short() {
 		t.Skip("slow, left to make check and CI: a hung Cockpit does not break local answers and every read is bounded (waits for each deadline)")
 	}
 	t.Parallel()
 	type run struct {
-		name string
-		seed func(fx *readFx) // not timed: creating a database can take seconds on a busy machine
-		do   func(fx *readFx, env func(string) (string, bool)) verbResult
-		ok   bool
-		code string
+		name   string
+		seed   func(fx *readFx) // not timed: creating a database can take seconds on a busy machine
+		do     func(fx *readFx, env func(string) (string, bool)) verbResult
+		ok     bool
+		code   string
+		within time.Duration // the deadline of each Cockpit call from the verb's start
 	}
 	runs := []run{
 		{"bus get local id", func(fx *readFx) {
@@ -677,22 +765,22 @@ func TestAHungCockpitDoesNotBreakLocalAnswersAndEveryReadIsBounded(t *testing.T)
 			_ = ms.Close()
 		}, func(fx *readFx, env func(string) (string, bool)) verbResult {
 			return fx.bus(env, "get", "local-msg-0001", "--json")
-		}, true, ""},
+		}, true, "", cockpit.DefaultReadTimeout},
 		{"bus get unknown id", nil, func(fx *readFx, env func(string) (string, bool)) verbResult {
 			return fx.bus(env, "get", "ghost-msg", "--json")
-		}, false, errCodeCockpitUnreachable},
+		}, false, errCodeCockpitUnreachable, cockpit.DefaultReadTimeout},
 		{"memory search --fleet", func(fx *readFx) {
 			fx.seedMemory(store.Entry{ID: "local-aaaa1111", Title: "Guard rule", Summary: "MemGuard", Body: "b"})
 		}, func(fx *readFx, env func(string) (string, bool)) verbResult {
 			return fx.memory(env, "search", "MemGuard", "--fleet", "--json")
-		}, true, ""},
+		}, true, "", cockpit.DefaultReadTimeout},
 		{"memory show --fleet", nil, func(fx *readFx, env func(string) (string, bool)) verbResult {
 			return fx.memory(env, "show", "x-1", "--fleet", "--json")
-		}, false, errCodeCockpitUnreachable},
-		{"fleet nodes", nil, func(fx *readFx, env func(string) (string, bool)) verbResult { return fx.nodes(env, "--json") }, false, errCodeCockpitUnreachable},
+		}, false, errCodeCockpitUnreachable, cockpit.DefaultReadTimeout},
+		{"fleet nodes", nil, func(fx *readFx, env func(string) (string, bool)) verbResult { return fx.nodes(env, "--json") }, false, errCodeCockpitUnreachable, cockpit.DefaultReadTimeout},
 		{"bus inbox --cursor", nil, func(fx *readFx, env func(string) (string, bool)) verbResult {
 			return fx.bus(env, "inbox", "--project", "repo-a", "--cursor", "c", "--json")
-		}, false, errCodeCockpitUnreachable},
+		}, false, errCodeCockpitUnreachable, busInboxFleetTimeout},
 	}
 	for _, r := range runs {
 		t.Run(r.name, func(t *testing.T) {
@@ -701,20 +789,25 @@ func TestAHungCockpitDoesNotBreakLocalAnswersAndEveryReadIsBounded(t *testing.T)
 			release := make(chan struct{})
 			env := fx.withCockpit(func(http.ResponseWriter, *http.Request) { <-release })
 			defer close(release)
+			rec := &deadlineTransport{base: http.DefaultTransport}
+			fx.http = &http.Client{Transport: rec}
 			if r.seed != nil {
 				r.seed(fx)
 			}
-			start := time.Now()
+			before := time.Now()
 			res := r.do(fx, env)
-			took := time.Since(start)
 			if r.ok && (res.code != 0 || !res.env.OK) {
 				t.Fatalf("must succeed from local data: exit %d\n%s\n%s", res.code, res.stdout, res.err)
 			}
 			if !r.ok {
 				res.failure(t, r.code)
 			}
-			if took > cockpit.DefaultReadTimeout+2500*time.Millisecond {
-				t.Fatalf("took %v against a hung Cockpit; the read deadline is %v", took, cockpit.DefaultReadTimeout)
+			calls := rec.sentCalls()
+			wantDeadlines(t, r.name, calls, 1, before, r.within)
+			for _, c := range calls {
+				if !errors.Is(c.ended, context.DeadlineExceeded) {
+					t.Fatalf("the call to %s was ended by %v, want its deadline", c.path, c.ended)
+				}
 			}
 		})
 	}

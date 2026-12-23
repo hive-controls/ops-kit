@@ -60,7 +60,17 @@ func (u *upgradeableServer) upgrade(caps ...string) {
 
 func refreshClient(t *testing.T, url, dir string) *cockpit.Client {
 	t.Helper()
-	return cockpit.NewClient(cockpit.Config{APIURL: url, IngestURL: url, MachineID: "ws-example-01", DataDir: dir, TestMode: true,
+	return refreshClientVia(t, url, dir, nil)
+}
+
+// refreshClientVia is refreshClient whose calls go through rt (nil: the client's own HTTP client).
+func refreshClientVia(t *testing.T, url, dir string, rt http.RoundTripper) *cockpit.Client {
+	t.Helper()
+	var hc *http.Client
+	if rt != nil {
+		hc = &http.Client{Transport: rt}
+	}
+	return cockpit.NewClient(cockpit.Config{APIURL: url, IngestURL: url, MachineID: "ws-example-01", DataDir: dir, TestMode: true, HTTPClient: hc,
 		EnvLookup: func(k string) (string, bool) { return "tok", k == "OPSKIT_COCKPIT_READ_TOKEN" }})
 }
 
@@ -154,28 +164,35 @@ func TestGateRefetchesAStaleCacheOncePerInterval(t *testing.T) {
 
 // Cache stale and the server unreachable: the call is refused as before (no hang,
 // no loop), the reason says the Cockpit did not answer, and a second refused call
-// in the same interval does not try again.
+// in the same interval does not try again. The test reads what the code decided,
+// not how long the machine took: the one refresh is a GET of the handshake under
+// HandshakeProbeTimeout, and the second call sends nothing.
 func TestGateStaleCacheWithUnreachableServerRefusesAndDoesNotRetry(t *testing.T) {
 	srv := newUpgradeableServer(t, cockpitapi.CapabilityBus)
 	dir := t.TempDir()
 	cacheAt(t, dir, srv.URL, time.Now().Add(stale), cockpitapi.CapabilityBus)
 	url := srv.URL
 	srv.Close()
-	c := refreshClient(t, url, dir)
+	rec := &deadlineTransport{base: http.DefaultTransport}
+	c := refreshClientVia(t, url, dir, rec)
 
-	start := time.Now()
+	before := time.Now()
 	_, err := c.ListRooms(context.Background(), "", false)
 	ns := notServed(err)
 	if ns == nil || !strings.Contains(ns.Reason, "did not answer a refresh") {
 		t.Fatalf("want a refusal that says the refresh got no answer, got %v", err)
 	}
-	if took := time.Since(start); took > cockpit.HandshakeProbeTimeout+2*time.Second {
-		t.Fatalf("the refresh was not bounded: %v", took)
+	sent := rec.sentCalls()
+	if len(sent) != 1 || sent[0].path != cockpitapi.RouteMeta {
+		t.Fatalf("Cockpit calls %+v; want one refresh of the handshake", sent)
 	}
-	start = time.Now()
+	wantDeadline(t, "the handshake refresh", sent[0], before, cockpit.HandshakeProbeTimeout)
 	_, err = c.ListRooms(context.Background(), "", false)
-	if notServed(err) == nil || time.Since(start) > 500*time.Millisecond {
-		t.Fatalf("second refused call = %v after %v, want an immediate refusal with no new attempt", err, time.Since(start))
+	if notServed(err) == nil {
+		t.Fatalf("second refused call = %v, want a refusal", err)
+	}
+	if n := len(rec.sentCalls()); n != 1 {
+		t.Fatalf("the second refused call made %d new attempt(s), want none", n-1)
 	}
 }
 

@@ -3,11 +3,13 @@ package doctor_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -74,6 +76,50 @@ type checkFixture struct {
 	status int
 	body   string
 	hang   chan struct{}
+	// rec, when set, is the transport the client reaches the fixture through.
+	rec *deadlineTransport
+}
+
+// deadlineTransport sends each request on and records its context's deadline, when it was sent and what ended it.
+// A request that has no deadline fails at once, so a probe without a deadline of its own fails the test instead of
+// hanging it.
+type deadlineTransport struct {
+	mu        sync.Mutex
+	deadlines []time.Time
+	sent      []time.Time
+	ended     []error
+}
+
+func (d *deadlineTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	sent := time.Now()
+	dl, ok := r.Context().Deadline()
+	var resp *http.Response
+	err := errors.New("the request carried no deadline")
+	if ok {
+		resp, err = http.DefaultTransport.RoundTrip(r)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.deadlines, d.sent, d.ended = append(d.deadlines, dl), append(d.sent, sent), append(d.ended, err)
+	return resp, err
+}
+
+// wantOneProbe fails the test unless exactly one request went out, carried the deadline timeout after a moment
+// between before (when the check began) and its send, and was ended by that deadline: the deadline the code set,
+// not how long the machine took.
+func (d *deadlineTransport) wantOneProbe(t *testing.T, before time.Time, timeout time.Duration) {
+	t.Helper()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.deadlines) != 1 {
+		t.Fatalf("%d probe(s) went out, want one", len(d.deadlines))
+	}
+	if !errors.Is(d.ended[0], context.DeadlineExceeded) {
+		t.Fatalf("the probe was ended by %v, want its deadline", d.ended[0])
+	}
+	if lo, hi := before.Add(timeout), d.sent[0].Add(timeout); d.deadlines[0].Before(lo) || d.deadlines[0].After(hi) {
+		t.Fatalf("the probe had the deadline %v, want %s after a moment between the check's start and the send (between %v and %v)", d.deadlines[0], timeout, lo, hi)
+	}
 }
 
 func newCheckFixture(t *testing.T) *checkFixture {
@@ -106,6 +152,9 @@ func (f *checkFixture) opts(machineID string, env map[string]string) doctor.Cock
 		Load: func() (*cockpit.Client, cockpit.Config, error) {
 			cfg := cockpit.Config{APIURL: f.srv.URL, IngestURL: f.srv.URL, MachineID: machineID,
 				EnvLookup: func(k string) (string, bool) { v, ok := env[k]; return v, ok }}
+			if f.rec != nil {
+				cfg.HTTPClient = &http.Client{Transport: f.rec}
+			}
 			return cockpit.NewClient(cfg), cfg, nil
 		},
 	}
@@ -229,16 +278,15 @@ func TestHandshakeCheckUnreachableAndHangingNeverHang(t *testing.T) {
 	f := newCheckFixture(t)
 	opts := f.opts("ws-example-01", nil)
 	f.srv.Close() // connection refused
-	start := time.Now()
 	assertState(t, run(doctor.NewCockpitHandshakeCheck(opts)), doctor.StatusWarn, doctor.MechPresentInert, "unreachable")
 
+	// A hanging server: the probe's deadline (300ms here) ends it.
 	g := newCheckFixture(t)
 	g.status = -1 // hang
-	start = time.Now()
+	g.rec = &deadlineTransport{}
+	before := time.Now()
 	assertState(t, run(doctor.NewCockpitHandshakeCheck(g.opts("ws-example-01", nil))), doctor.StatusWarn, doctor.MechPresentInert, "unreachable")
-	if el := time.Since(start); el > 3*time.Second {
-		t.Fatalf("hanging server held the check for %v (probe deadline 300ms)", el)
-	}
+	g.rec.wantOneProbe(t, before, 300*time.Millisecond)
 }
 
 func TestNodePushCheckStates(t *testing.T) {
@@ -423,16 +471,18 @@ func TestHandshakeProbeDefaultTimeoutIsTwoSeconds(t *testing.T) {
 	if doctor.DefaultHandshakeProbeTimeout != 2*time.Second {
 		t.Fatalf("DefaultHandshakeProbeTimeout = %v, want 2s (ADR-0007 Decision 3.4)", doctor.DefaultHandshakeProbeTimeout)
 	}
-	// The default applies when ProbeTimeout is unset: a hanging server is cut off near 2s, not 20s.
+	// The default applies when ProbeTimeout is unset: a hanging server is cut off by a 2s deadline, not 20s.
 	g := newCheckFixture(t)
 	g.status = -1
+	g.rec = &deadlineTransport{}
 	opts := g.opts("ws-example-01", nil)
 	opts.ProbeTimeout = 0
 	start := time.Now()
 	assertState(t, run(doctor.NewCockpitHandshakeCheck(opts)), doctor.StatusWarn, doctor.MechPresentInert, "unreachable")
-	if el := time.Since(start); el < 1500*time.Millisecond || el > 6*time.Second {
+	if el := time.Since(start); el < 1500*time.Millisecond {
 		t.Fatalf("default probe took %v, want about 2s", el)
 	}
+	g.rec.wantOneProbe(t, start, 2*time.Second)
 }
 
 func deliveryOpts(f *checkFixture, machineID string, sum store.DeliverySummary) doctor.CockpitCheckOptions {

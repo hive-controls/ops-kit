@@ -366,12 +366,12 @@ func TestCockpitAdminTokenCacheRefreshAndUnlockDuringResolve(t *testing.T) {
 		_, _ = c.ListRooms(ctx, "", false)
 	}()
 
-	select {
-	case <-slowEntered:
-	case <-time.After(1 * time.Second):
-		t.Fatal("ListRooms did not reach slow resolver")
-	}
+	// No time limit of its own: only a ListRooms that never reaches the resolver keeps this waiting, and go test's
+	// own limit then names it.
+	<-slowEntered
 
+	// The slow resolver is not released before AdminToken answers, so an AdminToken blocked behind it never answers:
+	// the timer only catches that hang.
 	doneAdmin := make(chan error, 1)
 	go func() {
 		_, err := c.AdminToken(ctx)
@@ -382,9 +382,9 @@ func TestCockpitAdminTokenCacheRefreshAndUnlockDuringResolve(t *testing.T) {
 		if err != nil {
 			t.Fatalf("concurrent AdminToken failed: %v", err)
 		}
-	case <-time.After(500 * time.Millisecond):
+	case <-time.After(time.Minute):
 		close(slowRelease)
-		t.Fatal("concurrent AdminToken blocked while slow resolver ran (c.mu was held across Resolve)")
+		t.Fatal("concurrent AdminToken hung while the slow resolver ran (c.mu was held across Resolve)")
 	}
 	close(slowRelease)
 	wg.Wait()

@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -56,11 +58,21 @@ func (wc *waitCockpit) calls() []int {
 // client returns a client for the Cockpit with a cached handshake that advertises caps.
 func (wc *waitCockpit) client(t *testing.T, dataDir string, caps ...string) *cockpit.Client {
 	t.Helper()
+	return wc.clientVia(t, dataDir, nil, caps...)
+}
+
+// clientVia is client whose calls go through rt (nil: the client's own HTTP client).
+func (wc *waitCockpit) clientVia(t *testing.T, dataDir string, rt http.RoundTripper, caps ...string) *cockpit.Client {
+	t.Helper()
 	if err := cockpit.WriteMetaCache(dataDir, wc.srv.URL, fullMetaWith(caps...), time.Now()); err != nil {
 		t.Fatal(err)
 	}
+	var hc *http.Client
+	if rt != nil {
+		hc = &http.Client{Transport: rt}
+	}
 	env := map[string]string{"OPSKIT_COCKPIT_READ_TOKEN": "read-tok", "OPSKIT_COCKPIT_INGEST_TOKEN": "machine-tok"}
-	return cockpit.NewClient(cockpit.Config{APIURL: wc.srv.URL, IngestURL: wc.srv.URL, DataDir: dataDir, TestMode: true,
+	return cockpit.NewClient(cockpit.Config{APIURL: wc.srv.URL, IngestURL: wc.srv.URL, DataDir: dataDir, TestMode: true, HTTPClient: hc,
 		EnvLookup: func(k string) (string, bool) { v, ok := env[k]; return v, ok }})
 }
 
@@ -93,6 +105,55 @@ func fastRounds(t *testing.T, d time.Duration) {
 	old := waitMinRound
 	waitMinRound = d
 	t.Cleanup(func() { waitMinRound = old })
+}
+
+// ownWaitClock gives the wait a clock of its own (waitClock): it moves only by the pauses the wait asks for, and it
+// starts an hour ahead of the wall clock, so no call's real deadline ends a call. It returns how far the clock has
+// moved.
+func ownWaitClock(t *testing.T) (moved func() time.Duration) {
+	var mu sync.Mutex
+	start := time.Now().Add(time.Hour)
+	at := start
+	waitClock.now = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return at
+	}
+	waitClock.after = func(d time.Duration) <-chan time.Time {
+		mu.Lock()
+		at = at.Add(d)
+		ch := make(chan time.Time, 1)
+		ch <- at
+		mu.Unlock()
+		return ch
+	}
+	t.Cleanup(func() { waitClock.now, waitClock.after = time.Now, time.After })
+	return func() time.Duration {
+		mu.Lock()
+		defer mu.Unlock()
+		return at.Sub(start)
+	}
+}
+
+// waitIn runs waitForSeat and returns what it answered. Its timer only catches a hang.
+func waitIn(t *testing.T, what string, wait func() (waitOutcome, error)) (waitOutcome, error) {
+	t.Helper()
+	type answer struct {
+		res waitOutcome
+		err error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		res, err := wait()
+		done <- answer{res, err}
+	}()
+	select {
+	case a := <-done:
+		return a.res, a.err
+	case <-time.After(time.Minute):
+		t.Fatalf("the wait hung: %s", what)
+		return waitOutcome{}, nil
+	}
 }
 
 // The defect this fixes: with a daemon running, only the daemon was asked, and it
@@ -149,22 +210,28 @@ func TestWaitKeepsTheCallersTimeoutAcrossHeldCalls(t *testing.T) {
 }
 
 // A server that answers at once with nothing (it does not hold) is not asked in a
-// tight loop, and the wait ends at the caller's timeout, not before.
+// tight loop, and the wait ends at the caller's timeout, not before. The wait
+// runs on a clock of its own (ownWaitClock), so the test reads the rounds and the
+// end the code decides, not how long the machine took: with 300 ms rounds a call
+// at 0, 300, 600 and 900 ms, the last pause cut to the 100 ms left, and the end at
+// exactly 1 s.
 func TestWaitNeverSpinsAndEndsAtTheTimeout(t *testing.T) {
 	dir := t.TempDir()
 	wc := newWaitCockpit(t, answerJSON(`{}`))
-	fastRounds(t, 250*time.Millisecond)
-	start := time.Now()
-	res, err := waitForSeat(context.Background(), dir, wc.client(t, dir, cockpitapi.CapabilityRooms), "poll-seat", 0, 1, nil, nil)
-	took := time.Since(start)
+	fastRounds(t, 300*time.Millisecond)
+	c := wc.client(t, dir, cockpitapi.CapabilityRooms)
+	moved := ownWaitClock(t)
+	res, err := waitIn(t, "a server that answers at once with nothing was asked past the caller's timeout", func() (waitOutcome, error) {
+		return waitForSeat(context.Background(), dir, c, "poll-seat", 0, 1, nil, nil)
+	})
 	if err != nil || res.Woken || !res.TimedOut || res.Source != "cockpit" {
 		t.Fatalf("wait = %+v, %v; want a timed-out Cockpit wait", res, err)
 	}
-	if took < 900*time.Millisecond || took > 3*time.Second {
-		t.Errorf("a 1 s wait took %s", took)
+	if got := moved(); got != time.Second {
+		t.Errorf("a 1 s wait ended %s after it began, want 1s exactly", got)
 	}
-	if n := len(wc.calls()); n < 2 || n > 6 {
-		t.Errorf("%d calls in a 1 s wait with 250 ms rounds; want about four, never a spin", n)
+	if got := wc.calls(); len(got) != 4 {
+		t.Errorf("timeout_seconds asked: %v; want four calls in a 1 s wait with 300 ms rounds, never a spin", got)
 	}
 }
 
@@ -206,24 +273,49 @@ func TestWaitReportsACockpitRefusal(t *testing.T) {
 	}
 }
 
-// A Cockpit that takes the connection and never answers: a 2 s wait still
-// reaches the daemon within the 2 s, because each call is cut before the time
-// kept for the daemon.
+// A Cockpit that takes the connection and never answers: a 4 s wait still
+// reaches the daemon within the 4 s, because each call is cut before the time
+// kept for the daemon (1 s of 4). The test reads what the code decided, not how
+// long the machine took: the Cockpit's call asked for a 2 s hold (the 3 s left
+// before the daemon's second, less the half second of grace, in whole seconds),
+// carried the deadline 2.5 s from the wait's start (the hold and its grace) and
+// was ended by it; the daemon was asked for what was left (at most 1.5 s), and
+// its wake ended the wait. Without the daemon's second the deadline would be
+// 3.5 s, with two seconds 1.5 s.
 func TestWaitReachesTheDaemonWithinTheTimeoutWhenTheCockpitHangs(t *testing.T) {
 	dir := t.TempDir()
 	rt, daemonCalls := runningDaemon(t, dir, "poll-seat")
-	release := make(chan struct{})
-	wc := newWaitCockpit(t, func(int, http.ResponseWriter) { <-release })
-	t.Cleanup(func() { close(release) })
+	var mu sync.Mutex
+	var asked []string
+	toDaemon := cliRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		mu.Lock()
+		asked = append(asked, req.URL.Query().Get("timeout"))
+		mu.Unlock()
+		return rt.RoundTrip(req)
+	})
+	hang := &deadlineTransport{}
+	wc := newWaitCockpit(t, answerJSON(`{}`))
+	c := wc.clientVia(t, dir, hang, cockpitapi.CapabilityRooms)
 	var note bytes.Buffer
-	start := time.Now()
-	res, err := waitForSeat(context.Background(), dir, wc.client(t, dir, cockpitapi.CapabilityRooms), "poll-seat", 0, 2, rt, &note)
-	took := time.Since(start)
-	if err != nil || res.Source != "daemon" || res.Room != "daemon-room" || daemonCalls.Load() == 0 {
-		t.Fatalf("wait = %+v, %v after %s; want the daemon's wake", res, err, took)
+	before := time.Now()
+	res, err := waitIn(t, "the Cockpit that never answers was waited for past the wait's deadline", func() (waitOutcome, error) {
+		return waitForSeat(context.Background(), dir, c, "poll-seat", 0, 4, toDaemon, &note)
+	})
+	if err != nil || res.Source != "daemon" || res.Room != "daemon-room" || !res.Woken || res.TimedOut || daemonCalls.Load() == 0 {
+		t.Fatalf("wait = %+v, %v; want the daemon's wake", res, err)
 	}
-	if took >= 2*time.Second {
-		t.Errorf("a 2 s wait reached the daemon after %s", took)
+	calls := hang.sentCalls()
+	if len(calls) != 1 || !errors.Is(calls[0].ended, context.DeadlineExceeded) {
+		t.Fatalf("Cockpit calls %+v; want one wait call, ended by its deadline", calls)
+	}
+	wantDeadlines(t, "the Cockpit's wait call", calls, 1, before, 2500*time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(asked) != 1 {
+		t.Fatalf("the daemon was asked %d time(s), want once", len(asked))
+	}
+	if left, perr := strconv.ParseFloat(asked[0], 64); perr != nil || left < 0 || left > 1.5 {
+		t.Errorf("the daemon was asked for %q s, want what was left of the wait after the Cockpit's call: at most 1.5 s", asked[0])
 	}
 	if !strings.Contains(note.String(), "asking the local daemon") {
 		t.Errorf("stderr %q does not say the daemon was asked", note.String())

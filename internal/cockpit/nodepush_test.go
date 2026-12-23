@@ -117,7 +117,12 @@ func TestPushNodeSendsMachineCredentialBodyAndHonoursDeadline(t *testing.T) {
 	defer close(release)
 
 	env := map[string]string{"OPSKIT_COCKPIT_READ_TOKEN": "read-tok-1", "OPSKIT_COCKPIT_INGEST_TOKEN": "machine-tok-1"}
-	c := metaClient(t, srv.URL, env, func(cfg *cockpit.Config) { cfg.NodePushTimeout = 150 * time.Millisecond })
+	const pushTimeout = 150 * time.Millisecond
+	rec := &deadlineTransport{base: http.DefaultTransport}
+	c := metaClient(t, srv.URL, env, func(cfg *cockpit.Config) {
+		cfg.NodePushTimeout = pushTimeout
+		cfg.HTTPClient = &http.Client{Transport: rec}
+	})
 	req := cockpitapi.NodePushRequest{Label: "studio", Inventory: cockpitapi.NodeInventory{Version: 1, OS: "linux", Arch: "amd64", CollectedAt: "2026-12-14T09:00:00Z"}}
 	if err := c.PushNode(context.Background(), req); err != nil {
 		t.Fatalf("PushNode: %v", err)
@@ -126,12 +131,16 @@ func TestPushNodeSendsMachineCredentialBodyAndHonoursDeadline(t *testing.T) {
 		t.Fatalf("auth=%q body=%+v", gotAuth, got)
 	}
 
+	// A hanging server: the push's own deadline ends the call. The test reads the
+	// deadline the call carried and what ended it, not how long the machine took.
 	hang = true
-	start := time.Now()
+	before := time.Now()
 	err := c.PushNode(context.Background(), req)
-	if err == nil || time.Since(start) > 3*time.Second {
-		t.Fatalf("hanging server: err=%v after %v, want a prompt deadline error", err, time.Since(start))
+	sent := rec.sentCalls()
+	if err == nil || len(sent) != 2 || !errors.Is(sent[1].ended, context.DeadlineExceeded) {
+		t.Fatalf("hanging server: err=%v, calls %+v; want a second call ended by its deadline", err, sent)
 	}
+	wantDeadline(t, "PushNode", sent[1], before, pushTimeout)
 	var apiErr *cockpit.APIError
 	if errors.As(err, &apiErr) {
 		t.Fatalf("a timeout must be a transport error, got %v", err)
