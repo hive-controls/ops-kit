@@ -2,8 +2,11 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -265,5 +268,98 @@ func TestDoctorDenylistPrivateRepoAdvisoryAndBakSkipped(t *testing.T) {
 	}
 	if chk := findDenylist(rep); chk.Status != doctor.StatusWarn || !strings.Contains(chk.Message, "acknowledged via policy.denylist_ignore") {
 		t.Fatalf("expected ignored credential path to downgrade to StatusWarn, got %+v", chk)
+	}
+}
+
+// TestDoctorDenylistScansTheGitRepository proves doctor's denylist.repo check is wired to the git
+// listing of the repository it is pointed at: a clean repository passes, a planted finding fails
+// it, and a tracked file deleted from the working tree is reported as not scanned, not failed (the
+// false failed check a temporary file deleted mid-scan used to cause).
+func TestDoctorDenylistScansTheGitRepository(t *testing.T) {
+	tmp := t.TempDir()
+	isolateEnv(t, tmp)
+	repoDir := filepath.Join(tmp, "repo")
+	scanFixtureRepo(t, repoDir)
+
+	denylistCheck := func(step string) doctor.CheckResult {
+		t.Helper()
+		var out, errBuf bytes.Buffer
+		_ = run([]string{"doctor", "--repo", repoDir, "--json"}, &out, &errBuf)
+		var rep doctor.Report
+		if err := unmarshalEnvelopeData(out.Bytes(), &rep); err != nil {
+			t.Fatalf("%s: decode doctor JSON: %v\nstdout=%s\nstderr=%s", step, err, out.String(), errBuf.String())
+		}
+		for _, c := range rep.Checks {
+			if c.ID == "denylist.repo" {
+				return c
+			}
+		}
+		t.Fatalf("%s: missing denylist.repo check", step)
+		return doctor.CheckResult{}
+	}
+
+	if chk := denylistCheck("clean"); chk.Status != doctor.StatusPass || strings.Contains(chk.Message, "not scanned") {
+		t.Fatalf("clean repository: want a plain pass, got %+v", chk)
+	}
+
+	planted := filepath.Join(repoDir, "notes.md")
+	if err := os.WriteFile(planted, []byte("LAN host 192."+"168.1.50\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if chk := denylistCheck("planted"); chk.Status != doctor.StatusFail || !strings.Contains(chk.Message, "notes.md") {
+		t.Fatalf("planted private address in an untracked file: want a fail naming notes.md, got %+v", chk)
+	}
+	if err := os.Remove(planted); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Remove(filepath.Join(repoDir, "README.md")); err != nil {
+		t.Fatal(err)
+	}
+	chk := denylistCheck("gone")
+	if chk.Status != doctor.StatusPass || !strings.Contains(chk.Message, "1 listed file(s) no longer existed when read and were not scanned") {
+		t.Fatalf("tracked file gone from the working tree: want a pass that says it was not scanned, got %+v", chk)
+	}
+	if gone, _ := chk.Details["gone_files"].([]any); len(gone) != 1 || gone[0] != "README.md" {
+		t.Fatalf("details.gone_files = %#v, want [README.md]", chk.Details["gone_files"])
+	}
+	if _, ok := chk.Details["gone_count"]; ok {
+		t.Fatalf("gone_count is only for a list that was cut: %+v", chk.Details)
+	}
+
+	// Many tracked files absent (a sparse checkout, a large uncommitted delete): the message keeps
+	// the exact count, the list holds the first 20 in order, and gone_count carries the total.
+	var names []string
+	for i := range 25 {
+		names = append(names, fmt.Sprintf("bulk-%02d.txt", i))
+		if err := os.WriteFile(filepath.Join(repoDir, names[i]), []byte("x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, err := exec.Command("git", append([]string{"-C", repoDir, "add"}, names...)...).CombinedOutput(); err != nil {
+		t.Fatalf("git add: %v\n%s", err, out)
+	}
+	for _, n := range names {
+		if err := os.Remove(filepath.Join(repoDir, n)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	chk = denylistCheck("many gone")
+	if chk.Status != doctor.StatusPass || !strings.Contains(chk.Message, "26 listed file(s) no longer existed") {
+		t.Fatalf("26 tracked files gone: want a pass with the exact count, got %+v", chk)
+	}
+	listed, _ := chk.Details["gone_files"].([]any)
+	var got []string
+	for _, v := range listed {
+		s, _ := v.(string)
+		got = append(got, s)
+	}
+	want := append([]string{"README.md"}, names...)
+	slices.Sort(want)
+	if !slices.Equal(got, want[:20]) {
+		t.Fatalf("details.gone_files = %q, want the first 20 in order %q", got, want[:20])
+	}
+	if n, _ := chk.Details["gone_count"].(float64); n != 26 {
+		t.Fatalf("details.gone_count = %#v, want 26", chk.Details["gone_count"])
 	}
 }

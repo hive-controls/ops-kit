@@ -5,6 +5,7 @@ package denylist
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/hive-controls/ops-kit/internal/redact"
@@ -76,8 +78,24 @@ var (
 	}
 )
 
+// RepoScan is what one scan of a working tree found.
+type RepoScan struct {
+	Findings []Finding
+	// Gone lists the paths (slash-separated, relative to the root) that were listed but no
+	// longer existed when read, so they were not scanned: a temporary file an editor or a build
+	// deleted mid-scan, a tracked file removed from the working tree, or one whose parent folder
+	// was replaced by a file. Every other read error fails the scan.
+	Gone []string
+}
+
 // ScanDir walks root and checks all non-binary files against universal scrubs and opts.Terms.
+// A file deleted between the walk and its read is passed over (see RepoScan.Gone).
 func ScanDir(root string, opts Options) ([]Finding, error) {
+	scan, err := scanDir(root, opts)
+	return scan.Findings, err
+}
+
+func scanDir(root string, opts Options) (RepoScan, error) {
 	var files []string
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -104,7 +122,7 @@ func ScanDir(root string, opts Options) ([]Finding, error) {
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("walk %s: %w", root, err)
+		return RepoScan{}, fmt.Errorf("walk %s: %w", root, err)
 	}
 	sort.Strings(files)
 
@@ -113,17 +131,18 @@ func ScanDir(root string, opts Options) ([]Finding, error) {
 
 // ScanGitRepo scans tracked and non-ignored files in a git repository (respecting
 // .gitignore and .git/info/exclude via `git ls-files`), falling back to ScanDir when
-// root is not a git repository or git is unavailable.
-func ScanGitRepo(root string, opts Options) ([]Finding, error) {
+// root is not a git repository or git is unavailable. It scans the working tree, not the
+// index: staged content is the git-gate's to check at commit time.
+func ScanGitRepo(root string, opts Options) (RepoScan, error) {
 	if _, err := os.Stat(filepath.Join(root, ".git")); err != nil {
-		return ScanDir(root, opts)
+		return scanDir(root, opts)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
 	out, err := cmd.Output()
 	if err != nil {
-		return ScanDir(root, opts)
+		return scanDir(root, opts)
 	}
 
 	var files []string
@@ -140,8 +159,9 @@ func ScanGitRepo(root string, opts Options) ([]Finding, error) {
 			continue
 		}
 		full := filepath.Join(root, filepath.FromSlash(rel))
-		info, lerr := os.Lstat(full)
-		if lerr != nil || info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		// A path Lstat cannot see is still handed to the read, which alone decides what an
+		// error means: gone (passed over and reported), or anything else (the scan fails).
+		if info, lerr := os.Lstat(full); lerr == nil && (info.IsDir() || info.Mode()&os.ModeSymlink != 0) {
 			continue
 		}
 		files = append(files, full)
@@ -150,8 +170,8 @@ func ScanGitRepo(root string, opts Options) ([]Finding, error) {
 	return scanFiles(root, files, opts)
 }
 
-func scanFiles(root string, files []string, opts Options) ([]Finding, error) {
-	var findings []Finding
+func scanFiles(root string, files []string, opts Options) (RepoScan, error) {
+	var scan RepoScan
 	for _, fullPath := range files {
 		rel, err := filepath.Rel(root, fullPath)
 		if err != nil {
@@ -160,16 +180,29 @@ func scanFiles(root string, files []string, opts Options) ([]Finding, error) {
 		rel = filepath.ToSlash(rel)
 
 		raw, err := os.ReadFile(fullPath)
+		if goneFromWorkingTree(err) {
+			scan.Gone = append(scan.Gone, rel)
+			continue
+		}
 		if err != nil {
-			return nil, fmt.Errorf("read %s: %w", fullPath, err)
+			return RepoScan{}, fmt.Errorf("read %s: %w", fullPath, err)
 		}
 		if isBinary(raw) {
 			continue
 		}
 		isEnvExample := filepath.Base(fullPath) == ".env.example" || strings.HasSuffix(filepath.Base(fullPath), ".env.example")
-		findings = append(findings, scanTextWithOptions(rel, string(raw), isEnvExample, opts)...)
+		scan.Findings = append(scan.Findings, scanTextWithOptions(rel, string(raw), isEnvExample, opts)...)
 	}
-	return findings, nil
+	return scan, nil
+}
+
+// goneFromWorkingTree reports whether a read error means the listed path is no longer in the
+// working tree, so nothing of it is left to scan: the file does not exist (fs.ErrNotExist), or
+// one of its parent folders was replaced by a file (ENOTDIR on Linux and macOS; Windows reports
+// that case as "path not found", which is already fs.ErrNotExist). Only these are passed over;
+// every other error, such as a file that exists but may not be read, fails the scan.
+func goneFromWorkingTree(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }
 
 func isBinary(data []byte) bool {
