@@ -142,7 +142,8 @@ func (r Resolution) Understood() bool { return r.Reason == ReasonNone }
 // before they finish the path is not understood (ReasonDeadline) and the goroutine is abandoned: it may stay
 // blocked in a system call until the system answers. Abandoned lookups are counted process-wide; while
 // maxStuckLookups of them are still running, a Canonicalizer with a deadline answers ReasonDeadline without
-// starting another, and it resumes when they finish. A Canonicalizer makes no lookup after its deadline.
+// starting another, and it resumes when they finish. A Canonicalizer makes no lookup after its deadline. A path
+// whose every answer is known already (the memo's) needs no lookup, so it is resolved on the caller's goroutine.
 //
 // A Canonicalizer is not safe for concurrent use.
 type Canonicalizer struct {
@@ -165,6 +166,16 @@ type Canonicalizer struct {
 	mountsErr    error
 	mountsLoaded bool
 	memo         *Memo
+
+	// memoOnly: the walk under way may use only answers already known (the memo's, the mount table once read), and
+	// makes no lookup; missed: it needed one that is not known, so it stopped and its answer is not used.
+	memoOnly, missed bool
+
+	// answers holds the Resolution of each path resolved before. The walk is a function of the path and of answers
+	// that do not change once known (the memo's, the mount table's), and a lookup is charged once, so the same path
+	// walked again gives the same Resolution: it is answered from here, after the deadline is checked as for any
+	// other path. Touched only on the caller's goroutine.
+	answers map[string]Resolution
 }
 
 type lstatMemo struct {
@@ -219,7 +230,10 @@ func (c *Canonicalizer) Canonicalize(p string) Resolution {
 		return Resolution{Reason: ReasonDeadline, Detail: detail, Lexical: c.lexical(p)}
 	}
 	if c.deadline.IsZero() {
-		return c.canon(p)
+		if r, ok := c.answers[p]; ok {
+			return r
+		}
+		return c.keep(p, c.canon(p))
 	}
 	if stuckLookups.Load() >= maxStuckLookups {
 		return late("lookups that passed their deadline are still stuck")
@@ -228,6 +242,19 @@ func (c *Canonicalizer) Canonicalize(p string) Resolution {
 	if wait <= 0 {
 		return late("the deadline had passed")
 	}
+	if r, ok := c.answers[p]; ok {
+		return r
+	}
+	// First on the caller's goroutine from known answers alone: a walk that makes no lookup cannot block, so it needs
+	// no goroutine of its own. At the first answer it does not know it stops, having changed nothing (a lookup is
+	// charged only when made), and the walk is made again from the start on its own goroutine.
+	c.memoOnly = true
+	r := c.canon(p)
+	c.memoOnly = false
+	if !c.missed {
+		return c.keep(p, r)
+	}
+	c.missed = false
 	// state: 0 running, 1 finished in time, 2 abandoned.
 	var state atomic.Int32
 	done := make(chan Resolution, 1)
@@ -242,14 +269,24 @@ func (c *Canonicalizer) Canonicalize(p string) Resolution {
 	defer t.Stop()
 	select {
 	case r := <-done:
-		return r
+		return c.keep(p, r)
 	case <-t.C:
 		if state.CompareAndSwap(0, 2) {
 			stuckLookups.Add(1)
 			return late("a lookup did not finish before the deadline")
 		}
-		return <-done // it finished as the timer fired
+		return c.keep(p, <-done) // it finished as the timer fired
 	}
+}
+
+// keep records r as p's answer (answers) and returns it. An answer the deadline stopped is never read back: past the
+// deadline every call is refused before answers is read.
+func (c *Canonicalizer) keep(p string, r Resolution) Resolution {
+	if c.answers == nil {
+		c.answers = map[string]Resolution{}
+	}
+	c.answers[p] = r
+	return r
 }
 
 // expand reads a leading "~" out of p.
@@ -338,6 +375,10 @@ func (c *Canonicalizer) remote(vol string) bool {
 	if v, ok := memoGet(c.memo, c.memo.drives, key); ok {
 		return v
 	}
+	if c.memoOnly {
+		c.missed = true
+		return true // stops the walk
+	}
 	v := c.fs.remoteDrive(key)
 	memoPut(c.memo, c.memo.drives, key, v, false)
 	return v
@@ -351,6 +392,10 @@ func (c *Canonicalizer) onNetworkMount(p string) (string, bool) {
 		return "", false
 	}
 	if !c.mountsLoaded {
+		if c.memoOnly {
+			c.missed = true
+			return "", true // stops the walk
+		}
 		c.mountsLoaded = true
 		if c.fs.mounts == nil {
 			c.mountsErr = errors.New("no mount table")
@@ -383,13 +428,18 @@ func (c *Canonicalizer) refusal(dest spelled, name string) (string, bool) {
 	return "", false
 }
 
-// spend charges one new lookup, or says why it may not.
+// spend charges one new lookup, or says why it may not. A walk from known answers alone (memoOnly) stops here when
+// the lookup may be made: it is made, and charged, by the walk made again on its own goroutine.
 func (c *Canonicalizer) spend() (Reason, string) {
 	if !c.deadline.IsZero() && !time.Now().Before(c.deadline) {
 		return ReasonDeadline, "the deadline passed"
 	}
 	if int(c.lookups.Load())+1 > c.limit {
 		return ReasonBudget, "the lookup cap was reached"
+	}
+	if c.memoOnly {
+		c.missed = true
+		return ReasonLookup, "an answer not known yet"
 	}
 	c.lookups.Add(1)
 	return ReasonNone, ""

@@ -56,10 +56,14 @@ func TestTwoFullListingsAreJudged(t *testing.T) {
 		{"three", DialectBash, "rm -rf a/*; rm -rf b/*; rm -rf c/*", true},
 		{"three in one", DialectBash, "rm -rf a/* b/* c/*", true},
 	} {
-		s := addedScan(c.d, c.cmd, repo, data)
-		if got := refusedBy(s, ruleAnalysisBudget); got != c.refused {
-			t.Errorf("%s: analysis-budget refusal %v, want %v (judged %d paths)", c.name, got, c.refused, s.x.paths)
-		}
+		// The calls are independent (each its own scan; the folders are only read), so they are read side by side.
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			s := addedScan(c.d, c.cmd, repo, data)
+			if got := refusedBy(s, ruleAnalysisBudget); got != c.refused {
+				t.Errorf("%s: analysis-budget refusal %v, want %v (judged %d paths)", c.name, got, c.refused, s.x.paths)
+			}
+		})
 	}
 }
 
@@ -240,15 +244,20 @@ func TestManyGlobWordsListingTheSameNameAreReadNotCounted(t *testing.T) {
 		{DialectPowerShell, "Remove-Item -Force " + words(17000, ","), true},
 	} {
 		tool := map[Dialect]string{DialectBash: "Bash", DialectPowerShell: "PowerShell"}[c.d]
-		d := Decide(Request{ToolName: tool, Command: c.cmd, Dialect: c.d, Cwd: repo, RepoRoot: repo, DataDir: data, AnalysisTimeout: testAnalysisTimeout})
-		res := d.Commit()
 		name := fmt.Sprintf("%s %.40s… (%d bytes)", tool, c.cmd, len(c.cmd))
-		if c.refused {
-			if res.Decision != DecisionDeny || res.RuleID != ruleAnalysisBudget {
-				t.Errorf("%s: want the analysis-budget refusal, got %s %s (%s)", name, res.Decision, res.RuleID, res.Reason)
+		// The calls are independent (each its own decision; the folders are only read, the home folder is set above for
+		// all of them), so they are read side by side.
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			d := Decide(Request{ToolName: tool, Command: c.cmd, Dialect: c.d, Cwd: repo, RepoRoot: repo, DataDir: data, AnalysisTimeout: testAnalysisTimeout})
+			res := d.Commit()
+			if c.refused {
+				if res.Decision != DecisionDeny || res.RuleID != ruleAnalysisBudget {
+					t.Errorf("%s: want the analysis-budget refusal, got %s %s (%s)", name, res.Decision, res.RuleID, res.Reason)
+				}
+			} else if res.Decision != DecisionAllow || len(d.Findings()) != 0 {
+				t.Errorf("%s: want allow with no finding, got %s %s (findings %v)", name, res.Decision, res.RuleID, d.Findings())
 			}
-		} else if res.Decision != DecisionAllow || len(d.Findings()) != 0 {
-			t.Errorf("%s: want allow with no finding, got %s %s (findings %v)", name, res.Decision, res.RuleID, d.Findings())
-		}
+		})
 	}
 }
