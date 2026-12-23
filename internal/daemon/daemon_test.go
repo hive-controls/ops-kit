@@ -1091,12 +1091,14 @@ func TestDaemonContinuousLoopStreamWakeAndGracefulShutdown(t *testing.T) {
 		},
 	}
 
+	// The poll interval is five times the hang guard (the longest New allows), so
+	// inside the guard only the SSE wake can cause the second claim.
 	d, err := New(Options{
 		DataDir:        dataDir,
 		HomeDir:        homeDir,
 		MachineID:      "mac-test-1",
 		Cockpit:        cp,
-		PollSeconds:    60, // long poll interval proves SSE wake triggers immediate 2nd claim
+		PollSeconds:    int(5 * hangGuard / time.Second),
 		Adapters:       map[string]harness.WakeAdapter{"t3": adapter},
 		DisableWakeHub: true,
 	})
@@ -1111,8 +1113,8 @@ func TestDaemonContinuousLoopStreamWakeAndGracefulShutdown(t *testing.T) {
 
 	select {
 	case <-secondClaimSeen:
-	case <-time.After(3 * time.Second):
-		t.Fatalf("timed out waiting for SSE wake to trigger immediate second relay/claim")
+	case <-time.After(hangGuard):
+		t.Fatalf("the stream wake hung: a relay event on the stream never led to a second relay/claim")
 	}
 
 	// Cancel right after second claim; graceful shutdown must drain turn + upload done + release lock.
