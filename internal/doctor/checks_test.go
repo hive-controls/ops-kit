@@ -426,7 +426,7 @@ func TestHarnessChecksAndSyncDriftCheck(t *testing.T) {
 	if driftRefused.Status != doctor.StatusFail || driftRefused.Mechanism != doctor.MechLive {
 		t.Fatalf("expected refused sync.drift fail/live, got %+v", driftRefused)
 	}
-	if want := "refused 1 target(s): private text would go into a file git would publish in this public repository (AGENTS.md); nothing was written there"; driftRefused.Message != want {
+	if want := "refused 1 target(s): private text would go into a file git would publish in this public repository (AGENTS.md); sync writes nothing there"; driftRefused.Message != want {
 		t.Fatalf("refused message:\n got %q\nwant %q", driftRefused.Message, want)
 	}
 	if driftRefused.Hint != "add AGENTS.md to preserve_paths in .opskit.yaml." {

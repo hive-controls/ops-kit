@@ -6,24 +6,30 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
-	"syscall"
 
+	"github.com/hive-controls/ops-kit/internal/formats"
 	"github.com/hive-controls/ops-kit/internal/harness"
 	"github.com/hive-controls/ops-kit/internal/paths"
 	"github.com/hive-controls/ops-kit/internal/repos"
 )
 
-// publicGuard refuses every repo-scope write that would put text from a private source into a
-// file git would publish, in a repository whose .opskit.yaml says public_repo: true. It is the one
-// place this rule lives: it reads only the IR bundle, the adapters' declared surfaces and git's own
-// answers, so every adapter is covered alike.
+// publicGuard refuses every write that would put text from a private source into a file git would
+// publish, in a repository whose .opskit.yaml says public_repo: true: every repo-scope target, and
+// every machine-scope target that lies inside that repository (a home folder that is the
+// repository). It is the one place this rule lives: it reads only the IR bundle, the adapters'
+// declared surfaces, the file system's listings and git's own answers, so every adapter is covered
+// alike.
 //
-// Git decides what is ignored. A private target is written only when git answered, does not track
-// it, it is reached through no link and lies in no other repository, and git reports it ignored by
-// a positive rule with opskit's exclude block on disk (Apply writes the block first and asks then).
+// Git decides what is ignored, about the file the file system really holds. A private target is
+// written only when git answered, does not track it, it is reached through no link and lies in no
+// other repository, every part of its path is stored on disk under exactly the name git is asked
+// about (see walk and place), and git reports it ignored by a positive rule: for a repo target with
+// opskit's exclude block on disk (Apply writes the block first and asks then), for a machine target
+// by the person's own rule (the block never lists machine files).
 //
 // Fail closed: an IR document whose Origin is not OriginKit is private (an empty Origin too), a
 // target that matches no declared surface is treated as carrying private text, and every git error
@@ -41,20 +47,72 @@ type publicGuard struct {
 	surfaces map[string]harness.HarnessSurfaces
 
 	loaded   bool
-	tracked  map[string]bool // lower-cased slash paths in git's index
-	hidden   map[string]bool // of those, the ones marked skip-worktree or assume-unchanged
+	tracked  map[string]bool // lower-cased slash paths in git's index, for targets
+	exact    map[string]bool // the same paths in their exact letter case, for sources
+	hidden   map[string]bool // of exact, the ones marked skip-worktree or assume-unchanged
 	indexErr error
 
-	// pending: private targets that passed every check but git's ignore rules, by the exact path
-	// git sees (slash path relative to the root).
-	pending map[string]pendingTarget
+	// listings: the names each folder on the way to a target holds, read once per run (walk).
+	listings map[string]map[string]bool
+
+	// rootInfo is the root as the file system knows it, and dirs the folders insideDir has placed:
+	// whether a machine file lies inside the repository is decided by identity, not by spelling.
+	rootInfo os.FileInfo
+	dirs     map[string]located
+
+	// planned: every target of this plan and the folders on the way to it, as the rows spell them.
+	planned map[string]bool
+
+	// side: files below the root that record or copy what a private row writes (kit.lock, the data
+	// folder's backups), judged with the rows they serve.
+	side []sideFile
+
+	// pending: private targets that passed every check but git's ignore rules.
+	pending map[scopeKey]pendingTarget
+
+	// ledgers: what earlier syncs wrote, by scope (knowLedgers), so a refusal can say what is on disk.
+	ledgers map[harness.Scope]formats.KitLock
 }
 
 type pendingTarget struct {
 	ch      harness.PlannedChange
 	lockKey string
+	base    string // the folder name is relative to: the root, or a folder that is the root by identity
+	name    string // the slash path that git is asked about
+	machine bool   // a machine-scope target inside the repository
+	linked  bool   // the machine file is a symbolic link the writer follows into the repository
+	earlier earlier
 	sources []string
 }
+
+// sideFile is a file or folder below the root whose content follows from the private rows: name is
+// the path git is asked about (relative to base, a folder that is the root), role says which rows
+// it serves and how a refusal through it reads. dir is the folder a temporary file's name serves.
+type sideFile struct {
+	base, name, dir string
+	role            refusalRole
+}
+
+func (s sideFile) abs() string { return filepath.Join(s.base, filepath.FromSlash(s.name)) }
+
+// serves reports whether s records or copies what row p writes: the repository's kit.lock serves
+// repo rows, the machine kit.lock machine rows, a temporary file's name the rows of its folder, the
+// backups every row.
+func (s sideFile) serves(p pendingTarget) bool {
+	switch s.role {
+	case roleRepoLock:
+		return !p.machine
+	case roleMachineLock:
+		return p.machine
+	case roleTemp:
+		return path.Dir(p.name) == s.dir
+	}
+	return true
+}
+
+// tempProbe stands for the temporary files opskit's writes leave in a folder when they are
+// interrupted: atomicfile names them ".opskit-tmp-" and a decimal number (os.CreateTemp).
+const tempProbe = ".opskit-tmp-123456789"
 
 func newPublicGuard(ctx context.Context, bundle harness.IRBundle, target harness.Target, adapters map[string]harness.HarnessAdapter, git repos.Git) *publicGuard {
 	if !bundle.Opskit.PublicRepo || strings.TrimSpace(target.RepoRoot) == "" {
@@ -70,40 +128,85 @@ func newPublicGuard(ctx context.Context, bundle harness.IRBundle, target harness
 		adapters: adapters,
 		git:      git,
 		surfaces: make(map[string]harness.HarnessSurfaces),
-		pending:  make(map[string]pendingTarget),
+		listings: make(map[string]map[string]bool),
+		dirs:     make(map[string]located),
+		planned:  make(map[string]bool),
+		pending:  make(map[scopeKey]pendingTarget),
 	}
 	if shouldManageRepoExcludes(bundle.Opskit) {
 		_, ok, err := repos.ResolveGitCommonDir(target.RepoRoot)
 		g.excludesManaged = ok && err == nil
 	}
+	if info, err := os.Stat(target.RepoRoot); err == nil {
+		g.rootInfo = info
+	}
+	g.side = []sideFile{{base: target.RepoRoot, name: repoKitLockEntry, role: roleRepoLock}}
+	if lock, err := target.Paths.MachineLockPath(); err == nil {
+		if base, name, _, ok := g.locate(lock); ok {
+			g.side = append(g.side, sideFile{base: base, name: name, role: roleMachineLock})
+		}
+	}
+	if dir, err := target.Paths.DataDir(); err == nil {
+		// The backups folder is judged as the folder itself: only a rule that ignores the folder
+		// keeps git from reading what is in it.
+		if base, name, _, ok := g.locate(filepath.Join(dir, "backups")); ok {
+			g.side = append(g.side, sideFile{base: base, name: name, role: roleBackups})
+		}
+	}
 	return g
 }
 
-// judge returns the refuse_private row of every repo-scope change in changes that may not be
-// written, keyed by lock key. A private change that passes every other check waits for git's
-// ignore rules: with predict (plan, --dry-run, doctor) git is asked now, with the block that is on
-// disk, and only a deciding negation refuses; otherwise Apply asks through confirm once it has
+// below returns abs as a slash path relative to the root when it lies strictly below the root.
+func (g *publicGuard) below(abs string) (string, bool) {
+	rel, err := filepath.Rel(g.target.RepoRoot, abs)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", false
+	}
+	return filepath.ToSlash(rel), true
+}
+
+// judge returns the refuse_private row of every change in changes that may not be written, keyed by
+// scope and lock key. A private change that passes every other check waits for git's ignore rules:
+// with predict (plan, --dry-run, doctor) git is asked now, with the block that is on disk, and for
+// a repo target only a deciding negation refuses; otherwise Apply asks through confirm once it has
 // written the block.
-func (g *publicGuard) judge(changes []harness.PlannedChange, predict bool) map[string]PlanItem {
-	out := map[string]PlanItem{}
+func (g *publicGuard) judge(changes []harness.PlannedChange, predict bool) map[scopeKey]PlanItem {
+	out := map[scopeKey]PlanItem{}
 	if g == nil {
 		return out
 	}
 	for _, ch := range changes {
-		if ch.Scope != harness.ScopeRepo {
+		for d := filepath.Clean(ch.Path); !g.planned[d]; d = filepath.Dir(d) {
+			g.planned[d] = true
+		}
+	}
+	for _, ch := range changes {
+		// The lock key as planInternal normalized it when it built the plan: the key Apply and
+		// place look the row up by.
+		key := ch.LockKey
+		base, name, abs, machine, linked := g.target.RepoRoot, key, ch.Path, false, false
+		switch ch.Scope {
+		case harness.ScopeRepo:
+		case harness.ScopeMachine:
+			b, n, l, ok := g.locate(ch.Path)
+			if !ok {
+				continue
+			}
+			base, name, abs, machine, linked = b, n, filepath.Join(b, filepath.FromSlash(n)), true, l
+		default:
 			continue
 		}
 		sources := g.privateSources(ch)
 		if len(sources) == 0 {
 			continue
 		}
-		key := paths.NormalizeLockKey(ch.LockKey)
-		rel := g.gitPath(key, ch.Path)
-		if kind := g.published(key, rel, ch.Path); kind != kindNone {
-			out[key] = refusalItem(ch, sources, key, kind, "", false)
+		sk := scopeKey{scope: ch.Scope, lockKey: key}
+		p := pendingTarget{ch: ch, lockKey: key, base: base, name: name, machine: machine, linked: linked, earlier: g.earlierOf(ch), sources: sources}
+		if kind, rule := g.published(base, name, abs, machine); kind != kindNone {
+			out[sk] = refusalItem(p, kind, rule, nil)
 			continue
 		}
-		g.pending[rel] = pendingTarget{ch: ch, lockKey: key, sources: sources}
+		g.pending[sk] = p
 	}
 	if predict {
 		for k, it := range g.ask(true) {
@@ -113,67 +216,150 @@ func (g *publicGuard) judge(changes []harness.PlannedChange, predict bool) map[s
 	return out
 }
 
+// knowLedgers gives the guard the ledgers of this run (repo and machine scope), read before the plan.
+func (g *publicGuard) knowLedgers(repo, machine formats.KitLock) {
+	if g != nil {
+		g.ledgers = map[harness.Scope]formats.KitLock{harness.ScopeRepo: repo, harness.ScopeMachine: machine}
+	}
+}
+
+// earlierOf is what an earlier sync left on disk for ch: the ledger records the row, and this sync's
+// plan found the file (ModeFile) or opskit's entries in it (ModeSubtree). The adapter's plan read the
+// file with atomicfile.ReadSnapshot (os.Stat, then the whole file, through a link at the target) just
+// before the guard runs; a file it could not read stopped the plan, so the guard never sees it.
+func (g *publicGuard) earlierOf(ch harness.PlannedChange) earlier {
+	if _, ok := g.ledgers[ch.Scope].Entries[ch.LockKey]; !ok || ch.CurrentDigest == "" {
+		return earlierNone
+	}
+	if ch.Mode == harness.ModeSubtree {
+		return earlierEntries
+	}
+	return earlierFile
+}
+
 // confirm asks git, with opskit's exclude block on disk, about every private target judge let
 // through, and returns the refuse_private row of each one git does not report ignored by a
 // positive rule: no rule, a negation, an error or a timeout.
-func (g *publicGuard) confirm() map[string]PlanItem {
+func (g *publicGuard) confirm() map[scopeKey]PlanItem {
 	if g == nil {
-		return map[string]PlanItem{}
+		return map[scopeKey]PlanItem{}
 	}
 	return g.ask(false)
 }
 
-// ask runs the one `git check-ignore` of this plan over the pending targets and kit.lock, which
-// records every name opskit writes and so is judged like a target.
-func (g *publicGuard) ask(predict bool) map[string]PlanItem {
-	out := map[string]PlanItem{}
+// isPending reports whether judge let the private row k through to git's ignore rules.
+func (g *publicGuard) isPending(k scopeKey) bool {
+	if g == nil {
+		return false
+	}
+	_, ok := g.pending[k]
+	return ok
+}
+
+// ask runs the one `git check-ignore` of this plan over the pending targets and the side files
+// that serve them, and a temporary file's name in each folder that holds a pending target (an
+// interrupted write leaves its text there). A row is refused for every cause found at once, its
+// own and its side files', so that one round of fixes clears it.
+func (g *publicGuard) ask(predict bool) map[scopeKey]PlanItem {
+	out := map[scopeKey]PlanItem{}
 	if len(g.pending) == 0 {
 		return out
 	}
-	lockKind := g.published(repoKitLockEntry, repoKitLockEntry, filepath.Join(g.target.RepoRoot, filepath.FromSlash(repoKitLockEntry)))
-	lockRule, asked := "", false
-	var answers map[string]repos.IgnoreMatch
-	var err error
-	if lockKind == kindNone {
-		rels := []string{repoKitLockEntry}
-		for k := range g.pending {
-			rels = append(rels, k)
-		}
-		sort.Strings(rels)
-		answers, err = g.git.CheckIgnore(g.ctx, g.target.RepoRoot, rels)
-		asked = true
-		lockKind, lockRule = ignoreKind(answers[repoKitLockEntry], err, predict)
+	keys := make([]scopeKey, 0, len(g.pending))
+	for k := range g.pending {
+		keys = append(keys, k)
 	}
-	for rel, p := range g.pending {
-		kind, rule := kindNone, ""
-		if asked {
-			kind, rule = ignoreKind(answers[rel], err, predict)
+	sort.Slice(keys, func(i, j int) bool {
+		return keys[i].scope < keys[j].scope || (keys[i].scope == keys[j].scope && keys[i].lockKey < keys[j].lockKey)
+	})
+	names := map[string]bool{}
+	sides := append([]sideFile(nil), g.side...)
+	for _, k := range keys {
+		p := g.pending[k]
+		names[p.name] = true
+		if probe := path.Join(path.Dir(p.name), tempProbe); !names[probe] {
+			names[probe] = true
+			sides = append(sides, sideFile{base: p.base, name: probe, dir: path.Dir(p.name), role: roleTemp})
 		}
-		if kind == kindNone && rel != p.lockKey {
-			// opskit's block names the lock key; a file whose exact name differs from it (a trailing
-			// space the key drops) is not the one the block keeps out.
-			kind = kindNotIgnored
+	}
+	type sideState struct {
+		used        bool
+		kind        refusalKind
+		rule, query string
+	}
+	states := make([]sideState, len(sides))
+	for i, s := range sides {
+		st := &states[i]
+		for _, k := range keys {
+			st.used = st.used || s.serves(g.pending[k])
 		}
-		switch {
-		case kind != kindNone:
-			out[p.lockKey] = refusalItem(p.ch, p.sources, p.lockKey, kind, rule, false)
-		case lockKind != kindNone:
-			out[p.lockKey] = refusalItem(p.ch, p.sources, p.lockKey, lockKind, lockRule, true)
+		if !st.used || s.role == roleTemp {
+			st.query = s.name
+			continue
+		}
+		if st.kind, st.rule = g.published(s.base, s.name, s.abs(), s.role != roleRepoLock); st.kind == kindNone {
+			st.query = s.query(predict)
+			names[st.query] = true
+		}
+	}
+	rels := make([]string, 0, len(names))
+	for n := range names {
+		rels = append(rels, n)
+	}
+	sort.Strings(rels)
+	answers, err := g.git.CheckIgnore(g.ctx, g.target.RepoRoot, rels)
+	for i, s := range sides {
+		if st := &states[i]; st.used && st.kind == kindNone {
+			// Predicting, opskit's block will name kit.lock and its temporary files; nothing else.
+			lenient := predict && (s.role == roleRepoLock || (s.role == roleTemp && g.excludesManaged))
+			st.kind, st.rule = ignoreKind(answers[st.query], err, lenient)
+		}
+	}
+	for _, k := range keys {
+		p := g.pending[k]
+		var items []PlanItem
+		if kind, rule := ignoreKind(answers[p.name], err, predict && !p.machine); kind != kindNone {
+			items = append(items, refusalItem(p, kind, rule, nil))
+		}
+		for i := range sides {
+			if states[i].used && states[i].kind != kindNone && sides[i].serves(p) {
+				items = append(items, refusalItem(p, states[i].kind, states[i].rule, &sides[i]))
+			}
+		}
+		if len(items) > 0 {
+			out[k] = joinRefusals(items)
 		}
 	}
 	return out
 }
 
+// query is the name git is asked about for s. The backups folder is asked as the folder itself, and
+// Apply makes it first: asked about a path that ends in a slash, git would also count a rule that
+// ignores only the files in the folder, while git still reads the folder. Predicting, a backups
+// folder that does not exist yet can only be asked that way.
+func (s sideFile) query(predict bool) string {
+	if s.role != roleBackups {
+		return s.name
+	}
+	if !predict {
+		_ = os.MkdirAll(s.abs(), 0o755)
+	}
+	if info, err := os.Stat(s.abs()); err == nil && info.IsDir() {
+		return s.name
+	}
+	return s.name + "/"
+}
+
 // ignoreKind reads git's answer for one path. Predicting, before opskit's block is written, only a
-// negation publishes the path: the block will cover the rest. With the block on disk, only a
-// positive rule keeps it out.
-func ignoreKind(m repos.IgnoreMatch, err error, predict bool) (refusalKind, string) {
+// negation publishes a path the block will name (lenient): the block will cover the rest. With the
+// block on disk, or for a path the block does not name, only a positive rule keeps it out.
+func ignoreKind(m repos.IgnoreMatch, err error, lenient bool) (refusalKind, string) {
 	switch {
 	case err != nil:
-		return kindIgnoreSilent, ""
+		return kindGitSilent, ""
 	case m.Negated():
 		return kindNegated, ruleLocation(m)
-	case predict || m.Ignored():
+	case lenient || m.Ignored():
 		return kindNone, ""
 	default:
 		return kindNotIgnored, ""
@@ -190,233 +376,36 @@ func ruleLocation(m repos.IgnoreMatch) string {
 	return fmt.Sprintf("line %d of %s", m.Line, src)
 }
 
-func refusalItem(ch harness.PlannedChange, sources []string, key string, kind refusalKind, rule string, viaLock bool) PlanItem {
-	why, fix := explain(kind, key, rule, false)
-	if viaLock {
-		why, fix = explain(kind, repoKitLockEntry, rule, true)
-		why += ", and opskit would record " + key + " there, so its name would be published"
-	}
-	return PlanItem{
-		Action:  ActionRefusePrivate,
-		Scope:   ch.Scope,
-		LockKey: ch.LockKey,
-		Path:    ch.Path,
-		Reason: fmt.Sprintf("refused: %s. The content would include text from %s; writing it would publish that text, so nothing was written. Fix: %s",
-			why, strings.Join(sources, ", "), fix),
-		Fix:    fix,
-		Change: ch,
-	}
-}
-
-// RefusalLines formats each refuse_private row of items as "lock_key: reason", in plan order:
-// the one way every command that syncs reports a refusal.
-func RefusalLines(items []PlanItem) []string {
-	var out []string
-	for _, it := range items {
-		if it.Action == ActionRefusePrivate {
-			out = append(out, it.LockKey+": "+it.Reason)
-		}
-	}
-	return out
-}
-
-// RefusalFix is the fix named by the first refuse_private row of items, or "".
-func RefusalFix(items []PlanItem) string {
-	for _, it := range items {
-		if it.Action == ActionRefusePrivate {
-			return it.Fix
-		}
-	}
-	return ""
-}
-
-// refusalKind is why a file counts as published.
-type refusalKind int
-
-const (
-	kindNone         refusalKind = iota
-	kindNoRepo                   // no .git at or above the folder yet
-	kindGitRefused               // git exited non-zero listing the index
-	kindGitSilent                // git did not answer listing the index
-	kindTracked                  // git's index holds the file
-	kindLink                     // a link or redirect between the root and the file
-	kindOtherRepo                // a submodule or nested repository holds the file
-	kindCommitted                // projection: committed: opskit keeps nothing out of git
-	kindNotTop                   // the folder is not the top of its repository
-	kindNegated                  // a negation decides: git would not ignore the file
-	kindNotIgnored               // with the block on disk, git reports no rule keeping it out
-	kindIgnoreSilent             // git did not answer about the ignore rules
-)
-
-const publicRepoNote = "in this public repository (public_repo: true)"
-
-// refusalText says, for one kind, why the file counts as published and how to fix it. Each takes
-// the file's lock key and, for a negation, where the deciding rule is. lockFix, when set, is the
-// fix when the file is .opskit/kit.lock.
-type refusalText struct {
-	why     func(key, rule string) string
-	fix     func(key, rule string) string
-	lockFix string
-}
-
-var gitSilentFix = "check that git is installed and works in this folder, then run `opskit sync` again."
-
-// refusalTexts is the one table from kind to reason and fix.
-var refusalTexts = map[refusalKind]refusalText{
-	kindNoRepo: {
-		why: func(k, _ string) string {
-			return "this folder is marked public (public_repo: true) but is not a git repository yet, so opskit cannot keep " + k + " out of git once it starts"
-		},
-		fix: func(string, string) string { return "start the repository with `git init`, then run `opskit sync`." },
-	},
-	kindGitRefused: {
-		why: func(k, _ string) string {
-			return "git refused this folder, so it cannot say whether " + k + " is tracked " + publicRepoNote + "; it counts as tracked"
-		},
-		fix: func(string, string) string {
-			return "run `git status` in this folder. If git calls the folder unsafe, run `git config --global --add safe.directory <this folder>`; then run `opskit sync` again."
-		},
-	},
-	kindGitSilent: {
-		why: func(k, _ string) string {
-			return "git did not answer, so it cannot say whether " + k + " is tracked " + publicRepoNote + "; it counts as tracked"
-		},
-		fix: func(string, string) string { return gitSilentFix },
-	},
-	kindTracked: {
-		why:     func(k, _ string) string { return "git tracks " + k + " " + publicRepoNote },
-		fix:     func(k, _ string) string { return trackedFix(k) },
-		lockFix: "stop tracking it: run `git rm --cached " + repoKitLockEntry + "`, then `opskit sync`; opskit then keeps it out of git.",
-	},
-	kindLink: {
-		why: func(k, _ string) string {
-			return k + " " + publicRepoNote + " is reached through a link or a redirect (a symbolic link or a junction), so git could publish the file it leads to"
-		},
-		fix: func(k, _ string) string {
-			return "make each folder on the way to " + k + " a plain folder instead of a link, or add " + k + " to preserve_paths in .opskit.yaml; then run `opskit sync`."
-		},
-		lockFix: "make .opskit a plain folder instead of a link, then run `opskit sync`.",
-	},
-	kindOtherRepo: {
-		why: func(k, _ string) string {
-			return k + " " + publicRepoNote + " lies inside another git repository (a submodule or a nested repository), whose ignore rules opskit does not manage"
-		},
-		fix: func(k, _ string) string {
-			return "add " + k + " to preserve_paths in .opskit.yaml; opskit then leaves that file alone. To manage that repository, enroll it on its own."
-		},
-	},
-	kindCommitted: {
-		why: func(k, _ string) string {
-			return k + " is " + publicRepoNote + ", and projection: committed tells opskit not to keep its files out of git"
-		},
-		fix: func(k, _ string) string {
-			return "set projection: local in .opskit.yaml for this repository, or add " + k + " to preserve_paths there; opskit then keeps its files out of git."
-		},
-	},
-	kindNotTop: {
-		why: func(k, _ string) string {
-			return k + " is " + publicRepoNote + ", whose folder is not the top of its git repository, so opskit cannot keep the file out of git"
-		},
-		fix: func(k, _ string) string {
-			return "enroll the top folder of the repository (the one that holds .git) instead of this subfolder, or add " + k + " to preserve_paths in .opskit.yaml."
-		},
-	},
-	kindNegated: {
-		why: func(k, rule string) string {
-			return "a rule at " + rule + " tells git not to ignore " + k + " " + publicRepoNote + ", and it wins over opskit's entry in .git/info/exclude"
-		},
-		fix: func(k, rule string) string {
-			return "remove or narrow that rule (" + rule + "), or add " + k + " to preserve_paths in .opskit.yaml; then run `opskit sync`."
-		},
-		lockFix: "remove or narrow that rule, then run `opskit sync`.",
-	},
-	kindNotIgnored: {
-		why: func(k, _ string) string {
-			return "git does not report " + k + " as ignored " + publicRepoNote + ", even with opskit's entry in .git/info/exclude, so it counts as published"
-		},
-		fix: func(k, _ string) string {
-			return "add " + k + " to preserve_paths in .opskit.yaml; opskit then leaves that file alone."
-		},
-		lockFix: "run `git check-ignore -v " + repoKitLockEntry + "` to see which rule git applies, then run `opskit sync`.",
-	},
-	kindIgnoreSilent: {
-		why: func(k, _ string) string {
-			return "git did not answer whether it ignores " + k + " " + publicRepoNote + ", so it counts as published"
-		},
-		fix: func(string, string) string { return gitSilentFix },
-	},
-}
-
-func explain(kind refusalKind, key, rule string, lock bool) (why, fix string) {
-	t := refusalTexts[kind]
-	why, fix = t.why(key, rule), t.fix(key, rule)
-	if lock && t.lockFix != "" {
-		fix = t.lockFix
-	}
-	return why, fix
-}
-
-// trackedFix is the one-step way past a refusal of a file git tracks: keep opskit's text out of
-// it. For AGENTS.md the rules then go to each harness's untracked local file.
-func trackedFix(key string) string {
-	if strings.EqualFold(key, "AGENTS.md") {
-		return "add AGENTS.md to preserve_paths in .opskit.yaml, or set projection: local for this repository; opskit then writes the rules to untracked local files instead."
-	}
-	return fmt.Sprintf("add %s to preserve_paths in .opskit.yaml; opskit then leaves that file alone.", key)
-}
-
-// gitPath is the exact slash path, relative to the root, that git sees for the file at abs, or key
-// when abs is not below the root (the link check then refuses it).
-func (g *publicGuard) gitPath(key, abs string) string {
-	rel, err := filepath.Rel(g.target.RepoRoot, abs)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return key
-	}
-	return filepath.ToSlash(rel)
-}
-
-// published says why git could publish the file opskit writes at abs (lock key key, rel as git
-// sees it), before git's ignore rules are asked, or kindNone. The root is used as given, never
-// resolved: git runs in that same folder.
-func (g *publicGuard) published(key, rel, abs string) refusalKind {
+// published says why git could publish the file opskit writes at abs (name as git is asked about
+// it, relative to base), before git's ignore rules are asked, or kindNone, with the detail the
+// refusal names. git runs in the root as given, never resolved; base is the root or, for a file
+// found inside by identity, a folder that is the root. machine: a file opskit's block does not
+// name (a machine target or a data file), so the block's absence decides nothing.
+func (g *publicGuard) published(base, name, abs string, machine bool) (refusalKind, string) {
 	g.loadIndex()
 	switch {
 	case errors.Is(g.indexErr, repos.ErrNoRepository):
-		return kindNoRepo
+		return kindNoRepo, ""
 	case errors.Is(g.indexErr, repos.ErrGitRefused):
-		return kindGitRefused
+		return kindGitRefused, ""
 	case g.indexErr != nil:
-		return kindGitSilent
-	case g.isTracked(key) || g.isTracked(rel):
-		return kindTracked
-	case paths.RejectSymlinks(g.target.RepoRoot, abs) != nil:
-		return kindLink
-	case g.inOtherRepository(rel):
-		return kindOtherRepo
+		return kindGitSilent, ""
+	case g.isTracked(name):
+		return kindTracked, ""
+	case paths.RejectSymlinks(base, abs) != nil:
+		return pathTrouble(base, abs)
+	}
+	if kind, rule := g.walk(base, name, abs); kind != kindNone {
+		return kind, rule
+	}
+	switch {
+	case machine:
 	case !g.excludesManaged && harness.EffectiveProjection(g.bundle.Opskit) == "committed":
-		return kindCommitted
+		return kindCommitted, ""
 	case !g.excludesManaged:
-		return kindNotTop
+		return kindNotTop, ""
 	}
-	return kindNone
-}
-
-// inOtherRepository reports whether a folder strictly between the root and rel is a submodule (a
-// folder in git's index is a gitlink) or holds a .git entry of its own. git check-ignore fails
-// inside a submodule, and the exclude block of this repository does not reach a nested one.
-func (g *publicGuard) inOtherRepository(rel string) bool {
-	parts := strings.Split(rel, "/")
-	for i := 1; i < len(parts); i++ {
-		dir := strings.Join(parts[:i], "/")
-		if g.isTracked(dir) {
-			return true
-		}
-		_, err := os.Lstat(filepath.Join(g.target.RepoRoot, filepath.FromSlash(dir), ".git"))
-		if err == nil || !(errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)) {
-			return true
-		}
-	}
-	return false
+	return kindNone, ""
 }
 
 func (g *publicGuard) loadIndex() {
@@ -430,21 +419,22 @@ func (g *publicGuard) loadIndex() {
 		return
 	}
 	g.tracked = make(map[string]bool, len(entries))
+	g.exact = make(map[string]bool, len(entries))
 	g.hidden = make(map[string]bool)
 	for _, e := range entries {
-		k := strings.ToLower(paths.NormalizeLockKey(e.Path))
-		g.tracked[k] = true
+		k := paths.NormalizeLockKey(e.Path)
+		g.tracked[strings.ToLower(k)] = true
+		g.exact[k] = true
 		if e.Hidden {
 			g.hidden[k] = true
 		}
 	}
 }
 
-// isTracked reports whether git's index holds rel. Case-insensitive on purpose: on Windows and
-// macOS AGENTS.md and agents.md are one file. For a target, treating a case twin as tracked can
-// only refuse more. For a source (sourcePublic) it is not safe: an untracked file whose name
-// differs from a tracked one only in letter case counts as tracked, so as public. That is a known
-// gap, listed in SECURITY.md. Callers check indexErr first.
+// isTracked reports whether git's index holds the target rel. Case-insensitive on purpose: on
+// Windows and macOS AGENTS.md and agents.md are one file, and for a target treating a case twin
+// as tracked can only refuse more. Never use it for a source: there "tracked" means public, so a
+// case twin would publish more (sourcePublic uses the exact-case set). Callers check indexErr first.
 func (g *publicGuard) isTracked(rel string) bool {
 	g.loadIndex()
 	return g.tracked[strings.ToLower(paths.NormalizeLockKey(rel))]
@@ -453,15 +443,17 @@ func (g *publicGuard) isTracked(rel string) bool {
 // sourcePublic reports whether a repository file opskit reads from (an include, .opskit.yaml, a
 // local rule, skill folder or agent) is public: git answered and has it in its index, not marked
 // skip-worktree or assume-unchanged (git then does not compare the file on disk with what it
-// publishes); a folder only when that holds for every file in it. Untracked but not ignored is
-// still private.
+// publishes); a folder only when that holds for every file in it. The index is searched in exact
+// letter case: a file whose name differs from a tracked one only in case is not that file. Untracked
+// but not ignored is still private.
 func (g *publicGuard) sourcePublic(rel string) bool {
 	rel = paths.NormalizeLockKey(rel)
 	if g.loadIndex(); g.indexErr != nil || rel == "" {
 		return false
 	}
 	public := func(r string) bool {
-		return g.isTracked(r) && !g.hidden[strings.ToLower(paths.NormalizeLockKey(r))]
+		k := paths.NormalizeLockKey(r)
+		return g.exact[k] && !g.hidden[k]
 	}
 	dir := filepath.Join(g.target.RepoRoot, filepath.FromSlash(rel))
 	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
@@ -499,7 +491,9 @@ func (g *publicGuard) surfacesFor(adapter string) (harness.HarnessSurfaces, bool
 	return s, true
 }
 
-// privateSources names the private sources whose text ch would carry, sorted and unique.
+// privateSources names the private sources whose text ch would carry, sorted and unique. A
+// machine-scope change is judged by the adapter's machine surfaces and the bundle's machine
+// documents.
 func (g *publicGuard) privateSources(ch harness.PlannedChange) []string {
 	key := paths.NormalizeLockKey(ch.LockKey)
 	found := map[string]bool{}
@@ -507,11 +501,29 @@ func (g *publicGuard) privateSources(ch harness.PlannedChange) []string {
 	if !ok {
 		return []string{originLabel("")}
 	}
+	machine := ch.Scope == harness.ScopeMachine
+	skills, agents := g.bundle.RepoSkills, g.bundle.RepoAgents
+	if machine {
+		skills, agents = g.bundle.Skills, g.bundle.Agents
+	}
 	// MCP before hook: a file that is both (.gemini/settings.json) is judged by what it carries.
 	switch {
-	case hasInstruction(surf, key):
-		g.instructionSources(ch, key, found)
-	case hasMCP(surf, key):
+	case hasInstruction(surf, ch.Scope, key):
+		if machine {
+			for _, r := range g.bundle.MachineRules {
+				g.addDoc(found, r.Origin, "")
+			}
+		} else {
+			g.instructionSources(ch, key, found)
+		}
+	case hasMCP(surf, ch.Scope, key):
+		if machine {
+			// The machine's MCP servers carry no origin: they count as private.
+			if len(harness.ActiveMCPs(g.bundle.UserMCPs)) > 0 {
+				found[machineMCPs] = true
+			}
+			break
+		}
 		for name := range harness.ActiveMCPs(g.bundle.RepoMCPs) {
 			origin := g.bundle.RepoMCPOrigins[name]
 			if origin == harness.OriginRepoConfig {
@@ -522,12 +534,12 @@ func (g *publicGuard) privateSources(ch harness.PlannedChange) []string {
 			}
 			g.addDoc(found, origin, "")
 		}
-	case hasHook(surf, key):
+	case hasHook(surf, ch.Scope, key):
 		// Hook configs hold only opskit's own fixed hook commands.
 	default:
-		if doc, ok := skillForKey(surf, key, g.bundle.RepoSkills); ok {
+		if doc, ok := skillForKey(surf, ch.Scope, key, skills); ok {
 			g.addDoc(found, doc.Origin, doc.SourcePath)
-		} else if docs, ok := agentsForKey(surf, key, g.bundle.RepoAgents); ok {
+		} else if docs, ok := agentsForKey(surf, ch.Scope, key, agents); ok {
 			for _, d := range docs {
 				g.addDoc(found, d.Origin, d.SourcePath)
 			}
@@ -599,38 +611,38 @@ func originLabel(origin string) string {
 	}
 }
 
-func hasInstruction(s harness.HarnessSurfaces, key string) bool {
+func hasInstruction(s harness.HarnessSurfaces, scope harness.Scope, key string) bool {
 	for _, ins := range s.Instructions {
-		if ins.Scope == harness.ScopeRepo && paths.NormalizeLockKey(ins.LockKey) == key {
+		if ins.Scope == scope && paths.NormalizeLockKey(ins.LockKey) == key {
 			return true
 		}
 	}
 	return false
 }
 
-func hasMCP(s harness.HarnessSurfaces, key string) bool {
+func hasMCP(s harness.HarnessSurfaces, scope harness.Scope, key string) bool {
 	for _, m := range s.MCPs {
-		if m.Scope == harness.ScopeRepo && !m.InspectOnly && paths.NormalizeLockKey(m.LockKey) == key {
+		if m.Scope == scope && !m.InspectOnly && paths.NormalizeLockKey(m.LockKey) == key {
 			return true
 		}
 	}
 	return false
 }
 
-func hasHook(s harness.HarnessSurfaces, key string) bool {
+func hasHook(s harness.HarnessSurfaces, scope harness.Scope, key string) bool {
 	for _, h := range s.Hooks {
-		if h.Scope == harness.ScopeRepo && !h.InspectOnly && paths.NormalizeLockKey(h.LockKey) == key {
+		if h.Scope == scope && !h.InspectOnly && paths.NormalizeLockKey(h.LockKey) == key {
 			return true
 		}
 	}
 	return false
 }
 
-// skillForKey returns the repo skill whose file key is, when key is under one of the adapter's
-// repo skill folders and names a known skill.
-func skillForKey(s harness.HarnessSurfaces, key string, skills []harness.SkillDoc) (harness.SkillDoc, bool) {
+// skillForKey returns the skill whose file key is, when key is under one of the adapter's skill
+// folders of that scope and names a known skill.
+func skillForKey(s harness.HarnessSurfaces, scope harness.Scope, key string, skills []harness.SkillDoc) (harness.SkillDoc, bool) {
 	for _, sk := range s.Skills {
-		if sk.Scope != harness.ScopeRepo || sk.InspectOnly {
+		if sk.Scope != scope || sk.InspectOnly {
 			continue
 		}
 		prefix := paths.NormalizeLockKey(sk.LockPrefix)
@@ -650,11 +662,12 @@ func skillForKey(s harness.HarnessSurfaces, key string, skills []harness.SkillDo
 	return harness.SkillDoc{}, false
 }
 
-// agentsForKey returns the agents an agent file (one agent) or an agent manifest (every repo agent)
-// carries, when key is one of the adapter's repo agent targets naming known agents.
-func agentsForKey(s harness.HarnessSurfaces, key string, agents []harness.AgentDoc) ([]harness.AgentDoc, bool) {
+// agentsForKey returns the agents an agent file (one agent) or an agent manifest (every agent of
+// that scope) carries, when key is one of the adapter's agent targets of that scope naming known
+// agents.
+func agentsForKey(s harness.HarnessSurfaces, scope harness.Scope, key string, agents []harness.AgentDoc) ([]harness.AgentDoc, bool) {
 	for _, ag := range s.Agents {
-		if ag.Scope != harness.ScopeRepo || ag.InspectOnly {
+		if ag.Scope != scope || ag.InspectOnly {
 			continue
 		}
 		if ag.ManifestLockKey != "" && paths.NormalizeLockKey(ag.ManifestLockKey) == key {

@@ -414,7 +414,7 @@ func TestPublicGuardGitUnansweredRefuses(t *testing.T) {
 		if got := item.Action == syncer.ActionRefusePrivate; got != private {
 			t.Fatalf("private=%t: refused=%t (%s)", private, got, item.Reason)
 		}
-		if private && !strings.Contains(item.Reason, "git did not answer, so it cannot say whether AGENTS.md is tracked") {
+		if private && !strings.Contains(item.Reason, "git did not answer about AGENTS.md") {
 			t.Fatalf("reason does not say git could not answer: %s", item.Reason)
 		}
 		if private && plan.Refused != 1 {

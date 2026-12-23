@@ -101,7 +101,12 @@ func readSnapshotNoFollow(path string) (Snapshot, error) {
 	return ReadSnapshot(path)
 }
 
-func resolveSymlinkTarget(path string) (string, error) {
+// ResolveWriteTarget names the file WriteAtomic (without NoFollow) and RemoveAtomic change for path:
+// when path itself is a symbolic link, the file it leads to (every link resolved); otherwise path.
+// It fails for a link that leads nowhere, and then nothing is written. The public-repository guard
+// (internal/syncer, publicGuard.locate) judges the file this function names: the writer and the
+// guard must keep using this one function.
+func ResolveWriteTarget(path string) (string, error) {
 	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
 		resolved, err := filepath.EvalSymlinks(path)
 		if err != nil {
@@ -210,7 +215,7 @@ func WriteAtomic(path string, data []byte, perm os.FileMode, opts WriteOptions) 
 	if opts.NoFollow {
 		current, err = readSnapshotNoFollow(path)
 	} else {
-		if target, err = resolveSymlinkTarget(path); err != nil {
+		if target, err = ResolveWriteTarget(path); err != nil {
 			return err
 		}
 		current, err = ReadSnapshot(target)
@@ -245,7 +250,7 @@ func WriteAtomic(path string, data []byte, perm os.FileMode, opts WriteOptions) 
 // RemoveAtomic deletes path after verifying CAS expectations and optionally backing up
 // non-empty existing content with 0600 permissions.
 func RemoveAtomic(path string, opts WriteOptions) error {
-	target, err := resolveSymlinkTarget(path)
+	target, err := ResolveWriteTarget(path)
 	if err != nil {
 		return err
 	}
