@@ -195,12 +195,20 @@ func hasGitDirAbove(dir string) bool {
 }
 
 func newExecGit(timeout time.Duration) gitFunc {
+	return newExecGitInput(timeout, "")
+}
+
+// newExecGitInput is newExecGit with stdin fed to git.
+func newExecGitInput(timeout time.Duration, stdin string) gitFunc {
 	return func(ctx context.Context, dir string, args ...string) (string, error) {
 		subCtx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 		cmd := exec.CommandContext(subCtx, "git", append([]string{"-C", dir}, args...)...)
 		cmd.WaitDelay = 500 * time.Millisecond
 		cmd.Env = envclean.Sanitize(os.Environ(), gitRepoEnvKeys)
+		if stdin != "" {
+			cmd.Stdin = strings.NewReader(stdin)
+		}
 		out, err := cmd.Output()
 		if subCtx.Err() != nil {
 			// A killed git can report an ordinary exit status (1 on Windows), so the deadline is
@@ -208,7 +216,8 @@ func newExecGit(timeout time.Duration) gitFunc {
 			return "", fmt.Errorf("%w: %s", ErrGitUnanswered, describeGitStop(subCtx.Err(), timeout))
 		}
 		if err != nil {
-			return "", err
+			// The output stays with the error: `git check-ignore` answers with exit status 1.
+			return string(out), err
 		}
 		return string(out), nil
 	}

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -601,12 +602,15 @@ func runFleetJoin(res paths.Resolver, args []string, stdin io.Reader, stdout, st
 	}
 
 	if !*dryRun && !*noSync {
-		syncRes, syncCode := runPostFleetSync(*jsonOut, stdout, stderr)
+		syncRes, syncErr, syncCode := runPostFleetSync(*jsonOut, stdout, stderr)
 		if syncCode != 0 {
 			if *jsonOut {
 				env.payload(kindFleetJoin, cliRep)
 			} else {
 				renderJoinSummary(stdout, rep)
+			}
+			if syncErr != nil && syncErr.Code == errCodeSyncRefused {
+				return env.fail(syncCode, errCodeSyncRefused, syncErr.Message, syncErr.Hint)
 			}
 			return syncCode
 		}
@@ -679,10 +683,13 @@ func runFleetUpdate(res paths.Resolver, args []string, stdin io.Reader, stdout, 
 	}
 
 	if !*dryRun && !*noSync {
-		syncRes, syncCode := runPostFleetSync(*jsonOut, stdout, stderr)
+		syncRes, syncErr, syncCode := runPostFleetSync(*jsonOut, stdout, stderr)
 		if syncCode != 0 {
 			if *jsonOut {
 				env.payload(kindFleetUpdate, cliRep)
+			}
+			if syncErr != nil && syncErr.Code == errCodeSyncRefused {
+				return env.fail(syncCode, errCodeSyncRefused, syncErr.Message, syncErr.Hint)
 			}
 			return syncCode
 		}
@@ -844,22 +851,28 @@ func buildFleetUpdateProvenance(
 	return &built, nil
 }
 
-func runPostFleetSync(jsonOut bool, stdout, stderr io.Writer) (*syncer.ApplyResult, int) {
+// runPostFleetSync runs sync after a fleet change. On failure it also returns the sync's own
+// error (its code and hint), so the fleet command can report a refusal (sync_refused) as its own.
+func runPostFleetSync(jsonOut bool, stdout, stderr io.Writer) (*syncer.ApplyResult, *envelopeError, int) {
 	var syncBuf bytes.Buffer
 	code := runSync([]string{"--json"}, &syncBuf, stderr)
 	if code != 0 {
-		return nil, code
+		var failed cliEnvelope
+		if json.Unmarshal(syncBuf.Bytes(), &failed) == nil && failed.Error != nil && failed.Error.Code != "" {
+			return nil, failed.Error, code
+		}
+		return nil, nil, code
 	}
 	var res syncer.ApplyResult
 	if err := decodeEnvelope(syncBuf.Bytes(), kindSyncApply, &res); err != nil {
 		fmt.Fprintf(stderr, "opskit fleet: decode sync output: %v\n", err)
-		return nil, 1
+		return nil, nil, 1
 	}
 	if !jsonOut {
 		fmt.Fprintf(stdout, "sync complete: applied=%d healed=%d skipped=%d protected=%d pruned=%d\n",
 			res.Applied, res.Healed, res.Skipped, res.Protected, res.Pruned)
 	}
-	return &res, 0
+	return &res, nil, 0
 }
 
 func renderJoinSummary(w io.Writer, rep fleet.JoinReport) {

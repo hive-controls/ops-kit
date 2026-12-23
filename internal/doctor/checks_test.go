@@ -411,6 +411,28 @@ func TestHarnessChecksAndSyncDriftCheck(t *testing.T) {
 		t.Fatalf("expected dirty sync.drift warn/armed, got %+v", driftDirty)
 	}
 
+	// Sync drift check: a refused target (private text into a tracked file of a public repository)
+	// fails, names the file and gives the same one-step fix sync gives.
+	refusedEng := &stubEngine{
+		plan: syncer.PlanResult{
+			Refused: 1,
+			Items: []syncer.PlanItem{
+				{Action: syncer.ActionRefusePrivate, LockKey: "AGENTS.md", Fix: "add AGENTS.md to preserve_paths in .opskit.yaml."},
+				{Action: syncer.ActionSkipUnchanged, LockKey: "CLAUDE.md"},
+			},
+		},
+	}
+	driftRefused := doctor.NewSyncDriftCheck(refusedEng, syncer.Options{RepoRoot: dir}).Run(ctx)
+	if driftRefused.Status != doctor.StatusFail || driftRefused.Mechanism != doctor.MechLive {
+		t.Fatalf("expected refused sync.drift fail/live, got %+v", driftRefused)
+	}
+	if want := "refused 1 target(s): private text would go into a file git would publish in this public repository (AGENTS.md); nothing was written there"; driftRefused.Message != want {
+		t.Fatalf("refused message:\n got %q\nwant %q", driftRefused.Message, want)
+	}
+	if driftRefused.Hint != "add AGENTS.md to preserve_paths in .opskit.yaml." {
+		t.Fatalf("refused hint is not the sync fix: %q", driftRefused.Hint)
+	}
+
 	// Sync drift check: error -> fail.
 	errEng := &stubEngine{planErr: errors.New("corrupt config")}
 	driftErr := doctor.NewSyncDriftCheck(errEng, syncer.Options{RepoRoot: dir}).Run(ctx)

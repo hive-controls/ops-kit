@@ -53,10 +53,26 @@ type DetectResult struct {
 	Reason     string `json:"reason,omitempty"`
 }
 
+// Origin names where an IR document came from, so sync can tell public text from private text.
+// Only OriginKit is public by nature: it ships inside the opskit binary. Every other origin, and
+// an empty one (a source that did not say), is private.
+const (
+	OriginKit        = "kit"         // embedded core content and official packs
+	OriginOverlay    = "overlay"     // an overlay: its rules, skills, agents, packs and repos/<slug>/
+	OriginConfigPack = "config-pack" // a pack in the machine's config folder (<config-dir>/packs/)
+	OriginLocal      = "local"       // the repository's .opskit/local-rules, local-skills, local-agents
+	OriginExternal   = "external"    // a profile.yaml external_skills entry
+	OriginRepoConfig = "repo-config" // the repository's own .opskit.yaml (public only while git tracks it)
+)
+
 // RuleDoc represents a compiled baseline rule document in the IR bundle.
 type RuleDoc struct {
 	Name    string
 	Content string
+	Origin  string
+	// SourcePath is the repo-relative file a repository's own rule came from (OriginLocal); the
+	// public-repo guard counts it public exactly when git tracks that file.
+	SourcePath string
 }
 
 // SkillAsset represents an auxiliary file bundled inside a skill directory (e.g., references/, scripts/).
@@ -75,6 +91,8 @@ type SkillDoc struct {
 	Content      string
 	Assets       []SkillAsset
 	CanonicalDir string
+	Origin       string
+	SourcePath   string // repo-relative folder of a repository's own skill (OriginLocal)
 }
 
 // AgentDoc represents one canonical portable subagent definition in the IR bundle.
@@ -89,6 +107,8 @@ type AgentDoc struct {
 	Skills      []string
 	Body        string
 	Raw         string
+	Origin      string
+	SourcePath  string // repo-relative file of a repository's own agent (OriginLocal)
 }
 
 // IncludedInstruction represents a read-only repository instruction file included at sync time.
@@ -112,6 +132,8 @@ type IRBundle struct {
 	RepoAgents          []AgentDoc
 	UserMCPs            map[string]formats.MCPServerSpec
 	RepoMCPs            map[string]formats.MCPServerSpec
+	// RepoMCPOrigins maps each RepoMCPs name to its Origin; a name absent here is private.
+	RepoMCPOrigins map[string]string
 }
 
 // Target describes the repo and machine roots an adapter operates against.

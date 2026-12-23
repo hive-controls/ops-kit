@@ -1431,7 +1431,11 @@ packs:
 		t.Fatal(err)
 	}
 
+	// A public repository opskit can keep its files out of: a .git at the root, nothing tracked yet.
+	// Without one, the private config-folder pack would be refused (nothing keeps it out of git).
+	writeGitSkeleton(t, filepath.Join(repoDir, ".git"))
 	eng := syncer.NewEngine([]harness.HarnessAdapter{claude.New()}, resolver, syncer.NewFileLedgerStore())
+	eng.Git = &fakeGit{}
 	if _, err := eng.Apply(ctx, syncer.Options{RepoRoot: repoDir, HomeDir: homeDir}); err != nil {
 		t.Fatalf("Apply with packs & external_skills: %v", err)
 	}
@@ -1597,7 +1601,11 @@ mcps:
 		kimi.New(),
 		opencode.New(),
 	}
+	// A public repository opskit can keep its files out of: a .git at the root, nothing tracked yet.
+	// Without one, the overlay and local content would be refused (nothing keeps it out of git).
+	writeGitSkeleton(t, filepath.Join(repoDir, ".git"))
 	eng := syncer.NewEngine(adapters, resolver, syncer.NewFileLedgerStore())
+	eng.Git = &fakeGit{}
 	if _, err := eng.Apply(ctx, syncer.Options{RepoRoot: repoDir, HomeDir: homeDir}); err != nil {
 		t.Fatalf("Apply across all adapters + overlays + local-skills: %v", err)
 	}

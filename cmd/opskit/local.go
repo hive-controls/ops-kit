@@ -169,6 +169,9 @@ func runLocalAdd(args []string, stdout, stderr io.Writer) (code int) {
 				return 1
 			}
 		}
+		if syncRes.Refused > 0 {
+			return reportRefusals(env, stderr, "opskit local add", syncRes.Items)
+		}
 		rep.Synced = true
 		rep.SyncApplied = syncRes.Applied + syncRes.Healed
 	}

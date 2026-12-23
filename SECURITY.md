@@ -52,6 +52,15 @@ The floor is **not a sandbox**. It does not stop a determined human, and it does
 
 If you find a command that gets past the floor, please report it privately as above.
 
+## What the public-repository guard does not promise
+
+In a repository whose `.opskit.yaml` sets `public_repo: true`, `opskit sync` refuses to write text from a private source, such as an overlay, a pack in the config folder or an untracked local file, into a repository file git would publish. It writes opskit's block in `.git/info/exclude` first, then writes such a file only when git reports it ignored. These cases are not covered yet; a follow-up change closes them:
+
+1. **The name on disk can differ from the name judged.** The guard judges the name opskit writes. Where the file system stores the file under another name (a name the operating system rewrites, or an existing folder that differs only in letter case in a repository with `core.ignorecase=false`), the file on disk is not the one judged.
+2. **A source's letter case is not compared.** A repository file used as a source counts as tracked, and so as public, without regard to letter case.
+3. **Temporary files.** A temporary file left by an interrupted write is not in the exclude block.
+4. **Machine-scope files are not judged**, also when the home folder is itself the public repository.
+
 ## Details of limits 6 to 9 and of the human-approval checks
 
 Each part below says what is protected, how the check decides, and what is not covered.

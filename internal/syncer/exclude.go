@@ -92,12 +92,33 @@ func normalizeExcludeEntries(entries []string, excludeLocalAuthored bool) []stri
 		}
 		seen[norm] = struct{}{}
 	}
-	out := make([]string, 0, len(seen))
+	keys := make([]string, 0, len(seen))
 	for k := range seen {
-		out = append(out, k)
+		keys = append(keys, k)
 	}
-	sort.Strings(out)
+	sort.Strings(keys)
+	out := make([]string, len(keys))
+	for i, k := range keys {
+		out[i] = excludeLine(k)
+	}
 	return out
+}
+
+// excludeLine is key as an exclude line that matches exactly that path from the top of the
+// repository and nothing else: anchored with a leading "/" (so a leading "#" or "!" is a name, not
+// a comment or a negation), with every character git reads as a pattern (\ [ ] * ?) and every
+// trailing space escaped.
+func excludeLine(key string) string {
+	var b strings.Builder
+	b.WriteByte('/')
+	trail := len(strings.TrimRight(key, " "))
+	for i, r := range key {
+		if strings.ContainsRune(`\[]*?`, r) || (r == ' ' && i >= trail) {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 func renderPublicRepoExclude(existing []byte, desired []string) []byte {

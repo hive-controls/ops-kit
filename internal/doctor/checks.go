@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strings"
 
 	"github.com/hive-controls/ops-kit/internal/harness"
 	"github.com/hive-controls/ops-kit/internal/syncer"
@@ -123,8 +124,11 @@ func NewSyncDriftCheck(engine syncer.Engine, opts syncer.Options) Check {
 			}
 
 			var creates, heals, prunes, unchanged int
+			var refusedKeys []string
 			for _, item := range plan.Items {
 				switch item.Action {
+				case syncer.ActionRefusePrivate:
+					refusedKeys = append(refusedKeys, item.LockKey)
 				case syncer.ActionCreate:
 					creates++
 				case syncer.ActionHeal:
@@ -144,6 +148,20 @@ func NewSyncDriftCheck(engine syncer.Engine, opts syncer.Options) Check {
 				"prune":       prunes,
 				"unchanged":   unchanged,
 				"total_items": len(plan.Items),
+			}
+
+			if len(refusedKeys) > 0 {
+				details["refused"] = refusedKeys
+				return CheckResult{
+					ID:        "sync.drift",
+					Name:      "Sync Drift",
+					Status:    StatusFail,
+					Mechanism: MechLive,
+					Message: fmt.Sprintf("refused %d target(s): private text would go into a file git would publish in this public repository (%s); nothing was written there",
+						len(refusedKeys), strings.Join(refusedKeys, ", ")),
+					Hint:    syncer.RefusalFix(plan.Items),
+					Details: details,
+				}
 			}
 
 			if !plan.NeedsApply && plan.Protected == 0 {

@@ -59,7 +59,7 @@ func TestEnrollRepoDefaultsAndPublicRepo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadOpskitYAML: %v", err)
 	}
-	if cfg.Version != 1 || cfg.Profile != "standard" || cfg.PublicRepo {
+	if cfg.Version != 1 || cfg.Profile != "standard" || cfg.PublicRepo || cfg.Projection != "" {
 		t.Fatalf("unexpected default config: %+v", cfg)
 	}
 
@@ -93,7 +93,9 @@ func TestEnrollRepoDefaultsAndPublicRepo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadOpskitYAML after force: %v", err)
 	}
-	if cfg2.Profile != "team" || !cfg2.PublicRepo || len(cfg2.Packs) != 2 {
+	// A public repository is enrolled with projection: local, so opskit's rules go to untracked
+	// local files from the first sync.
+	if cfg2.Profile != "team" || !cfg2.PublicRepo || cfg2.Projection != "local" || len(cfg2.Packs) != 2 {
 		t.Fatalf("unexpected forced config: %+v", cfg2)
 	}
 

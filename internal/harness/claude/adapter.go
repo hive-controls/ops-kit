@@ -19,7 +19,7 @@ import (
 
 const (
 	adapterName     = "claude"
-	claudePtr       = "@AGENTS.md\n"
+	claudePtr       = harness.ClaudeMDPointer
 	overrideLockKey = "CLAUDE.local.md"
 )
 

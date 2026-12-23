@@ -19,6 +19,9 @@ const (
 	ActionProtectModified ActionKind = "protect_modified"
 	ActionConflictCAS     ActionKind = "conflict_cas"
 	ActionPrune           ActionKind = "prune"
+	// ActionRefusePrivate is a target sync will not write: in a public_repo repository git tracks
+	// it, and its content would include text from a private source. sync and sync --check exit 1.
+	ActionRefusePrivate ActionKind = "refuse_private"
 )
 
 // Options configures a sync Plan or Apply execution.
@@ -39,6 +42,7 @@ type PlanItem struct {
 	LockKey string                `json:"lock_key"`
 	Path    string                `json:"path"`
 	Reason  string                `json:"reason,omitempty"`
+	Fix     string                `json:"fix,omitempty"` // refuse_private: the one step past the refusal
 	Change  harness.PlannedChange `json:"-"`
 }
 
@@ -47,6 +51,7 @@ type PlanResult struct {
 	Items      []PlanItem `json:"items"`
 	NeedsApply bool       `json:"needs_apply"`
 	Protected  int        `json:"protected"`
+	Refused    int        `json:"refused,omitempty"`
 }
 
 // ApplyResult summarizes an executed sync pass.
@@ -56,6 +61,7 @@ type ApplyResult struct {
 	Skipped   int        `json:"skipped"`
 	Protected int        `json:"protected"`
 	Pruned    int        `json:"pruned"`
+	Refused   int        `json:"refused,omitempty"`
 	Items     []PlanItem `json:"items"`
 }
 
