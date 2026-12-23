@@ -79,14 +79,9 @@ func TestLinkToNetworkPathIsNotLookedUp(t *testing.T) {
 		{"darwin", "/srv/work", "/srv/work/lnk", "//example-host.invalid/share/secret", "//example-host.invalid"},
 	} {
 		f := newFakeFS(c.goos == "windows").dir(c.cwd[:0]+strings.ReplaceAll(strings.ToLower(c.cwd), `\`, "/")).link(c.link, c.target)
-		start := time.Now()
 		got := canon(f, c.goos, c.cwd).Canonicalize("lnk/x")
-		elapsed := time.Since(start)
 		if got.Reason != ReasonNetwork {
 			t.Errorf("%s: got %+v, want network", c.goos, got)
-		}
-		if elapsed > 100*time.Millisecond {
-			t.Errorf("%s: took %v, want under 100ms", c.goos, elapsed)
 		}
 		if under := f.touchedUnder(c.host); len(under) != 0 {
 			t.Errorf("%s: looked up the network target: %v", c.goos, under)
@@ -119,14 +114,13 @@ func TestRealLinkToNetworkPathIsNotLookedUp(t *testing.T) {
 		t.Skipf("cannot create a symbolic link here: %v", err)
 	}
 	f := &countingOps{ops: nativeFS()}
-	start := time.Now()
-	c := newCanonicalizer(Options{Cwd: base, MaxLookups: 1000, Deadline: time.Now().Add(5 * time.Second)}, f.wrap())
+	c := newCanonicalizer(Options{Cwd: base, MaxLookups: 1000, Deadline: time.Now().Add(time.Hour)}, f.wrap())
 	got := c.Canonicalize("lnk/x")
 	if got.Reason != ReasonNetwork {
 		t.Fatalf("got %+v, want network", got)
 	}
-	if d := time.Since(start); d > 100*time.Millisecond {
-		t.Errorf("took %v, want under 100ms", d)
+	if len(f.seen) == 0 {
+		t.Fatal("no lookup was counted: the link itself was not read")
 	}
 	for _, p := range f.seen {
 		if strings.Contains(p, "example-host") {
@@ -145,6 +139,31 @@ func (c *countingOps) wrap() fsOps {
 	o.lstat = func(p string) (fs.FileInfo, error) { c.seen = append(c.seen, p); return c.ops.lstat(p) }
 	o.readlink = func(p string) (string, error) { c.seen = append(c.seen, p); return c.ops.readlink(p) }
 	return o
+}
+
+// memoKeysWith lists the paths m holds a lookup's answer for whose spelling contains s.
+func memoKeysWith(m *Memo, s string) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []string
+	add := func(k string) {
+		if strings.Contains(strings.ToLower(k), s) {
+			out = append(out, k)
+		}
+	}
+	for k := range m.lstats {
+		add(k)
+	}
+	for k := range m.links {
+		add(k)
+	}
+	for k := range m.longs {
+		add(k)
+	}
+	for k := range m.drives {
+		add(k)
+	}
+	return out
 }
 
 // resolvedTempDir is t.TempDir with its links and short names resolved.
@@ -308,29 +327,38 @@ func TestDeadlineIsABackstop(t *testing.T) {
 	f.block = make(chan struct{})
 	t.Cleanup(func() { close(f.block) })
 	const wait = 80 * time.Millisecond
-	c := newCanonicalizer(Options{GOOS: "linux", Cwd: "/srv/proj", Deadline: time.Now().Add(wait)}, f.ops())
-	start := time.Now()
-	got := c.Canonicalize("a/b")
-	elapsed := time.Since(start)
-	if got.Reason != ReasonDeadline {
-		t.Fatalf("got %+v, want deadline", got)
+	waitStuck(t, 0)
+	c := newCanonicalizer(Options{GOOS: "linux", Cwd: "/srv/proj", Deadline: time.Now().Add(time.Hour)}, f.ops())
+	// Until a call starts the lookup and is left waiting on it: a call is also refused before any lookup when this
+	// goroutine stalled past the deadline. The lookup never returns, so a call that returns did not wait for it.
+	for i := 0; !c.abandoned; i++ {
+		if i == 1000 {
+			t.Fatal("no lookup was started and left running in 1,000 calls")
+		}
+		start := time.Now()
+		c.deadline = start.Add(wait)
+		got := c.Canonicalize("a/b")
+		elapsed := time.Since(start)
+		if got.Reason != ReasonDeadline {
+			t.Fatalf("got %+v, want deadline", got)
+		}
+		if c.abandoned && (elapsed < wait || elapsed > wait+250*time.Millisecond) {
+			t.Fatalf("returned after %v, want about %v", elapsed, wait)
+		}
 	}
-	if elapsed < wait || elapsed > wait+250*time.Millisecond {
-		t.Fatalf("returned after %v, want about %v", elapsed, wait)
+	if n, s := f.lookupCount(), stuckLookups.Load(); n != 1 || s != 1 {
+		t.Fatalf("%d lookups started and %d left running, want the one hung lookup", n, s)
 	}
-	// After the deadline nothing more is looked up, and every call answers at once.
-	before := f.lookupCount()
-	start = time.Now()
+	// After the deadline nothing more is looked up, and every call answers at once: no lookup and no walk on a
+	// goroutine of its own, the only place a call waits.
+	before, walks := f.lookupCount(), c.goWalks
 	for i := 0; i < 50; i++ {
 		if r := c.Canonicalize("c/d"); r.Reason != ReasonDeadline {
 			t.Fatalf("later call: got %+v", r)
 		}
 	}
-	if d := time.Since(start); d > 50*time.Millisecond {
-		t.Fatalf("50 calls after the deadline took %v", d)
-	}
-	if f.lookupCount() != before {
-		t.Fatalf("lookups went from %d to %d after the deadline", before, f.lookupCount())
+	if f.lookupCount() != before || c.goWalks != walks {
+		t.Fatalf("after the deadline: lookups %d -> %d, walks on a goroutine %d -> %d, want none", before, f.lookupCount(), walks, c.goWalks)
 	}
 }
 
@@ -344,7 +372,7 @@ func TestDeadlineAlreadyPassedMakesNoLookup(t *testing.T) {
 
 func TestDeadlineNotReachedResolves(t *testing.T) {
 	f := linuxFS().dir("/srv/proj/a")
-	c := newCanonicalizer(Options{GOOS: "linux", Cwd: "/srv/proj", Deadline: time.Now().Add(5 * time.Second)}, f.ops())
+	c := newCanonicalizer(Options{GOOS: "linux", Cwd: "/srv/proj", Deadline: time.Now().Add(time.Hour)}, f.ops())
 	if got := c.Canonicalize("a"); !got.Understood() || got.Path != "/srv/proj/a" {
 		t.Fatalf("got %+v", got)
 	}
@@ -398,7 +426,7 @@ func TestRealLinks(t *testing.T) {
 		t.Skipf("cannot create a symbolic link here: %v", err)
 	}
 	must(os.Symlink(filepath.Join("..", "real"), filepath.Join(base, "proj", "rel")))
-	c := NewCanonicalizer(Options{Cwd: filepath.Join(base, "proj"), MaxLookups: 5000, Deadline: time.Now().Add(5 * time.Second)})
+	c := NewCanonicalizer(Options{Cwd: filepath.Join(base, "proj"), MaxLookups: 5000, Deadline: time.Now().Add(time.Hour)})
 	cases := map[string]string{
 		"lnk":              filepath.Join(base, "real", "sub"),
 		"lnk/deep/missing": filepath.Join(base, "real", "sub", "deep", "missing"),
@@ -491,7 +519,7 @@ func TestIsSecretPathResolved(t *testing.T) {
 	if IsSecretPathResolved(base, "other.txt") {
 		t.Error("a plain missing file was reported secret")
 	}
-	// A link to a network path is checked by name, and fast.
+	// A link to a network path is checked by name: nothing under it is looked up.
 	target := `//example-host.invalid/share/.env`
 	if runtime.GOOS == "windows" {
 		target = `\\example-host.invalid\share\.env`
@@ -499,11 +527,11 @@ func TestIsSecretPathResolved(t *testing.T) {
 	if err := os.Symlink(target, filepath.Join(base, "net")); err != nil {
 		t.Skipf("cannot create a symbolic link here: %v", err)
 	}
-	start := time.Now()
-	IsSecretPathResolved(base, "net")
-	IsSecretPathResolved(base, `//example-host.invalid/share/notes.txt`)
-	if d := time.Since(start); d > 500*time.Millisecond {
-		t.Errorf("network names took %v", d)
+	m := NewMemo()
+	IsSecretPathResolvedMemo(m, base, "net")
+	IsSecretPathResolvedMemo(m, base, `//example-host.invalid/share/notes.txt`)
+	if under := memoKeysWith(m, "example-host"); len(under) != 0 {
+		t.Errorf("looked up the network names: %v", under)
 	}
 	if !IsSecretPathResolved(base, `//example-host.invalid/share/.env`) {
 		t.Error("a secret name on a network path was not reported secret")

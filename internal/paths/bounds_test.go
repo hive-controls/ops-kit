@@ -146,15 +146,14 @@ func TestIsSecretPathResolvedThroughChains(t *testing.T) {
 	}
 }
 
+// waitStuck waits until want lookups are left running: an abandoned walk ends on its own goroutine once its lookup
+// returns. It sets no time limit of its own: only a lookup that never returns keeps it waiting, and go test's own
+// limit then names it.
 func waitStuck(t *testing.T, want int64) {
 	t.Helper()
-	for i := 0; i < 400; i++ {
-		if stuckLookups.Load() == want {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
+	for stuckLookups.Load() != want {
+		time.Sleep(time.Millisecond)
 	}
-	t.Fatalf("stuck lookups = %d, want %d", stuckLookups.Load(), want)
 }
 
 // A hung local path costs the first few calls their deadline and every later call nothing: abandoned lookups are
@@ -171,33 +170,37 @@ func TestStuckLookupsAreBounded(t *testing.T) {
 		}
 	}
 	t.Cleanup(release)
-	mk := func() *Canonicalizer {
-		return newCanonicalizer(Options{GOOS: "linux", Cwd: "/srv/proj", Deadline: time.Now().Add(30 * time.Millisecond)}, f.ops())
+	mk := func(d time.Duration) *Canonicalizer {
+		return newCanonicalizer(Options{GOOS: "linux", Cwd: "/srv/proj", Deadline: time.Now().Add(d)}, f.ops())
 	}
-	for i := 0; i < maxStuckLookups; i++ {
-		if got := mk().Canonicalize("a"); got.Reason != ReasonDeadline {
+	// Until maxStuckLookups lookups are left running: a call is also refused before any lookup when this goroutine
+	// stalled past its deadline.
+	for i := 0; stuckLookups.Load() < maxStuckLookups; i++ {
+		if i == 1000 {
+			t.Fatalf("only %d lookups were left running in 1,000 calls", stuckLookups.Load())
+		}
+		if got := mk(30 * time.Millisecond).Canonicalize("a"); got.Reason != ReasonDeadline {
 			t.Fatalf("call %d: got %+v, want deadline", i, got)
 		}
 	}
 	if n := stuckLookups.Load(); n != maxStuckLookups {
 		t.Fatalf("stuck = %d, want %d", n, maxStuckLookups)
 	}
+	// Every later call is refused for the stuck lookups, before the clock is read: no lookup, and no walk on a
+	// goroutine of its own, the only place a call waits for its deadline.
 	before := f.lookupCount()
-	start := time.Now()
 	for i := 0; i < 30; i++ {
-		if got := mk().Canonicalize("b"); got.Reason != ReasonDeadline {
-			t.Fatalf("later call %d: got %+v, want deadline", i, got)
+		c := mk(30 * time.Millisecond)
+		if got := c.Canonicalize("b"); got.Reason != ReasonDeadline || got.Detail != "lookups that passed their deadline are still stuck" || c.goWalks != 0 {
+			t.Fatalf("later call %d: got %+v after %d walks on a goroutine, want the stuck lookups' refusal and none", i, got, c.goWalks)
 		}
-	}
-	if d := time.Since(start); d > 25*time.Millisecond+30*time.Millisecond {
-		t.Fatalf("30 calls with the lookups stuck took %v: each waited for its deadline", d)
 	}
 	if n := stuckLookups.Load(); n != maxStuckLookups || f.lookupCount() != before {
 		t.Fatalf("stuck = %d, lookups %d -> %d: a call started another lookup", n, before, f.lookupCount())
 	}
 	release()
 	waitStuck(t, 0)
-	if got := mk().Canonicalize("c"); !got.Understood() {
+	if got := mk(time.Hour).Canonicalize("c"); !got.Understood() {
 		t.Fatalf("after they finished: got %+v, want it resolved again", got)
 	}
 }
@@ -217,12 +220,13 @@ func TestNoLookupAfterTheDeadline(t *testing.T) {
 	if got.Reason != ReasonDeadline {
 		t.Fatalf("got %+v, want deadline", got)
 	}
+	// The abandoned walk may finish the one lookup it started before the deadline, and starts no other: wait until it
+	// has ended, then count.
 	n := f.lookupCount()
-	time.Sleep(250 * time.Millisecond)
-	if after := f.lookupCount(); after > n+1 {
-		t.Fatalf("%d lookups when the deadline passed, %d 250ms later: the abandoned walk went on", n, after)
-	}
 	waitStuck(t, 0)
+	if after := f.lookupCount(); after > n+1 {
+		t.Fatalf("%d lookups when the deadline passed, %d when the abandoned walk ended: it went on", n, after)
+	}
 }
 
 func TestDrvfsMountsAreLocal(t *testing.T) {
