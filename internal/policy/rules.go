@@ -607,9 +607,6 @@ func isInlineSecretTarget(m *paths.Memo, baseDir, candidate string, extraSecrets
 	if matchesExtraSecret(candidate, extraSecrets) {
 		return true
 	}
-	if isExemptEnvTemplate(baseDir, candidate, timeout) {
-		return false
-	}
 	return paths.IsSecretPathResolvedWithin(m, baseDir, candidate, timeout)
 }
 
@@ -653,8 +650,7 @@ func isExemptEnvTemplate(baseDir, candidate string, timeout time.Duration) bool 
 			// deadline) is not shown to be the template it is spelled as: not exempt, as for a link to a secret file.
 			return false
 		}
-		resBase := path.Base(res.Path)
-		if !paths.IsEnvTemplate(resBase) && paths.IsSecretPath(res.Path) {
+		if paths.IsSecretPath(res.Path) {
 			return false
 		}
 	}
