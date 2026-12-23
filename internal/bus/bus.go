@@ -171,7 +171,14 @@ type InboxResult struct {
 	RedeliverErr string          `json:"redeliver_error,omitempty"`
 }
 
-// Inbox merges local messages.db headers with live Cockpit messages under a 2s fleet timeout.
+// inboxFleetWindow is how long each Cockpit step of Inbox may take: the outbox
+// redelivery, and the list. Each step's window starts when that step starts, so
+// local work before it (the handshake gate, the local read) does not use up
+// the time the Cockpit call needs.
+const inboxFleetWindow = 2 * time.Second
+
+// Inbox merges local messages.db headers with live Cockpit messages, each
+// Cockpit step under its own inboxFleetWindow.
 func Inbox(ctx context.Context, msgStore *store.MessageStore, client *cockpit.Client, filter InboxFilter) (InboxResult, error) {
 	if msgStore == nil {
 		return InboxResult{}, fmt.Errorf("messages store unavailable")
@@ -193,9 +200,6 @@ func Inbox(ctx context.Context, msgStore *store.MessageStore, client *cockpit.Cl
 		limit = 50
 	}
 
-	fleetCtx, fleetCancel := context.WithTimeout(ctx, 2*time.Second)
-	defer fleetCancel()
-
 	cursor := strings.TrimSpace(filter.Cursor)
 	paging := cursor != ""
 	var gate *cockpit.Gate
@@ -210,7 +214,9 @@ func Inbox(ctx context.Context, msgStore *store.MessageStore, client *cockpit.Cl
 
 	var redeliverErr string
 	if client != nil && client.Configured() && !paging {
-		if _, rerr := client.RedeliverLocalOutbox(fleetCtx, msgStore, 2*time.Second); rerr != nil {
+		// The budget bounds each Cockpit call of the redelivery; its local
+		// queries and marks run on ctx.
+		if _, rerr := client.RedeliverLocalOutbox(ctx, msgStore, inboxFleetWindow); rerr != nil {
 			redeliverErr = rerr.Error()
 		}
 	}
@@ -271,11 +277,14 @@ func Inbox(ctx context.Context, msgStore *store.MessageStore, client *cockpit.Cl
 				listParams.Limit = 100
 			}
 		}
-		page, ferr := client.ListBusMessagesPage(fleetCtx, listParams, cursor)
+		listCtx, listCancel := context.WithTimeout(ctx, inboxFleetWindow)
+		page, ferr := client.ListBusMessagesPage(listCtx, listParams, cursor)
+		listCancel()
 		fEnvs := page.Messages
 		if ferr != nil && paging {
 			// A continuation cannot degrade to local rows, so the failure is the result.
-			return InboxResult{}, gate.Interpret(fleetCtx, ferr, "")
+			// Interpret reads a route error (item "") without a network call.
+			return InboxResult{}, gate.Interpret(ctx, ferr, "")
 		}
 		if ferr != nil {
 			fleetErr = ferr.Error()

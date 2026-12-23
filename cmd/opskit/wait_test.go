@@ -335,6 +335,41 @@ func TestWaitReachesTheDaemonWithinTheTimeoutWhenTheCockpitHangs(t *testing.T) {
 	}
 }
 
+// A wait call asks for a hold that leaves half a second of grace (waitCallGrace)
+// before the call is given up, so a server that answers at the very end of the
+// hold it was asked for is still heard. A 10 s wait keeps 2 s for the daemon
+// until the Cockpit has answered, so the first call must end by 8 s: it asks for
+// 7 s (8 s less the grace, in whole seconds) and is given up at 7.5 s. Without
+// the grace it would ask for the whole 8 s and be given up at the same moment
+// the server may answer. The wait runs on a clock of its own (ownWaitClock), so
+// the test reads the hold asked for and the deadline the call carried, both
+// decided by the code, not how long the machine took.
+func TestWaitCallLeavesTheGraceAfterTheHoldItAsksFor(t *testing.T) {
+	dir := t.TempDir()
+	wc := newWaitCockpit(t, answerJSON(`{"waiting":["r1"]}`))
+	rec := &deadlineTransport{base: http.DefaultTransport}
+	c := wc.clientVia(t, dir, rec, cockpitapi.CapabilityRooms)
+	ownWaitClock(t)
+	start := waitClock.now()
+	res, err := waitIn(t, "a Cockpit that answers at once was waited for past its answer", func() (waitOutcome, error) {
+		return waitForSeat(context.Background(), dir, c, "poll-seat", 0, 10, nil, nil)
+	})
+	if err != nil || !res.Woken || res.Source != "cockpit" {
+		t.Fatalf("wait = %+v, %v; want woken by the Cockpit", res, err)
+	}
+	if got := wc.calls(); len(got) != 1 || got[0] != 7 {
+		t.Fatalf("timeout_seconds asked: %v; want one call that asks for 7 s, leaving the grace before the daemon's 2 s", got)
+	}
+	calls := rec.sentCalls()
+	if len(calls) != 1 || calls[0].ended != nil {
+		t.Fatalf("Cockpit calls %+v; want one wait call, answered", calls)
+	}
+	if want := start.Add(7*time.Second + 500*time.Millisecond); !calls[0].deadline.Equal(want) {
+		t.Fatalf("the wait call was given up at %s after the wait's start, want 7.5s: the 7 s hold and its half second of grace",
+			calls[0].deadline.Sub(start))
+	}
+}
+
 // A 404 from the wait route means it is not served: the cached handshake is
 // fetched again and the daemon is asked.
 func TestWaitRefreshesTheHandshakeAndAsksTheDaemonOnNotFound(t *testing.T) {

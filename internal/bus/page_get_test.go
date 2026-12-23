@@ -317,10 +317,14 @@ func TestFleetMissSaysTheCockpitDidNotAnswerOnlyWhenItDidNot(t *testing.T) {
 }
 
 // hangingTransport is a Cockpit that never answers: each request waits until its own context ends and fails with
-// that context's error. It records each request's deadline, when it was sent and what ended it, and fails at once a
-// request that has no deadline, so a Get without a deadline of its own fails the test instead of hanging it.
+// that context's error. It records each request's path, deadline, when it was sent and what ended it, and fails at
+// once a request that has no deadline, so a Get without a deadline of its own fails the test instead of hanging it.
+// With answer, a request answer gives a response for is answered with it once its context has ended: a Cockpit that
+// answers only when the caller's window has run out (its reason is then nil).
 type hangingTransport struct {
+	answer    func(*http.Request) *http.Response
 	mu        sync.Mutex
+	paths     []string
 	deadlines []time.Time
 	sent      []time.Time
 	reasons   []error
@@ -331,17 +335,24 @@ func (h *hangingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	ctx := r.Context()
 	d, ok := ctx.Deadline()
 	if !ok {
-		h.record(d, sent, errors.New("no deadline"))
+		h.record(r.URL.Path, d, sent, errors.New("no deadline"))
 		return nil, errors.New("the request carried no deadline")
 	}
 	<-ctx.Done()
-	h.record(d, sent, ctx.Err())
+	if h.answer != nil {
+		if resp := h.answer(r); resp != nil {
+			h.record(r.URL.Path, d, sent, nil)
+			return resp, nil
+		}
+	}
+	h.record(r.URL.Path, d, sent, ctx.Err())
 	return nil, ctx.Err()
 }
 
-func (h *hangingTransport) record(d, sent time.Time, reason error) {
+func (h *hangingTransport) record(path string, d, sent time.Time, reason error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.paths = append(h.paths, path)
 	h.deadlines = append(h.deadlines, d)
 	h.sent = append(h.sent, sent)
 	h.reasons = append(h.reasons, reason)
