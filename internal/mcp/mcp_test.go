@@ -436,17 +436,36 @@ func TestMCPToolsMemoryBusRoomsTasksFleetAndOfflineFallback(t *testing.T) {
 	_ = ctx
 }
 
+// readStarted signals once its first Read has begun, then reads from r: the input never answers it here.
+type readStarted struct {
+	r       io.Reader
+	once    sync.Once
+	started chan struct{}
+}
+
+func (s *readStarted) Read(p []byte) (int, error) {
+	s.once.Do(func() { close(s.started) })
+	return s.r.Read(p)
+}
+
+// A cancellation ends Serve while it waits on an input that never answers, and Serve says why: the context's
+// error. The cancel comes once Serve is blocked in a read, which the input reports; the timer only catches a hang.
 func TestServerServeExitsCleanlyOnCancel(t *testing.T) {
 	srv := mcp.NewServer("ops-kit", "test")
 	pr, pw := io.Pipe()
 	defer pw.Close()
+	in := &readStarted{r: pr, started: make(chan struct{})}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- srv.Serve(ctx, pr, io.Discard)
+		done <- srv.Serve(ctx, in, io.Discard)
 	}()
-	time.Sleep(15 * time.Millisecond)
+	select {
+	case <-in.started:
+	case <-time.After(time.Minute):
+		t.Fatal("Serve hung: it never read its input")
+	}
 	cancel()
 
 	select {
@@ -454,8 +473,8 @@ func TestServerServeExitsCleanlyOnCancel(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("expected context.Canceled on Serve shutdown, got %v", err)
 		}
-	case <-time.After(1 * time.Second):
-		t.Fatal("Serve did not unblock promptly after context cancellation")
+	case <-time.After(time.Minute):
+		t.Fatal("Serve hung: it did not return after its context was canceled while it waited on its input")
 	}
 }
 

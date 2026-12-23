@@ -44,7 +44,7 @@ func LockTrust(dataDir string) (release func(), err error) {
 	if err := paths.RejectSymlinks(dataDir, p); err != nil {
 		return nil, errLinkOnTheWay(TrustLockName)
 	}
-	deadline := time.Now().Add(trustLockWait)
+	deadline := trustLockClock.now().Add(trustLockWait)
 	for {
 		l, err := filelock.TryLock(p)
 		if err == nil {
@@ -57,12 +57,25 @@ func LockTrust(dataDir string) (release func(), err error) {
 		if !errors.Is(err, filelock.ErrLocked) {
 			return nil, fmt.Errorf("%s: cannot be locked (%v)", TrustLockName, pathErrCause(err))
 		}
-		if !time.Now().Before(deadline) {
+		if !trustLockClock.now().Before(deadline) {
 			return nil, ErrTrustBusy
 		}
-		time.Sleep(20 * time.Millisecond)
+		trustLockClock.sleep(trustLockPoll)
 	}
 }
+
+// trustLockPoll is the pause between two tries for the trust file's lock.
+const trustLockPoll = 20 * time.Millisecond
+
+// trustLockClock is the clock the trust file's lock waits by: its deadline and its pauses. It is time.Now and
+// time.Sleep; a test in this package gives it a clock of its own to add up how long a writer waits for the lock,
+// which the code decides, instead of timing the writer on the wall clock, which the machine decides. It is not the
+// records lock's clock (recordsLockClock): SetRecordsLockClock, which a test outside this package calls, replaces
+// that one alone.
+var trustLockClock = struct {
+	now   func() time.Time
+	sleep func(time.Duration)
+}{time.Now, time.Sleep}
 
 // trustWriteErr is a trust file write's error naming the file by name only: atomicfile's compare-and-swap error
 // carries the full path, so it is replaced, still matching atomicfile.ErrConcurrentModification.

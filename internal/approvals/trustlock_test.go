@@ -77,7 +77,9 @@ func TestTrustWritersAtOnceLoseNothing(t *testing.T) {
 }
 
 // A lock held by another holder makes a writer wait a bounded time, then give up with one plain error that names
-// the lock file by name only, and change nothing.
+// the lock file by name only, and change nothing. The waiting is added up on the lock's own clock
+// (trustLockClock), so the test reads the wait the code decides, the whole trustLockWait and once, not how long the
+// machine took.
 func TestTrustWriterGivesUpWhileTheLockIsHeld(t *testing.T) {
 	dataDir := t.TempDir()
 	k := pk.New(cockpitapi.ApprovalAlgES256)
@@ -88,14 +90,24 @@ func TestTrustWriterGivesUpWhileTheLockIsHeld(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer held.Release()
-	old := trustLockWait
-	trustLockWait = 150 * time.Millisecond
-	defer func() { trustLockWait = old }()
-	began := time.Now()
-	_, err = Revoke(dataDir, "", true, vNow)
-	if !errors.Is(err, ErrTrustBusy) || time.Since(began) > 5*time.Second {
-		t.Fatalf("revoke while locked: %v after %v", err, time.Since(began))
+	// The lock's clock moves only by the pauses the lock asks for; waited adds them up.
+	var waited time.Duration
+	at := vNow
+	trustLockClock.now = func() time.Time { return at }
+	trustLockClock.sleep = func(d time.Duration) { waited += d; at = at.Add(d) }
+	t.Cleanup(func() { trustLockClock.now, trustLockClock.sleep = time.Now, time.Sleep })
+	waitedOnce := func(what string) {
+		t.Helper()
+		if waited < trustLockWait || waited >= trustLockWait+trustLockPoll {
+			t.Fatalf("%s while locked waited %s for the lock, want %s, once", what, waited, trustLockWait)
+		}
+		waited = 0
 	}
+	_, err = Revoke(dataDir, "", true, vNow)
+	if !errors.Is(err, ErrTrustBusy) {
+		t.Fatalf("revoke while locked: %v", err)
+	}
+	waitedOnce("a revoke")
 	if strings.Contains(err.Error(), dataDir) || !strings.Contains(err.Error(), TrustLockName+" is held") {
 		t.Fatalf("the error must name the lock file by name only: %v", err)
 	}
@@ -105,12 +117,16 @@ func TestTrustWriterGivesUpWhileTheLockIsHeld(t *testing.T) {
 	if _, err := WriteTrust(dataDir, TrustEdit{}, "", vNow); !errors.Is(err, ErrTrustBusy) {
 		t.Fatalf("trust write while locked: %v", err)
 	}
+	waitedOnce("a trust write")
 	if !bytes.Equal(before, trustBytes(t, dataDir)) {
 		t.Fatal("the trust file changed")
 	}
 	held.Release()
 	if _, err := Revoke(dataDir, "", true, vNow); err != nil {
 		t.Fatalf("after the lock was released: %v", err)
+	}
+	if waited != 0 {
+		t.Fatalf("a revoke with the lock free waited %s for it", waited)
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -290,21 +291,78 @@ func TestSearchJSONLeavesAMissingSummaryEmptyAndTextKeepsThePlaceholder(t *testi
 	}
 }
 
+// hangingTransport is a Cockpit that never answers: each request waits until its own context ends and fails with
+// that context's error. It records each request's deadline, when it was sent and what ended it, and fails at once a
+// request that has no deadline, so a fleet arm without one fails the test instead of hanging it.
+type hangingTransport struct {
+	mu        sync.Mutex
+	deadlines []time.Time
+	sent      []time.Time
+	reasons   []error
+}
+
+func (h *hangingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	sent := time.Now()
+	ctx := r.Context()
+	d, ok := ctx.Deadline()
+	if !ok {
+		h.record(d, sent, errors.New("no deadline"))
+		return nil, errors.New("the request carried no deadline")
+	}
+	<-ctx.Done()
+	h.record(d, sent, ctx.Err())
+	return nil, ctx.Err()
+}
+
+func (h *hangingTransport) record(d, sent time.Time, reason error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.deadlines = append(h.deadlines, d)
+	h.sent = append(h.sent, sent)
+	h.reasons = append(h.reasons, reason)
+}
+
+// A Cockpit that never answers: the fleet arm runs under a deadline of its own, FleetTimeout from the moment Search
+// began, which ends it; the local rows are then returned, from a caller's context with no deadline at all. The test
+// reads the deadline the code set, not how long the machine took.
 func TestSearchFleetArmHasItsOwnDeadline(t *testing.T) {
-	release := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
-	defer srv.Close()
-	defer close(release)
+	hang := &hangingTransport{}
 	mem := openStore(t)
-	client := newClient(t, srv.URL, nil)
+	client := newClient(t, "http://127.0.0.1:1", func(c *cockpit.Config) { c.HTTPClient = &http.Client{Transport: hang} })
 	yes := true
-	start := time.Now()
-	res, err := memory.Search(context.Background(), mem, client, memory.SearchInput{Query: "MemGuard", Fleet: &yes, FleetTimeout: 200 * time.Millisecond})
-	if err != nil || len(res.Rows) != 1 || res.FleetSearched || !strings.Contains(res.Note, "fleet search unavailable") {
+	const fleetTimeout = 200 * time.Millisecond
+	type result struct {
+		res memory.SearchResult
+		err error
+	}
+	done := make(chan result, 1)
+	before := time.Now()
+	go func() {
+		res, err := memory.Search(context.Background(), mem, client, memory.SearchInput{Query: "MemGuard", Fleet: &yes, FleetTimeout: fleetTimeout})
+		done <- result{res, err}
+	}()
+	var got result
+	select {
+	case got = <-done:
+	case <-time.After(time.Minute):
+		t.Fatal("Search hung: a Cockpit that never answers was waited for past the fleet timeout")
+	}
+	if res, err := got.res, got.err; err != nil || len(res.Rows) != 1 || res.FleetSearched || !strings.Contains(res.Note, "fleet search unavailable") {
 		t.Fatalf("a hung Cockpit must degrade to the local rows: %+v, %v", res, err)
 	}
-	if took := time.Since(start); took > 3*time.Second {
-		t.Fatalf("took %v", took)
+	hang.mu.Lock()
+	defer hang.mu.Unlock()
+	if len(hang.deadlines) == 0 {
+		t.Fatal("no Cockpit call was made")
+	}
+	for i, d := range hang.deadlines {
+		if !errors.Is(hang.reasons[i], context.DeadlineExceeded) {
+			t.Fatalf("Cockpit call %d was ended by %v, want its deadline", i, hang.reasons[i])
+		}
+		// The deadline was set once Search began and before the call went out: fleetTimeout after a moment in between.
+		if lo, hi := before.Add(fleetTimeout), hang.sent[i].Add(fleetTimeout); d.Before(lo) || d.After(hi) {
+			t.Fatalf("Cockpit call %d's deadline %v is not %s after Search began (between %v and %v)", i, d, fleetTimeout, lo, hi)
+		}
 	}
 }
 

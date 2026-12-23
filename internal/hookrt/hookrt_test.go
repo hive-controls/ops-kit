@@ -321,12 +321,23 @@ func TestLifecycleHookHelperProcess(t *testing.T) {
 		_, _ = os.Stdout.Write(bytes.Repeat([]byte("A"), n))
 		os.Exit(0)
 	case "linger":
-		// Start a grandchild that keeps this hook's stdout and stderr open for rest[0], then sleep:
-		// killing the hook leaves the pipes open, which is what the linger grace bounds.
-		child := exec.Command(os.Args[0], "-test.run=^TestLifecycleHookHelperProcess$", "--", "sleep", rest[0])
+		// Start a grandchild that keeps this hook's stdout and stderr open until the file rest[0]
+		// exists, then sleep: killing the hook leaves the pipes open, which is what the linger grace
+		// bounds.
+		child := exec.Command(os.Args[0], "-test.run=^TestLifecycleHookHelperProcess$", "--", "wait-for", rest[0])
 		child.Stdout, child.Stderr, child.Dir = os.Stdout, os.Stderr, os.TempDir()
 		_ = child.Start()
 		time.Sleep(30 * time.Second)
+		os.Exit(0)
+	case "wait-for":
+		// Wait until the file rest[0] exists (at most two minutes, so a test that never makes it
+		// leaves no process behind), then write rest[0].gone and exit.
+		for end := time.Now().Add(2 * time.Minute); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+			if _, err := os.Stat(rest[0]); err == nil {
+				break
+			}
+		}
+		_ = os.WriteFile(rest[0]+".gone", nil, 0o600)
 		os.Exit(0)
 	case "sleep":
 		d := 5 * time.Second

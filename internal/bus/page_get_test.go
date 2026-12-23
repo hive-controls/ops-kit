@@ -316,29 +316,90 @@ func TestFleetMissSaysTheCockpitDidNotAnswerOnlyWhenItDidNot(t *testing.T) {
 	}
 }
 
+// hangingTransport is a Cockpit that never answers: each request waits until its own context ends and fails with
+// that context's error. It records each request's deadline, when it was sent and what ended it, and fails at once a
+// request that has no deadline, so a Get without a deadline of its own fails the test instead of hanging it.
+type hangingTransport struct {
+	mu        sync.Mutex
+	deadlines []time.Time
+	sent      []time.Time
+	reasons   []error
+}
+
+func (h *hangingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	sent := time.Now()
+	ctx := r.Context()
+	d, ok := ctx.Deadline()
+	if !ok {
+		h.record(d, sent, errors.New("no deadline"))
+		return nil, errors.New("the request carried no deadline")
+	}
+	<-ctx.Done()
+	h.record(d, sent, ctx.Err())
+	return nil, ctx.Err()
+}
+
+func (h *hangingTransport) record(d, sent time.Time, reason error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.deadlines = append(h.deadlines, d)
+	h.sent = append(h.sent, sent)
+	h.reasons = append(h.reasons, reason)
+}
+
+// A Cockpit that never answers: the Cockpit call runs under a deadline of its own, the fleet timeout from the moment
+// Get began, which ends it; the local id is then answered from the local store, on the caller's context, which has
+// no deadline at all. The test reads the deadline the code set, not how long the machine took.
 func TestGetServesALocalIdWhileTheCockpitHangs(t *testing.T) {
 	ctx := context.Background()
 	ms := openMessages(t)
 	if _, err := ms.Send(ctx, store.Message{ID: "local-only-9", FromProject: "a", ToProject: "ops-kit", Subject: "s", CreatedAt: "2026-02-01T00:00:00Z"}); err != nil {
 		t.Fatal(err)
 	}
-	release := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
-	defer srv.Close()
-	defer close(release)
-	// The caller's whole budget is shorter than the Cockpit's hang, as the CLI's is.
-	budget, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	start := time.Now()
-	res, err := bus.Get(budget, ms, busClient(srv.URL), "ops-kit", "local-only-9", bus.WithFleetTimeout(300*time.Millisecond))
-	if err != nil || res.Source != bus.SourceLocal {
-		t.Fatalf("a local id must be answered locally: %+v, %v", res, err)
+	hang := &hangingTransport{}
+	client := cockpit.NewClient(cockpit.Config{
+		APIURL: "http://127.0.0.1:1", IngestURL: "http://127.0.0.1:1", MachineID: "test-machine",
+		HTTPClient: &http.Client{Transport: hang},
+		EnvLookup: func(k string) (string, bool) {
+			return "tok", k == "OPSKIT_COCKPIT_READ_TOKEN" || k == "OPSKIT_COCKPIT_INGEST_TOKEN"
+		},
+	})
+	const fleetTimeout = 300 * time.Millisecond
+	type result struct {
+		res bus.GetResult
+		err error
 	}
-	if time.Since(start) > 2*time.Second {
-		t.Fatalf("took %v", time.Since(start))
+	done := make(chan result, 1)
+	before := time.Now()
+	go func() {
+		res, err := bus.Get(ctx, ms, client, "ops-kit", "local-only-9", bus.WithFleetTimeout(fleetTimeout))
+		done <- result{res, err}
+	}()
+	var got result
+	select {
+	case got = <-done:
+	case <-time.After(time.Minute):
+		t.Fatal("Get hung: a Cockpit that never answers was waited for past the fleet timeout")
 	}
-	if res.FleetErr == nil {
-		t.Fatal("the hung Cockpit must still be noted")
+	if got.err != nil || got.res.Source != bus.SourceLocal {
+		t.Fatalf("a local id must be answered locally: %+v, %v", got.res, got.err)
+	}
+	if !errors.Is(got.res.FleetErr, context.DeadlineExceeded) {
+		t.Fatalf("the hung Cockpit must be noted as having run out its deadline: %v", got.res.FleetErr)
+	}
+	hang.mu.Lock()
+	defer hang.mu.Unlock()
+	if len(hang.deadlines) == 0 {
+		t.Fatal("no Cockpit call was made")
+	}
+	for i, d := range hang.deadlines {
+		if !errors.Is(hang.reasons[i], context.DeadlineExceeded) {
+			t.Fatalf("Cockpit call %d was ended by %v, want its deadline", i, hang.reasons[i])
+		}
+		// The deadline was set once Get began and before the call went out: fleetTimeout after a moment in between.
+		if lo, hi := before.Add(fleetTimeout), hang.sent[i].Add(fleetTimeout); d.Before(lo) || d.After(hi) {
+			t.Fatalf("Cockpit call %d's deadline %v is not %s after Get began (between %v and %v)", i, d, fleetTimeout, lo, hi)
+		}
 	}
 }
 
