@@ -382,9 +382,15 @@ func TestPhoneApprovalRuleRemovedBeforeTheRetry(t *testing.T) {
 }
 
 // M6 and ruling 5: with the records lock held by another holder, the hook's whole run (the retry of an approved
-// command, and a new command that would be offered) ends within 500 ms, refused, and the approval stays to be used
-// once the lock is free.
+// command, and a new command that would be offered) waits for the lock at most 250 ms in all, once, far below the
+// shortest hook timeout (1 s), is refused, and the approval stays to be used once the lock is free. The wait is the
+// only place the hook's run blocks on another process, so it is what the promise bounds: the waiting is added up on
+// the lock's own clock (approvals.SetRecordsLockClock), which the code decides, not timed on the wall clock, which
+// a loaded machine decides (a retry refused after 569 ms under -race on a CI runner, of which 250 ms were the
+// lock's wait, failed the wall-clock version of this test). A wait with no bound is stopped, not waited out: past
+// several budgets the test lets the lock go, so the wait ends and the test fails naming it.
 func TestPhoneApprovalHookWithTheLockHeld(t *testing.T) {
+	const budget = 250 * time.Millisecond
 	f := newPhoneFixture(t)
 	f.pass()
 	id := f.approvedAndApplied()
@@ -392,23 +398,41 @@ func TestPhoneApprovalHookWithTheLockHeld(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = held.Release() })
+	// The lock's clock moves only by the pauses the lock asks for; waited adds them up.
+	var waited time.Duration
+	stopped := false
+	at := time.Now()
+	t.Cleanup(approvals.SetRecordsLockClock(func() time.Time { return at }, func(d time.Duration) {
+		waited += d
+		at = at.Add(d)
+		if waited > 8*budget && !stopped {
+			stopped = true
+			_ = held.Release()
+		}
+	}))
 	for _, c := range []struct{ name, command string }{{"the retry", e2eCommand}, {"a new command", "git push --force origin other"}} {
-		start := time.Now()
+		waited = 0
 		a := f.hookAt(c.command, e2eSession, f.repo)
-		took := time.Since(start)
-		t.Logf("%s with the records lock held: %s, %s", c.name, took, a.Decision)
-		if a.Decision != "deny" || took > 500*time.Millisecond {
-			t.Fatalf("%s with the records lock held: %+v after %s", c.name, a, took)
+		t.Logf("%s with the records lock held: %s after waiting %s for it", c.name, a.Decision, waited)
+		if stopped {
+			t.Fatalf("%s with the records lock held waited for it with no bound: the test let the lock go after %s (%+v)", c.name, waited, a)
+		}
+		if waited < approvals.HookLockWait || waited > budget {
+			t.Fatalf("%s with the records lock held waited %s for it, want at least the hook's wait %s and at most %s in all", c.name, waited, approvals.HookLockWait, budget)
+		}
+		if a.Decision != "deny" {
+			t.Fatalf("%s with the records lock held: %+v", c.name, a)
 		}
 	}
 	f.wantState(id, approvals.StateApplied)
 	if err := held.Release(); err != nil {
 		t.Fatal(err)
 	}
-	start := time.Now()
+	waited = 0
 	a := f.hook()
-	t.Logf("the retry with the records lock free: %s, %s", time.Since(start), a.Decision)
-	if a.Decision != "allow" {
-		t.Fatalf("the retry with the lock free: %+v", a)
+	t.Logf("the retry with the records lock free: %s after waiting %s for it", a.Decision, waited)
+	if a.Decision != "allow" || waited != 0 {
+		t.Fatalf("the retry with the lock free: %+v after waiting %s", a, waited)
 	}
 }
