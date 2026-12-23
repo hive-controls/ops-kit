@@ -103,16 +103,20 @@ func TestAddedPhaseJudgesEachPathOnceAndAtMostTheCap(t *testing.T) {
 		// judged, after the first was judged in full.
 		{"over the cap in two", DialectBash, "touch " + strings.Join(over[:5000], " ") + "; touch " + strings.Join(over[5000:], " "), 5000, true},
 	} {
-		s := addedScan(c.d, c.cmd, repo, data)
-		if s.x == nil {
-			t.Fatalf("%s: the added phase did not run", c.name)
-		}
-		if s.x.paths != c.paths || s.x.paths > addedMaxPaths {
-			t.Errorf("%s: judged %d paths, want %d (at most %d)", c.name, s.x.paths, c.paths, addedMaxPaths)
-		}
-		if got := refusedBy(s, ruleAnalysisBudget); got != c.refused {
-			t.Errorf("%s: analysis-budget refusal %v, want %v (findings %v)", c.name, got, c.refused, s.findings)
-		}
+		// The calls are independent (each its own scan; the folders are only read), so they are read side by side.
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			s := addedScan(c.d, c.cmd, repo, data)
+			if s.x == nil {
+				t.Fatalf("%s: the added phase did not run", c.name)
+			}
+			if s.x.paths != c.paths || s.x.paths > addedMaxPaths {
+				t.Errorf("%s: judged %d paths, want %d (at most %d)", c.name, s.x.paths, c.paths, addedMaxPaths)
+			}
+			if got := refusedBy(s, ruleAnalysisBudget); got != c.refused {
+				t.Errorf("%s: analysis-budget refusal %v, want %v (findings %v)", c.name, got, c.refused, s.findings)
+			}
+		})
 	}
 }
 
