@@ -213,16 +213,18 @@ func IsEnvTemplate(base string) bool {
 // NewDefaultCanonicalizer returns a Canonicalizer for one decision made by this process: relative paths join to
 // cwd (the process's own working directory when cwd is empty), "~" is the user's home directory, and the lookups
 // are capped at DefaultMaxLookups and DefaultTimeout.
-func NewDefaultCanonicalizer(cwd string) *Canonicalizer { return newDefaultCanonicalizer(cwd, nil) }
+func NewDefaultCanonicalizer(cwd string) *Canonicalizer {
+	return newDefaultCanonicalizer(cwd, nil, DefaultTimeout)
+}
 
-func newDefaultCanonicalizer(cwd string, m *Memo) *Canonicalizer {
+func newDefaultCanonicalizer(cwd string, m *Memo, timeout time.Duration) *Canonicalizer {
 	key := cwd
 	if m != nil {
 		m.mu.Lock()
 		d, ok := m.defaults[key]
 		m.mu.Unlock()
 		if ok {
-			return NewCanonicalizer(Options{Cwd: d[0], Home: d[1], Deadline: time.Now().Add(DefaultTimeout), Memo: m})
+			return NewCanonicalizer(Options{Cwd: d[0], Home: d[1], Deadline: time.Now().Add(timeout), Memo: m})
 		}
 	}
 	if strings.TrimSpace(cwd) == "" {
@@ -237,7 +239,7 @@ func newDefaultCanonicalizer(cwd string, m *Memo) *Canonicalizer {
 		m.defaults[key] = [2]string{cwd, home}
 		m.mu.Unlock()
 	}
-	return NewCanonicalizer(Options{Cwd: cwd, Home: home, Deadline: time.Now().Add(DefaultTimeout), Memo: m})
+	return NewCanonicalizer(Options{Cwd: cwd, Home: home, Deadline: time.Now().Add(timeout), Memo: m})
 }
 
 // IsSecretPathResolved checks p directly and, when resolvable on disk (relative to baseDir), follows symlinks
@@ -254,6 +256,12 @@ func IsSecretPathResolved(baseDir, p string) bool { return IsSecretPathResolvedM
 // IsSecretPathResolvedMemo is IsSecretPathResolved with the lookups' answers kept in m (nil: none kept), for the
 // many paths of one decision.
 func IsSecretPathResolvedMemo(m *Memo, baseDir, p string) bool {
+	return isSecretPathResolved(m, baseDir, p, DefaultTimeout)
+}
+
+// isSecretPathResolved is IsSecretPathResolvedMemo with the lookups' deadline timeout from now. A test gives one no
+// run reaches, so that its answer is the walk's, not the machine's speed: past the deadline every path is secret.
+func isSecretPathResolved(m *Memo, baseDir, p string, timeout time.Duration) bool {
 	if IsSecretPath(p) {
 		return true
 	}
@@ -270,7 +278,7 @@ func IsSecretPathResolvedMemo(m *Memo, baseDir, p string) bool {
 	if cand == "" {
 		return false
 	}
-	return secretVerdict(newDefaultCanonicalizer(baseDir, m).Canonicalize(cand))
+	return secretVerdict(newDefaultCanonicalizer(baseDir, m, timeout).Canonicalize(cand))
 }
 
 // secretVerdict is whether a resolved or not-understood path is a secret file; see IsSecretPathResolved.

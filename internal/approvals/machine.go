@@ -120,6 +120,16 @@ var recordsLockClock = struct {
 	sleep func(time.Duration)
 }{time.Now, time.Sleep}
 
+// SetRecordsLockClock is a test seam; the opskit binary never calls it. It gives the records lock's wait the clock
+// now and sleep in place of time.Now and time.Sleep, for a test outside this package that adds up how long the
+// hook's whole run waits for the lock, and returns the function that puts back the clock it replaced. It changes no
+// wait budget.
+func SetRecordsLockClock(now func() time.Time, sleep func(time.Duration)) (restore func()) {
+	prev := recordsLockClock
+	recordsLockClock.now, recordsLockClock.sleep = now, sleep
+	return func() { recordsLockClock = prev }
+}
+
 // grants are the states a move into must still be inside the request's (or token's) lifetime.
 var grants = map[string]bool{StateApproved: true, StateApplied: true, StateConsumed: true}
 
