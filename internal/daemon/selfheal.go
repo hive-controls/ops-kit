@@ -128,7 +128,8 @@ func MaybeSelfHeal(opts SelfHealOptions) SelfHealResult {
 
 	// Hold exclusive cross-process lock across cooldown check, spawn, and cooldown persistence
 	// so concurrent SessionStart hooks never double-spawn and failed starts do not burn cooldown.
-	lock, err := AcquireDaemonLock(dPaths.SelfHealLock)
+	// Nothing probes this lock, so a held one is another hook: skip at once rather than wait.
+	lock, err := acquireLock(dPaths.SelfHealLock, 0, wallClock)
 	if err != nil {
 		if errors.Is(err, ErrDaemonAlreadyRunning) {
 			return SelfHealResult{Reason: reason, SkippedCooldown: true}
