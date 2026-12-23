@@ -64,7 +64,7 @@ func TestPublicGuardBackupsInsideTheRepository(t *testing.T) {
 	f.withDataDir(filepath.Join(f.repo, "data"))
 	f.privateSkill()
 	it, ok := refusedKey(f.applyRes(false), guardSkillKey)
-	if !ok || !strings.Contains(it.Reason, "earlier copies of "+guardSkillKey) || !strings.Contains(it.Fix, "make git ignore data/backups/") {
+	if !ok || !strings.Contains(it.Reason, "earlier copies of "+guardSkillKey) || !strings.Contains(it.Fix, "make git ignore the folder data/backups/ itself") {
 		t.Fatalf("want a refusal through the backups folder, got %s (%s)", it.Action, it.Reason)
 	}
 	f.writeAt(f.repo, ".git/info/exclude", f.read(".git/info/exclude")+"/data/\n")

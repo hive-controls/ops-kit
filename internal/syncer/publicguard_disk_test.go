@@ -462,8 +462,11 @@ func TestPublicGuardPathRefusedIsNotALink(t *testing.T) {
 	if !ok {
 		t.Fatalf("not refused:%s", rows(res.Items))
 	}
-	if strings.Contains(it.Reason, "link") || !strings.Contains(it.Reason, "path check") {
-		t.Errorf("reason does not say the path check refused the path: %s", it.Reason)
+	if strings.Contains(it.Reason, "link") || !strings.Contains(it.Reason, "path check") || !strings.Contains(it.Reason, "refused a name") {
+		t.Errorf("reason does not say the path check refused a name: %s", it.Reason)
+	}
+	if !strings.Contains(it.Fix, "rename the skill") {
+		t.Errorf("fix does not say to rename the skill: %s", it.Fix)
 	}
 	if hits := f.stagedPrivate("x$y"); len(hits) > 0 {
 		t.Fatalf("`git add -A` stages private text: %v", hits)

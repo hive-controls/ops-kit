@@ -69,7 +69,7 @@ func TestPublicGuardPlaceRemovesWhatAppeared(t *testing.T) {
 			}
 			if out := g.judge([]harness.PlannedChange{ch}, false); len(out) != 0 {
 				// A name the system cannot even look up ("a:b" on Windows) is refused before anything is made.
-				if it := out[scopeKey{scope: ch.Scope, lockKey: ch.LockKey}]; kept || it.refusal == nil || it.refusal.kind != kindPathRefused {
+				if it := out[scopeKey{scope: ch.Scope, lockKey: ch.LockKey}]; kept || it.refusal == nil || it.refusal.kind != kindNameRefused {
 					t.Fatalf("refused before place: %v", out)
 				}
 				return

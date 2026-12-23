@@ -16,9 +16,12 @@ const (
 	kindGitSilent               // git did not answer (the index or the ignore rules)
 	kindTracked                 // git's index holds the file
 	kindLink                    // a link or redirect between the root and the file
-	kindPathRefused             // the path check or the file system refused the path, not for a link
+	kindPathRefused             // the path check refused the folder's own path (such as a $ in it)
+	kindNameRefused             // the path check or the file system refused a name on the way
+	kindUnreadable              // a folder on the way could not be read or written (rule: the folder)
 	kindOtherRepo               // a submodule or nested repository holds the file
 	kindCaseTwin                // a part is on disk in another letter case (rule: stored, part)
+	kindNameClash               // a part is, to the file system, a part another row writes (rule: stored, part)
 	kindDiskName                // the file system keeps a part under another name (rule: part[, stored])
 	kindNameForm                // the name written differs from the name judged, or is not NFC
 	kindCommitted               // projection: committed: opskit keeps nothing out of git
@@ -37,10 +40,12 @@ const (
 	roleRepoLock
 	roleMachineLock
 	roleBackups
+	roleTemp
 )
 
 // refusalCause is what a refuse_private row was refused for, kept so that refusals sharing one
-// cause are reported as one (RefusalLines). subject is the target as the text names it.
+// cause are reported as one (RefusalLines). subject is the target as the text names it. also: the
+// row's other causes, found in the same check.
 type refusalCause struct {
 	kind    refusalKind
 	rule    string
@@ -49,6 +54,7 @@ type refusalCause struct {
 	viaRole refusalRole
 	subject string
 	sources []string
+	also    []*refusalCause
 }
 
 const publicRepoNote = "in this public repository (public_repo: true)"
@@ -124,11 +130,38 @@ var refusalTexts = map[refusalKind]refusalText{
 	},
 	kindPathRefused: {
 		why: func(k, _ string, _ bool) string {
-			return "opskit's path check or the file system refused the path to " + k + " " + publicRepoNote +
+			return "opskit's path check refused the path to " + k + " " + publicRepoNote +
+				": the folder's own path holds what it does not accept ($ or a %NAME% sequence, which read as an unexpanded variable, or a device prefix), so opskit cannot tell which file git would see"
+		},
+		fix: func(string, string, bool) string {
+			return "reach the folder (the repository, or for a machine file the home folder) through a path with no $, %NAME% sequence or device prefix; then run `opskit sync`."
+		},
+	},
+	kindNameRefused: {
+		why: func(k, _ string, _ bool) string {
+			return "opskit's path check or the file system refused a name on the way to " + k + " " + publicRepoNote +
 				" (for example a character opskit does not accept in a path, such as $, or a name the system cannot create), so opskit cannot tell which file git would see"
 		},
 		fix: func(k, _ string, machine bool) string {
 			return "rename the skill or agent so its name holds only letters, digits, dots, dashes and underscores" + orPreserve(k, machine) + "; then run `opskit sync`."
+		},
+	},
+	kindUnreadable: {
+		why: func(k, rule string, _ bool) string {
+			return "opskit could not read or create entries in " + folderName(rule) + " on the way to " + k + " " + publicRepoNote + ", so it cannot tell which file git would see"
+		},
+		fix: func(_, rule string, _ bool) string {
+			return "check that " + folderName(rule) + " can be read and written (its permissions); then run `opskit sync`."
+		},
+	},
+	kindNameClash: {
+		why: func(k, rule string, _ bool) string {
+			stored, part := splitRule(rule)
+			return fmt.Sprintf("the file system treats %q, on the way to %s %s, as %q, which this sync also writes for another skill or agent, so git would see the file under that name, which opskit's entry does not name",
+				part, k, publicRepoNote, stored)
+		},
+		fix: func(string, string, bool) string {
+			return "two skills or agents have names the file system treats as one (they differ only in letter case, or by a trailing dot or space): rename one of them (its name: line); then run `opskit sync`."
 		},
 	},
 	kindOtherRepo: {
@@ -230,21 +263,39 @@ func explain(kind refusalKind, k, rule string, role refusalRole) (why, fix strin
 			fix = t.lockFix
 		}
 	case roleMachineLock, roleBackups:
-		fix = dataFix(kind, k, rule)
+		fix = dataFix(kind, k, rule, role)
+	case roleTemp:
+		if why, fix = t.why(k, rule, false), t.fix(k, rule, true); kind == kindNotIgnored {
+			why = "git does not report " + k + " as ignored " + publicRepoNote
+			fix = "make git ignore them: add the line .opskit-tmp-* to .git/info/exclude or to your global git ignore file, then run `opskit sync`."
+		}
 	default:
 		fix = t.fix(k, rule, machine)
 	}
 	return why, fix
 }
 
-// dataFix is the fix for a file of opskit's data folder that lies inside the public repository.
-func dataFix(kind refusalKind, k, rule string) string {
+// folderName names a folder of the repository by its slash path ("" is the top folder).
+func folderName(rel string) string {
+	if rel == "" {
+		return "the repository's top folder"
+	}
+	return rel + "/"
+}
+
+// dataFix is the fix for a file of opskit's data folder that lies inside the public repository. The
+// backups folder must be ignored as the folder itself: git reads a folder whose files only are
+// ignored.
+func dataFix(kind refusalKind, k, rule string, role refusalRole) string {
 	const away = "or set OPSKIT_DATA_DIR to a folder outside this repository; then run `opskit sync`."
 	switch kind {
 	case kindNegated:
 		return "remove or narrow that rule (" + rule + "), " + away
 	case kindTracked:
 		return "stop tracking it with `git rm --cached " + k + "` and make git ignore it, " + away
+	}
+	if role == roleBackups {
+		return "make git ignore the folder " + k + " itself (for example with the line /" + k + " in .git/info/exclude; a rule for the files in it is not enough), " + away
 	}
 	return "make git ignore " + k + " (for example with a line for it in .git/info/exclude), " + away
 }
@@ -258,22 +309,34 @@ func trackedFix(key string) string {
 	return fmt.Sprintf("add %s to preserve_paths in .opskit.yaml; opskit then does not write there.", key)
 }
 
-// text is the reason and fix of c about subject (one file, or a list of n files).
+// cause is the reason and fix of c alone about subject (one file, or a list of n files).
+func (c *refusalCause) cause(subject string, n int) (why, fix string) {
+	if c.via == "" {
+		return explain(c.kind, subject, c.rule, c.role)
+	}
+	why, fix = explain(c.kind, c.via, c.rule, c.viaRole)
+	what := "its name"
+	if n > 1 {
+		what = "their names"
+	}
+	switch c.viaRole {
+	case roleBackups:
+		why += ", and opskit keeps earlier copies of " + subject + " there, so their text would be published"
+	case roleTemp:
+		why += ", and an interrupted write can leave the text opskit writes to " + subject + " there"
+	default:
+		why += ", and opskit would record " + subject + " there, so " + what + " would be published"
+	}
+	return why, fix
+}
+
+// text is the reason and fix of c and of its other causes about subject (one file, or a list of n
+// files): every cause, so that one round of fixes clears the row.
 func (c *refusalCause) text(subject string, n int, sources []string) (reason, fix string) {
-	var why string
-	if c.via != "" {
-		why, fix = explain(c.kind, c.via, c.rule, c.viaRole)
-		what := "its name"
-		if n > 1 {
-			what = "their names"
-		}
-		if c.viaRole == roleBackups {
-			why += ", and opskit keeps earlier copies of " + subject + " there, so their text would be published"
-		} else {
-			why += ", and opskit would record " + subject + " there, so " + what + " would be published"
-		}
-	} else {
-		why, fix = explain(c.kind, subject, c.rule, c.role)
+	why, fix := c.cause(subject, n)
+	for _, a := range c.also {
+		w, f := a.cause(subject, n)
+		why, fix = why+"; also, "+w, fix+" Also: "+f
 	}
 	if c.role == roleMachine {
 		what := subject + " is a machine file"
@@ -307,10 +370,33 @@ func refusalItem(p pendingTarget, kind refusalKind, rule string, via *sideFile) 
 	}
 }
 
-// label is the side file as a refusal names it: the backups by their folder.
+// joinRefusals is one row's refusal that names every cause found for it in one check (items: the
+// row's refusal for each cause, its own first).
+func joinRefusals(items []PlanItem) PlanItem {
+	it := items[0]
+	if len(items) == 1 {
+		return it
+	}
+	c := *it.refusal
+	for _, o := range items[1:] {
+		c.also = append(c.also, o.refusal)
+	}
+	it.refusal = &c
+	it.Reason, it.Fix = c.text(c.subject, 1, c.sources)
+	return it
+}
+
+// label is the side file as a refusal names it: a folder by its path, a temporary file's name by
+// what it stands for.
 func (s sideFile) label() string {
-	if s.role == roleBackups {
-		return strings.TrimSuffix(s.name, "opskit-backup")
+	switch s.role {
+	case roleBackups:
+		return s.name + "/"
+	case roleTemp:
+		if s.dir == "." {
+			return "opskit's temporary files in the repository's top folder"
+		}
+		return "opskit's temporary files in " + s.dir + "/"
 	}
 	return s.name
 }
@@ -336,7 +422,10 @@ func refusalGroups(items []PlanItem) []*refusalGroup {
 		c := it.refusal
 		var g *refusalGroup
 		if c != nil {
-			id := fmt.Sprintf("%d\x00%s\x00%d\x00%s\x00%d", c.kind, c.rule, c.role, c.via, c.viaRole)
+			id := ""
+			for _, x := range append([]*refusalCause{c}, c.also...) {
+				id += fmt.Sprintf("%d\x00%s\x00%d\x00%s\x00%d\x01", x.kind, x.rule, x.role, x.via, x.viaRole)
+			}
 			g = byCause[id]
 			if g == nil {
 				g = &refusalGroup{cause: c, sources: map[string]bool{}}
