@@ -2,8 +2,11 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -319,5 +322,44 @@ func TestDoctorDenylistScansTheGitRepository(t *testing.T) {
 	}
 	if gone, _ := chk.Details["gone_files"].([]any); len(gone) != 1 || gone[0] != "README.md" {
 		t.Fatalf("details.gone_files = %#v, want [README.md]", chk.Details["gone_files"])
+	}
+	if _, ok := chk.Details["gone_count"]; ok {
+		t.Fatalf("gone_count is only for a list that was cut: %+v", chk.Details)
+	}
+
+	// Many tracked files absent (a sparse checkout, a large uncommitted delete): the message keeps
+	// the exact count, the list holds the first 20 in order, and gone_count carries the total.
+	var names []string
+	for i := range 25 {
+		names = append(names, fmt.Sprintf("bulk-%02d.txt", i))
+		if err := os.WriteFile(filepath.Join(repoDir, names[i]), []byte("x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, err := exec.Command("git", append([]string{"-C", repoDir, "add"}, names...)...).CombinedOutput(); err != nil {
+		t.Fatalf("git add: %v\n%s", err, out)
+	}
+	for _, n := range names {
+		if err := os.Remove(filepath.Join(repoDir, n)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	chk = denylistCheck("many gone")
+	if chk.Status != doctor.StatusPass || !strings.Contains(chk.Message, "26 listed file(s) no longer existed") {
+		t.Fatalf("26 tracked files gone: want a pass with the exact count, got %+v", chk)
+	}
+	listed, _ := chk.Details["gone_files"].([]any)
+	var got []string
+	for _, v := range listed {
+		s, _ := v.(string)
+		got = append(got, s)
+	}
+	want := append([]string{"README.md"}, names...)
+	slices.Sort(want)
+	if !slices.Equal(got, want[:20]) {
+		t.Fatalf("details.gone_files = %q, want the first 20 in order %q", got, want[:20])
+	}
+	if n, _ := chk.Details["gone_count"].(float64); n != 26 {
+		t.Fatalf("details.gone_count = %#v, want 26", chk.Details["gone_count"])
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/hive-controls/ops-kit/internal/redact"
@@ -82,8 +83,8 @@ type RepoScan struct {
 	Findings []Finding
 	// Gone lists the paths (slash-separated, relative to the root) that were listed but no
 	// longer existed when read, so they were not scanned: a temporary file an editor or a build
-	// deleted mid-scan, or a tracked file removed from the working tree. Every other read error
-	// fails the scan.
+	// deleted mid-scan, a tracked file removed from the working tree, or one whose parent folder
+	// was replaced by a file. Every other read error fails the scan.
 	Gone []string
 }
 
@@ -179,9 +180,7 @@ func scanFiles(root string, files []string, opts Options) (RepoScan, error) {
 		rel = filepath.ToSlash(rel)
 
 		raw, err := os.ReadFile(fullPath)
-		if errors.Is(err, fs.ErrNotExist) {
-			// Deleted after it was listed: nothing is left in the working tree to scan. Only this error is
-			// passed over; a file that exists but cannot be read still fails the scan.
+		if goneFromWorkingTree(err) {
 			scan.Gone = append(scan.Gone, rel)
 			continue
 		}
@@ -195,6 +194,15 @@ func scanFiles(root string, files []string, opts Options) (RepoScan, error) {
 		scan.Findings = append(scan.Findings, scanTextWithOptions(rel, string(raw), isEnvExample, opts)...)
 	}
 	return scan, nil
+}
+
+// goneFromWorkingTree reports whether a read error means the listed path is no longer in the
+// working tree, so nothing of it is left to scan: the file does not exist (fs.ErrNotExist), or
+// one of its parent folders was replaced by a file (ENOTDIR on Linux and macOS; Windows reports
+// that case as "path not found", which is already fs.ErrNotExist). Only these are passed over;
+// every other error, such as a file that exists but may not be read, fails the scan.
+func goneFromWorkingTree(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }
 
 func isBinary(data []byte) bool {

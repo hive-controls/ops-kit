@@ -103,6 +103,9 @@ func doctorExit(env *envelopeRun, rep doctor.Report, ci bool) int {
 		"see data.checks for the failing checks")
 }
 
+// maxGoneFilesListed bounds details.gone_files of the denylist.repo check.
+const maxGoneFilesListed = 20
+
 func buildDoctorRunner(repoRoot string, hasRepo bool, homeDir string, resolver paths.Resolver, secReg *secrets.Registry) *doctor.Runner {
 	adapters := defaultAdapters()
 	engine := syncer.NewEngine(adapters, resolver, syncer.NewFileLedgerStore())
@@ -505,13 +508,20 @@ func buildDoctorRunner(repoRoot string, hasRepo bool, homeDir string, resolver p
 				}
 				if len(scan.Gone) > 0 {
 					// A file deleted between git's listing and the read is not a finding, and not
-					// a failed check; say which files the privacy scan could not check.
+					// a failed check; say which files the privacy scan could not check. The list is
+					// bounded (a sparse checkout can leave thousands absent); the count is exact.
 					defer func() {
 						res.Message += fmt.Sprintf("; %d listed file(s) no longer existed when read and were not scanned", len(scan.Gone))
 						if res.Details == nil {
 							res.Details = map[string]any{}
 						}
-						res.Details["gone_files"] = scan.Gone
+						gone := append([]string(nil), scan.Gone...)
+						sort.Strings(gone)
+						if len(gone) > maxGoneFilesListed {
+							res.Details["gone_count"] = len(gone)
+							gone = gone[:maxGoneFilesListed]
+						}
+						res.Details["gone_files"] = gone
 					}()
 				}
 				findings := scan.Findings
