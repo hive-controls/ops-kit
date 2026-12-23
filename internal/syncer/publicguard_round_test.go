@@ -150,13 +150,17 @@ func (f *pubFixture) checkMachineRefused(opts syncer.Options) syncer.PlanItem {
 // inside through a link) was not judged and a private machine skill was published. It is decided by
 // the file system's identity now. Relies on: links (a junction on Windows, a symbolic link
 // elsewhere), 8.3 short names (Windows; skipped where the volume makes none), case-insensitive
-// lookup (asked with caseInsensitive; skipped where names are case-sensitive).
+// lookup (asked with caseInsensitive; skipped where names are case-sensitive). A root that is a
+// symbolic link never reaches the guard: TestPublicGuardSymlinkRootStopsTheSync.
 func TestPublicGuardHomeInsideByIdentity(t *testing.T) {
 	cases := []struct {
 		name  string
 		setup func(t *testing.T, f *pubFixture) syncer.Options
 	}{
-		{"root-through-link", func(t *testing.T, f *pubFixture) syncer.Options {
+		{"root-through-junction", func(t *testing.T, f *pubFixture) syncer.Options {
+			if runtime.GOOS != "windows" {
+				t.Skip("junctions exist only on Windows; elsewhere a linked root is a symbolic link")
+			}
 			link := filepath.Join(t.TempDir(), "root-link")
 			makeDirLink(t, link, f.repo)
 			opts := f.homeOpts(f.repo)
@@ -203,6 +207,35 @@ func TestPublicGuardHomeInsideByIdentity(t *testing.T) {
 				t.Errorf("reason does not say it is a machine file inside the repository: %s", it.Reason)
 			}
 		})
+	}
+}
+
+// TestPublicGuardSymlinkRootStopsTheSync: a repository root given through a symbolic link is refused
+// by the engine while it loads the repository's own skills (the path check refuses a symbolic-link
+// root), before any adapter plans and before the guard runs: plan and sync both fail with that error,
+// nothing private is written into the repository and nothing is staged. Relies on: symbolic links
+// (skipped where this account may not make one, such as Windows without the privilege).
+func TestPublicGuardSymlinkRootStopsTheSync(t *testing.T) {
+	f := newPubFixture(t, "claude")
+	f.opskit(true, "")
+	f.machineSkill()
+	link := filepath.Join(t.TempDir(), "root-link")
+	if err := os.Symlink(f.repo, link); err != nil {
+		t.Skipf("this account may not make a symbolic link: %v", err)
+	}
+	opts := f.homeOpts(f.repo)
+	opts.RepoRoot = link
+	if _, err := f.engine(claude.New()).Plan(context.Background(), opts); err == nil || !strings.Contains(err.Error(), "refusing symlink root") {
+		t.Fatalf("plan: %v, want the symbolic-link root refused", err)
+	}
+	if _, err := f.engine(claude.New()).Apply(context.Background(), opts); err == nil || !strings.Contains(err.Error(), "refusing symlink root") {
+		t.Fatalf("sync: %v, want the symbolic-link root refused", err)
+	}
+	if _, err := os.Lstat(filepath.Join(f.repo, ".claude", "skills", "private-machine")); !os.IsNotExist(err) {
+		t.Fatalf("the private machine skill's folder exists in the repository (%v)", err)
+	}
+	if hits := f.stagedPrivate("private-machine"); len(hits) > 0 {
+		t.Fatalf("`git add -A` stages private text: %v", hits)
 	}
 }
 
@@ -384,9 +417,10 @@ func TestPublicGuardMachineLockInsideTheRepository(t *testing.T) {
 	}
 }
 
-// unreadable takes away the right to list dir (and, on Linux and macOS, to look up a name in it)
-// until the test ends: chmod elsewhere, a deny rule (icacls, by its full path) on Windows. The case
-// cannot run as root, which every right is granted to.
+// unreadable takes away only the right to list dir until the test ends: a deny rule for listing
+// (icacls, by its full path) on Windows; elsewhere mode 0333, which drops the read bits and keeps
+// search, so a name in dir can still be looked up (without search, the adapter's own stat fails
+// before the guard runs). The case cannot run as root, which every right is granted to.
 func unreadable(t *testing.T, dir string) (restore func()) {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -402,7 +436,7 @@ func unreadable(t *testing.T, dir string) (restore func()) {
 		if os.Geteuid() == 0 {
 			t.Skip("root may read every folder")
 		}
-		if err := os.Chmod(dir, 0); err != nil {
+		if err := os.Chmod(dir, 0o333); err != nil {
 			t.Fatal(err)
 		}
 		restore = func() { _ = os.Chmod(dir, 0o755) }
@@ -416,7 +450,8 @@ func unreadable(t *testing.T, dir string) (restore func()) {
 
 // TestPublicGuardUnreadableFolder: a folder on the way to a private target that opskit may not read
 // was reported as a name to rename. It is refused, in plan and in sync, naming the folder, with a fix
-// about its permissions. Relies on: folder permissions (chmod; an icacls deny rule on Windows).
+// about its permissions. Relies on: folder permissions (chmod 0333, listing only; an icacls deny
+// rule for listing on Windows).
 func TestPublicGuardUnreadableFolder(t *testing.T) {
 	f := newPubFixture(t, "claude")
 	f.opskit(true, "")
