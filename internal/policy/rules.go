@@ -54,10 +54,6 @@ func isSettingsLocalPath(p string) bool {
 	return base == "settings.local.json"
 }
 
-func isSecretTarget(baseDir, candidate string, extraSecrets []string) bool {
-	return isSecretTargetMemo(nil, baseDir, candidate, extraSecrets, paths.DefaultTimeout)
-}
-
 // isSecretTargetMemo is whether candidate is a secret file, its lookups kept in m and bounded by timeout from now (the
 // decision's own time limit, scan.timeout).
 func isSecretTargetMemo(m *paths.Memo, baseDir, candidate string, extraSecrets []string, timeout time.Duration) bool {

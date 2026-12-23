@@ -37,7 +37,7 @@ func TestGlobNeverListsTheNetwork(t *testing.T) {
 	}
 	for _, w := range words {
 		l0, k0 := len(listed), len(looked())
-		got := s.expand(".", w)
+		got := s.expand(dir, w)
 		mine, lookups := listed[l0:], looked()[k0:]
 		if len(got) != 1 || got[0] != w || len(mine) != 0 {
 			t.Errorf("%s: %q, listed %q", w, got, mine)
@@ -54,15 +54,21 @@ func TestGlobNeverListsTheNetwork(t *testing.T) {
 }
 
 // TestBraceExpansionStopsAtItsWork: a word full of braces and commas (JSON text, or many groups) is expanded within
-// braceWork characters scanned and 64 names, however many alternatives its groups multiply to: counted, not timed.
+// braceWork characters scanned and 64 names, however many alternatives its groups multiply to: counted, not timed. The
+// first word returns in milliseconds even with no bound, scanning ten times braceWork, so a bound that is gone is
+// reported by its count before the words that would never return without one.
 func TestBraceExpansionStopsAtItsWork(t *testing.T) {
 	json := "[" + strings.Repeat(`{"id": 1, "tags": ["x", "y"]},`, 22) + "{}]"
-	for _, w := range []string{json, strings.Repeat("{a,b}", 40), strings.Repeat("{a,b,{c,d}}", 30)} {
+	for i, w := range []string{strings.Repeat("{a,b}", 16), json, strings.Repeat("{a,b}", 40), strings.Repeat("{a,b,{c,d}}", 30)} {
 		work := braceWork
 		out := expandBracesWork(w, 64, &work)
 		// The last step that finds the work spent is charged too: one word's length past the bound at most.
 		if spent := braceWork - work; len(out) == 0 || len(out) > 64 || spent > braceWork+len(w)+1 {
-			t.Errorf("%.30s: %d names, scanned %d characters, want 1 to 64 names within %d", w, len(out), spent, braceWork+len(w)+1)
+			report := t.Errorf
+			if i == 0 {
+				report = t.Fatalf // the later words would not return
+			}
+			report("%.30s: %d names, scanned %d characters, want 1 to 64 names within %d", w, len(out), spent, braceWork+len(w)+1)
 		}
 	}
 }

@@ -41,7 +41,7 @@ func TestSecretTargetThroughALinkToANetworkPath(t *testing.T) {
 		t.Skipf("cannot create a symbolic link here: %v", err)
 	}
 	looked := recordLookups(t)
-	hit := isSecretTarget(base, "innocent.txt", nil)
+	hit := isSecretTargetMemo(nil, base, "innocent.txt", nil, testAnalysisTimeout)
 	// The link's name is innocent; its target is not looked up but is read by name.
 	if seen := looked(); !lookedAt(seen, "innocent.txt") {
 		t.Errorf("the link itself was not looked at (lookups %q): the check below sees nothing", seen)
@@ -51,7 +51,7 @@ func TestSecretTargetThroughALinkToANetworkPath(t *testing.T) {
 	if !hit {
 		t.Errorf("a link to a network .env was not reported by the name its target gives")
 	}
-	if !isSecretTarget(base, target, nil) {
+	if !isSecretTargetMemo(nil, base, target, nil, testAnalysisTimeout) {
 		t.Errorf("the secret name %q on a network path was not reported", target)
 	}
 }

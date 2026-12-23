@@ -17,8 +17,7 @@ const spentAnalysisTimeout = -time.Second
 
 // The policy floor's analysis-budget time limit decides nothing in a test about decisions (testAnalysisTimeout), so its
 // own refusal is tested here, without the clock deciding: a limit spent before the call is read refuses the call with
-// analysis-budget (led by secret-file-access: the secret checks have the same limit, and past it a path counts as
-// secret), never allows it, on the plain path (no trust file) and on both phone-approval paths (no rule
+// analysis-budget, never allows it, on the plain path (no trust file) and on both phone-approval paths (no rule
 // listed, armed), and the three refusals agree as the differential requires: the same refusal, its one phone-approval
 // line aside, and nothing offered (analysis-budget is on the never list). With a limit no test reaches, the same call
 // is allowed, byte for byte the same on all three.
@@ -52,9 +51,13 @@ func TestSpentAnalysisTimeRefusesOnEveryPath(t *testing.T) {
 			m.budget = d
 		}
 	}
+	// Each command writes a path the guard judges and no secret check reads (mkdir is no secret reader in either
+	// dialect), so past the limit analysis-budget is the call's only finding: the never list, not a permanent rule, is
+	// what keeps it from being offered. A path a secret check reads counts as secret past the same limit, and that
+	// permanent finding would lead (TestMainResolverHasTheDecisionsTimeLimit, internal/policy).
 	for _, c := range []struct{ mode, text string }{
-		{"powershell", "Remove-Item build/old.txt"}, // the measured shell: the armed machine runs its offering path
-		{"bash", "rm -f build/old.txt"},
+		{"powershell", "mkdir build/x"}, // the measured shell: the armed machine runs its offering path
+		{"bash", "mkdir -p build/x"},
 	} {
 		where := c.mode + " " + c.text
 
@@ -70,14 +73,12 @@ func TestSpentAnalysisTimeRefusesOnEveryPath(t *testing.T) {
 			}
 		}
 
-		// Past the limit: refused on every machine, the refusals agreeing. The secret-file checks have the same limit,
-		// and past it the path counts as secret, a permanent finding that leads the refusal; the analysis-budget
-		// finding is the other one (Rederive below reads the findings themselves).
+		// Past the limit: refused with analysis-budget on every machine, the refusals agreeing.
 		setBudget(spentAnalysisTimeout)
 		code0, out0 = none.run(c.mode, c.text)
 		d0, r0, rest0 := netReason(t, out0)
-		if d0 != "deny" || !strings.HasPrefix(r0, "[secret-file-access] ") || !strings.Contains(r0, "(+1 more finding)") || strings.Contains(r0, "phone approval") {
-			t.Fatalf("%s: past the limit, with no trust file, want the refusal led by the path counted as secret, with one more finding, got %s", where, out0)
+		if d0 != "deny" || !strings.HasPrefix(r0, "[analysis-budget] ") || !strings.Contains(r0, "too long") || strings.Contains(r0, "phone approval") {
+			t.Fatalf("%s: past the limit, with no trust file, want the analysis-budget refusal for taking too long, got %s", where, out0)
 		}
 		for _, m := range machines[1:] {
 			code, out := m.run(c.mode, c.text)
