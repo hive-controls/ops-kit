@@ -52,9 +52,9 @@ func TestSpentAnalysisTimeRefusesOnEveryPath(t *testing.T) {
 		}
 	}
 	// Each command writes a path the guard judges and no secret check reads (mkdir is no secret reader in either
-	// dialect), so past the limit analysis-budget is the call's only finding: the never list, not a permanent rule, is
-	// what keeps it from being offered. A path a secret check reads counts as secret past the same limit, and that
-	// permanent finding would lead (TestMainResolverHasTheDecisionsTimeLimit, internal/policy).
+	// dialect), so past the limit analysis-budget is the call's only finding: its own rule, not a secret finding's
+	// permanent one, is what keeps it from being offered. A path a secret check reads counts as secret past the same
+	// limit, and that permanent finding would lead (TestMainResolverHasTheDecisionsTimeLimit, internal/policy).
 	for _, c := range []struct{ mode, text string }{
 		{"powershell", "mkdir build/x"}, // the measured shell: the armed machine runs its offering path
 		{"bash", "mkdir -p build/x"},
