@@ -73,15 +73,26 @@ func TestFollowConsoleHostHelper(t *testing.T) {
 	}
 	ctx, cancel := FollowConsoleHost(context.Background())
 	defer cancel()
-	if err := os.WriteFile(filepath.Join(dir, "ready"), []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+	if err := publishFile(filepath.Join(dir, "ready"), []byte(strconv.Itoa(os.Getpid()))); err != nil {
 		t.Fatal(err)
 	}
 	select {
 	case <-ctx.Done():
 		_ = os.WriteFile(filepath.Join(dir, "done"), nil, 0o600)
-	case <-time.After(60 * time.Second):
-		t.Fatal("context did not end after the console host exited")
+	case <-time.After(hangGuard):
+		t.Fatalf("the context hung: it did not end in %s after the console host exited", hangGuard)
 	}
+}
+
+// publishFile makes p appear with all of data at once: it writes a file beside p and renames it to p. The test reads p
+// as soon as it exists, and os.WriteFile creates the file before it writes to it, so a read between the two would see
+// it empty.
+func publishFile(p string, data []byte) error {
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, p)
 }
 
 // TestFollowConsoleHostWithoutHost checks that a daemon not started by the
