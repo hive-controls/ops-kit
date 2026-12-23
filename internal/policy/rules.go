@@ -607,9 +607,6 @@ func isInlineSecretTarget(m *paths.Memo, baseDir, candidate string, extraSecrets
 	if matchesExtraSecret(candidate, extraSecrets) {
 		return true
 	}
-	if isExemptEnvTemplate(baseDir, candidate, timeout) {
-		return false
-	}
 	return paths.IsSecretPathResolvedWithin(m, baseDir, candidate, timeout)
 }
 
