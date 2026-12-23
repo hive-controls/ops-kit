@@ -192,6 +192,9 @@ func runSync(args []string, stdout, stderr io.Writer) (code int) {
 	}
 	if *jsonOut {
 		env.payload(kindSyncApply, res)
+	} else if res.Refused > 0 {
+		fmt.Fprintf(stdout, "sync not complete: applied=%d healed=%d skipped=%d protected=%d pruned=%d refused=%d\n",
+			res.Applied, res.Healed, res.Skipped, res.Protected, res.Pruned, res.Refused)
 	} else {
 		fmt.Fprintf(stdout, "sync complete: applied=%d healed=%d skipped=%d protected=%d pruned=%d\n",
 			res.Applied, res.Healed, res.Skipped, res.Protected, res.Pruned)

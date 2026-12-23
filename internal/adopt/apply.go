@@ -1264,6 +1264,7 @@ func runStage2Finalization(ctx context.Context, opts ApplyOptions, plan Plan, da
 		return rep, nil
 	}
 	rep.Stage2Ran = true
+	refused := ""
 	resolver := opts.Resolver
 	if resolver.GOOS == "" && resolver.HomeDir == nil {
 		resolver = paths.Default()
@@ -1282,15 +1283,18 @@ func runStage2Finalization(ctx context.Context, opts ApplyOptions, plan Plan, da
 			return rep, nil
 		}
 		if lines := syncer.RefusalLines(res.Items); len(lines) > 0 {
-			rep.Stage2Error = fmt.Sprintf("Stage 2 sync refused %d target(s) (Stage 1 committed; the rest was synced): %s", len(lines), strings.Join(lines, "; "))
-			return rep, nil
+			// A refusal is reported, and git-gate is still installed: the gate guards the rest.
+			refused = fmt.Sprintf("Stage 2 sync refused %d target(s) (Stage 1 committed; the rest was synced): %s", len(lines), strings.Join(lines, "; "))
 		}
+	}
+	report := func(msg string) (ApplyReport, error) {
+		rep.Stage2Error = strings.TrimPrefix(refused+"; "+msg, "; ")
+		return rep, nil
 	}
 	if opts.RunGitGate && opts.Scope != ScopeMachine && plan.RepoRoot != "" {
 		if opts.TrustHooks && !pinnedHooks && dataDir != "" {
 			if terr := pinRepoTrustedHooks(dataDir, plan.RepoRoot); terr != nil {
-				rep.Stage2Error = fmt.Sprintf("Stage 2 trusted-hooks pin failed: %v", terr)
-				return rep, nil
+				return report(fmt.Sprintf("Stage 2 trusted-hooks pin failed: %v", terr))
 			}
 		}
 		backupDir := ""
@@ -1298,10 +1302,10 @@ func runStage2Finalization(ctx context.Context, opts ApplyOptions, plan Plan, da
 			backupDir = filepath.Join(dataDir, "backups")
 		}
 		if _, err := gitgate.InstallWithOptions(plan.RepoRoot, "opskit", gitgate.InstallOptions{BackupDir: backupDir}); err != nil {
-			rep.Stage2Error = fmt.Sprintf("Stage 2 git-gate install failed (Stage 1 committed): %v", err)
-			return rep, nil
+			return report(fmt.Sprintf("Stage 2 git-gate install failed (Stage 1 committed): %v", err))
 		}
 	}
+	rep.Stage2Error = refused
 	return rep, nil
 }
 

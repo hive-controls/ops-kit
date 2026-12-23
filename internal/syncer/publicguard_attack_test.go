@@ -90,8 +90,44 @@ func TestPublicGuardEndMarkerRuleNeverReachesAFile(t *testing.T) {
 	if strings.Contains(f.read("AGENTS.md"), privateText) {
 		t.Fatalf("private text reached the tracked AGENTS.md of a public repository:\n%s", f.read("AGENTS.md"))
 	}
-	if err == nil || !strings.Contains(err.Error(), "private-a.md") || !strings.Contains(err.Error(), harness.RuleEndMarker) {
-		t.Fatalf("want an error naming private-a.md and %s, got %v", harness.RuleEndMarker, err)
+	if err == nil || !strings.Contains(err.Error(), "rule rules/private-a.md from the overlay") || !strings.Contains(err.Error(), harness.RuleEndMarker) {
+		t.Fatalf("want an error naming rules/private-a.md and %s, got %v", harness.RuleEndMarker, err)
+	}
+	if strings.Contains(err.Error(), f.ov) || strings.Contains(err.Error(), filepath.ToSlash(f.ov)) {
+		t.Fatalf("the error names an absolute path: %v", err)
+	}
+}
+
+// TestEndMarkerOnlyInSplicedText: only text spliced into opskit's marked block is checked for its
+// end marker. With projection: local the rules go to whole local files, and an included file's
+// own text is never spliced, so an AGENTS.md that still holds an old opskit block can be included:
+// sync works, and the old block is pruned from AGENTS.md. Relies on no file system behavior.
+func TestEndMarkerOnlyInSplicedText(t *testing.T) {
+	ctx := context.Background()
+	f := newPubFixture(t, "claude")
+	f.opskit(false, "")
+	f.writeAt(f.repo, "AGENTS.md", "# Contributors\n")
+	if _, err := f.engine(claude.New()).Apply(ctx, f.opts(false)); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.read("AGENTS.md"), harness.RuleEndMarker) {
+		t.Fatalf("setup: no opskit block in AGENTS.md:\n%s", f.read("AGENTS.md"))
+	}
+	f.opskit(true, "projection: local\ninclude_instructions:\n  - AGENTS.md\n")
+	for i := 0; i < 2; i++ {
+		res, err := f.engine(claude.New()).Apply(ctx, f.opts(false))
+		if err != nil {
+			t.Fatalf("sync %d: %v", i+1, err)
+		}
+		if res.Refused != 0 {
+			t.Fatalf("sync %d refused:%s", i+1, rows(res.Items))
+		}
+	}
+	if got := f.read("AGENTS.md"); got != "# Contributors\n" {
+		t.Fatalf("the old block was not pruned from AGENTS.md:\n%s", got)
+	}
+	if got := f.read("CLAUDE.local.md"); !strings.Contains(got, "# Contributors") || strings.Contains(got, harness.RuleEndMarker) {
+		t.Fatalf("CLAUDE.local.md does not include the pruned AGENTS.md:\n%s", got)
 	}
 }
 
@@ -110,7 +146,7 @@ func TestRuleWithSpliceMarker(t *testing.T) {
 			eng := f.engine(claude.New())
 			_, err := eng.Apply(ctx, f.opts(false))
 			if marker == harness.RuleEndMarker {
-				if err == nil || !strings.Contains(err.Error(), "marker.md") || !strings.Contains(err.Error(), marker) || !strings.Contains(err.Error(), "reword") {
+				if err == nil || !strings.Contains(err.Error(), "rules/marker.md") || !strings.Contains(err.Error(), marker) || !strings.Contains(err.Error(), "reword") {
 					t.Fatalf("want a compile error naming marker.md, %s and what to change, got %v", marker, err)
 				}
 				if got := f.read("AGENTS.md"); got != "# Contributors\n" {
@@ -182,10 +218,11 @@ func TestPublicGuardNoGitYetIsPublished(t *testing.T) {
 	}
 }
 
-// TestPublicGuardJudgesTheRealPath: .claude is an untracked link to a tracked folder, so the lock
-// key looks untracked while the write lands in a tracked file. The guard judges the real path.
-// A repository root reached through a link is resolved too, so it causes no false refusal.
-func TestPublicGuardJudgesTheRealPath(t *testing.T) {
+// TestPublicGuardRefusesTextThroughALink: .claude is an untracked link to a tracked folder, so the
+// lock key looks untracked while the write would land in a tracked file. No private text goes
+// through a link in a public repository. Folder links are symbolic links on Linux and macOS and
+// junctions on Windows (makeDirLink).
+func TestPublicGuardRefusesTextThroughALink(t *testing.T) {
 	ctx := context.Background()
 	t.Run("linked-harness-folder", func(t *testing.T) {
 		f := newPubFixture(t, "claude")
@@ -206,6 +243,10 @@ func TestPublicGuardJudgesTheRealPath(t *testing.T) {
 			t.Fatalf("private skill written through the linked .claude folder into a tracked file:\n%s", got)
 		}
 	})
+	// The root itself through a link. On Linux and macOS the containment check refuses a symbolic
+	// link root before anything is planned, so sync fails and writes nothing. On Windows a junction
+	// root passes that check (it refuses only a symbolic link), the guard does not resolve the root,
+	// git runs in the same folder, and the file is written and kept out of git.
 	t.Run("root-through-link", func(t *testing.T) {
 		f := newPubFixture(t, "claude")
 		f.opskit(true, "")
@@ -215,6 +256,18 @@ func TestPublicGuardJudgesTheRealPath(t *testing.T) {
 		opts := f.opts(false)
 		opts.RepoRoot = linkRoot
 		res, err := f.engine(claude.New()).Apply(ctx, opts)
+		if runtime.GOOS != "windows" {
+			if err == nil || !strings.Contains(err.Error(), "symlink root") {
+				t.Fatalf("want the symbolic link root refused, got %v%s", err, rows(res.Items))
+			}
+			if strings.Contains(f.read("AGENTS.md"), privateText) {
+				t.Fatal("AGENTS.md written through a linked root")
+			}
+			if hits := f.stagedPrivate(); len(hits) > 0 {
+				t.Fatalf("`git add -A` stages private text: %v", hits)
+			}
+			return
+		}
 		if err != nil {
 			t.Fatalf("Apply: %v", err)
 		}
@@ -304,16 +357,6 @@ func TestPublicGuardSubfolderRoot(t *testing.T) {
 		}
 		f.writeAt(f.ov, "rules/private-a.md", privateRule("Overlay Rule"))
 		eng := f.engine(claude.New())
-		files, _ := eng.TrackedFiles(ctx, f.repo)
-		eng.TrackedFiles = func(context.Context, string) ([]string, error) {
-			var rel []string
-			for _, p := range files {
-				if r, ok := strings.CutPrefix(p, "pkg/"); ok {
-					rel = append(rel, r)
-				}
-			}
-			return rel, nil
-		}
 		opts := f.opts(false)
 		opts.RepoRoot = sub
 		plan, err := eng.Plan(ctx, opts)

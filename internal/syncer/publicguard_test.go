@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hive-controls/ops-kit/internal/harness"
 	"github.com/hive-controls/ops-kit/internal/harness/antigravity"
@@ -123,31 +124,19 @@ func (f *pubFixture) read(rel string) string {
 	return string(raw)
 }
 
-// engine is an engine whose guard reads git's index as listed once, now, by the fixture: no row
-// depends on the time bound of the real lookup (realGitEngine and the CLI test cover that path).
+// testGitTimeout lifts the bound of each git call in these tests: no row depends on how fast this
+// machine starts git (TestPublicGuardGitTimeoutRefuses proves the bound's own path with a fake).
+const testGitTimeout = 2 * time.Minute
+
+// engine is an engine whose guard asks the real git, with the bound lifted.
 func (f *pubFixture) engine(adapters ...harness.HarnessAdapter) *syncer.DefaultEngine {
 	f.t.Helper()
 	eng := f.realGitEngine(adapters...)
-	var files []string
-	var err error
-	if _, statErr := os.Lstat(filepath.Join(f.repo, ".git")); statErr != nil {
-		err = repos.ErrNoRepository
-	} else {
-		out, gitErr := exec.Command("git", "-C", f.repo, "ls-files", "--cached", "-z").Output()
-		if gitErr != nil {
-			f.t.Fatalf("git ls-files: %v", gitErr)
-		}
-		for _, p := range strings.Split(string(out), "\x00") {
-			if p != "" {
-				files = append(files, p)
-			}
-		}
-	}
-	eng.TrackedFiles = func(context.Context, string) ([]string, error) { return files, err }
+	eng.Git = repos.NewGit(testGitTimeout)
 	return eng
 }
 
-// realGitEngine is an engine whose guard asks git itself (repos.TrackedFiles).
+// realGitEngine is an engine whose guard asks git as opskit does (repos.DefaultGit, its bound included).
 func (f *pubFixture) realGitEngine(adapters ...harness.HarnessAdapter) *syncer.DefaultEngine {
 	return syncer.NewEngine(adapters, f.res, syncer.NewFileLedgerStore())
 }
@@ -416,9 +405,7 @@ func TestPublicGuardGitUnansweredRefuses(t *testing.T) {
 			f.writeAt(f.ov, "rules/private-a.md", privateRule("Overlay Rule"))
 		}
 		eng := f.engine(claude.New())
-		eng.TrackedFiles = func(context.Context, string) ([]string, error) {
-			return nil, errors.New("git did not answer: no answer within 5s")
-		}
+		eng.Git = &fakeGit{indexErr: errors.New("git did not answer: no answer within 5s")}
 		plan, err := eng.Plan(ctx, f.opts(false))
 		if err != nil {
 			t.Fatalf("Plan: %v", err)

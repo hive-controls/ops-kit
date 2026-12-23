@@ -28,9 +28,9 @@ type DefaultEngine struct {
 	resolver paths.Resolver
 	store    LedgerStore
 	Now      func() time.Time
-	// TrackedFiles lists the files git tracks under a repository root; the public-repo guard asks
-	// it. nil means repos.TrackedFiles.
-	TrackedFiles func(ctx context.Context, repoRoot string) ([]string, error)
+	// Git is how the public-repo guard asks git about a repository (its index and its ignore
+	// rules). nil means repos.DefaultGit().
+	Git repos.Git
 }
 
 // NewEngine constructs a DefaultEngine with injected adapters, path resolver, and ledger store.
@@ -73,6 +73,7 @@ type plannedContext struct {
 	repoLock           formats.KitLock
 	machineLock        formats.KitLock
 	allAdapters        map[string]harness.HarnessAdapter
+	guard              *publicGuard
 	repoExcludeEntries []string
 	repoSlug           string
 	dataDir            string
@@ -82,7 +83,7 @@ type plannedContext struct {
 // Plan compiles the IR bundle, queries active adapters, reconciles against repo and machine
 // kit.lock ledgers, and returns the 3-way sync plan without mutating disk.
 func (e *DefaultEngine) Plan(ctx context.Context, opts Options) (PlanResult, error) {
-	pc, err := e.planInternal(ctx, opts)
+	pc, err := e.planInternal(ctx, opts, true)
 	if err != nil {
 		return PlanResult{}, err
 	}
@@ -93,7 +94,7 @@ func (e *DefaultEngine) Plan(ctx context.Context, opts Options) (PlanResult, err
 // public-repo .git/info/exclude blocks. When DryRun or Check is set, no files or ledgers
 // are modified.
 func (e *DefaultEngine) Apply(ctx context.Context, opts Options) (ApplyResult, error) {
-	pc, err := e.planInternal(ctx, opts)
+	pc, err := e.planInternal(ctx, opts, opts.DryRun || opts.Check)
 	if err != nil {
 		return ApplyResult{}, err
 	}
@@ -122,6 +123,20 @@ func (e *DefaultEngine) Apply(ctx context.Context, opts Options) (ApplyResult, e
 			}
 		}
 		return res, nil
+	}
+
+	// The exclude block goes on disk before any file: no file opskit writes is ever outside it.
+	// Then git, with the block in place, says which private targets it keeps out.
+	if pc.wantRepo && shouldManageRepoExcludes(pc.bundle.Opskit) {
+		if _, err := EnsureRepoExcludes(pc.target.RepoRoot, pc.repoExcludeEntries, shouldExcludeLocalAuthored(pc.bundle.Opskit), false); err != nil {
+			return res, fmt.Errorf("update git info/exclude: %w", err)
+		}
+		refusals := pc.guard.confirm()
+		for i := range res.Items {
+			if r, ok := refusals[res.Items[i].LockKey]; ok && res.Items[i].Scope == harness.ScopeRepo {
+				res.Items[i] = r
+			}
+		}
 	}
 
 	nowFn := e.Now
@@ -249,14 +264,8 @@ func (e *DefaultEngine) Apply(ctx context.Context, opts Options) (ApplyResult, e
 		}
 	}
 
-	if pc.wantRepo && ((fatalErr == nil && casErr == nil) || repoMutated) {
-		var err error
-		if shouldManageRepoExcludes(pc.bundle.Opskit) {
-			_, err = EnsureRepoExcludes(pc.target.RepoRoot, pc.repoExcludeEntries, shouldExcludeLocalAuthored(pc.bundle.Opskit), false)
-		} else {
-			_, err = cleanupRepoExcludeBlock(pc.target.RepoRoot, false)
-		}
-		if err != nil {
+	if pc.wantRepo && !shouldManageRepoExcludes(pc.bundle.Opskit) && ((fatalErr == nil && casErr == nil) || repoMutated) {
+		if _, err := cleanupRepoExcludeBlock(pc.target.RepoRoot, false); err != nil {
 			if fatalErr == nil && casErr == nil {
 				return res, fmt.Errorf("update git info/exclude: %w", err)
 			}
@@ -285,7 +294,9 @@ func (e *DefaultEngine) Apply(ctx context.Context, opts Options) (ApplyResult, e
 	return res, nil
 }
 
-func (e *DefaultEngine) planInternal(ctx context.Context, opts Options) (*plannedContext, error) {
+// planInternal builds the plan. predict: nothing is written after it (Plan, --dry-run, --check),
+// so the public-repo guard asks git's ignore rules now; Apply asks them after writing the block.
+func (e *DefaultEngine) planInternal(ctx context.Context, opts Options, predict bool) (*plannedContext, error) {
 	if opts.RepoOnly && opts.MachineOnly {
 		return nil, fmt.Errorf("sync options invalid: RepoOnly and MachineOnly are mutually exclusive")
 	}
@@ -472,17 +483,6 @@ func (e *DefaultEngine) planInternal(ctx context.Context, opts Options) (*planne
 
 	// Classify deduplicated changes using 3-way heal-vs-protect logic, after the public-repo guard:
 	// a refusal wins over every other decision, --force included.
-	lister := e.TrackedFiles
-	if lister == nil {
-		lister = repos.TrackedFiles
-	}
-	var plannedRepoKeys []string
-	for k := range dedupChanges {
-		if k.scope == harness.ScopeRepo {
-			plannedRepoKeys = append(plannedRepoKeys, k.lockKey)
-		}
-	}
-	guard := newPublicGuard(ctx, bundle, target, allAdapters, lister, plannedRepoKeys)
 	items := make([]PlanItem, 0, len(dedupChanges))
 	protected := 0
 	refused := 0
@@ -499,6 +499,12 @@ func (e *DefaultEngine) planInternal(ctx context.Context, opts Options) (*planne
 		}
 		return orderedKeys[i].lockKey < orderedKeys[j].lockKey
 	})
+	guard := newPublicGuard(ctx, bundle, target, allAdapters, e.Git)
+	ordered := make([]harness.PlannedChange, len(orderedKeys))
+	for i, k := range orderedKeys {
+		ordered[i] = dedupChanges[k]
+	}
+	refusals := guard.judge(ordered, predict)
 
 	for _, k := range orderedKeys {
 		ch := dedupChanges[k]
@@ -510,7 +516,7 @@ func (e *DefaultEngine) planInternal(ctx context.Context, opts Options) (*planne
 			ledger = machineLock
 		}
 
-		if item, ok := guard.refusal(ch); ok {
+		if item, ok := refusals[ch.LockKey]; ok && ch.Scope == harness.ScopeRepo {
 			refused++
 			items = append(items, item)
 			continue
@@ -715,6 +721,7 @@ func (e *DefaultEngine) planInternal(ctx context.Context, opts Options) (*planne
 		repoLock:           repoLock,
 		machineLock:        machineLock,
 		allAdapters:        allAdapters,
+		guard:              guard,
 		repoExcludeEntries: repoExcludeEntries,
 		repoSlug:           repoSlug,
 		dataDir:            dataDir,
@@ -1060,7 +1067,7 @@ func compileIRBundle(ctx context.Context, resolver paths.Resolver, repoRoot stri
 	if wantRepo {
 		repoMCPs = filterEnabledMCPs(opskitCfg.MCPs)
 	}
-	if err := rejectRuleEndMarker(machineRules, rules, includeInstructions); err != nil {
+	if err := rejectRuleEndMarker(machineRules, rules, includeInstructions, harness.UsePublicOverrideRules(harness.IRBundle{Opskit: opskitCfg}), repoSlug); err != nil {
 		return harness.IRBundle{}, "", err
 	}
 
@@ -1080,28 +1087,45 @@ func compileIRBundle(ctx context.Context, resolver paths.Resolver, repoRoot stri
 	}, repoSlug, nil
 }
 
-// rejectRuleEndMarker refuses a rule or include_instructions file that holds the end marker of
-// opskit's block in shared rules files. The splice ends the block at the first end marker, so the
-// next sync would see only part of its block and a removal would leave rule text behind.
-func rejectRuleEndMarker(machineRules, rules []harness.RuleDoc, includes []harness.IncludedInstruction) error {
+// rejectRuleEndMarker refuses text that would be spliced into opskit's marked block of a shared
+// rules file and holds the block's end marker. The splice ends the block at the first end marker,
+// so the next sync would see only part of its block and a removal would leave rule text behind.
+// Spliced are the machine rules (Hermes's SOUL.md) and, unless the repository's rules go to whole
+// local files (override), the repo rules and the include paths listed in AGENTS.md. A whole-file
+// target and an include's own text are never spliced, so they are not checked.
+func rejectRuleEndMarker(machineRules, rules []harness.RuleDoc, includes []harness.IncludedInstruction, override bool, repoSlug string) error {
 	const fix = "reword or remove that line (for example, write \"the opskit end marker\"), then run opskit sync again"
-	for _, group := range [][]harness.RuleDoc{machineRules, rules} {
+	groups := [][]harness.RuleDoc{machineRules}
+	if !override {
+		groups = append(groups, rules)
+	}
+	for _, group := range groups {
 		for _, r := range group {
 			if strings.Contains(r.Content, harness.RuleEndMarker) {
-				name := r.SourcePath
-				if name == "" {
-					name = r.Name
-				}
-				return fmt.Errorf("rule %s from %s contains %s, the line that ends opskit's block in shared rules files; %s", name, originLabel(r.Origin), harness.RuleEndMarker, fix)
+				return fmt.Errorf("rule %s from %s contains %s, the line that ends opskit's block in shared rules files; %s", ruleDisplayName(r, repoSlug), originLabel(r.Origin), harness.RuleEndMarker, fix)
 			}
 		}
 	}
 	for _, inc := range includes {
-		if strings.Contains(inc.Content, harness.RuleEndMarker) {
-			return fmt.Errorf("include_instructions file %s contains %s, the line that ends opskit's block in shared rules files; %s", paths.NormalizeLockKey(inc.RelPath), harness.RuleEndMarker, fix)
+		if !override && strings.Contains(inc.RelPath, harness.RuleEndMarker) {
+			return fmt.Errorf("an include_instructions path contains %s, the line that ends opskit's block in shared rules files; rename that file, then run opskit sync again", harness.RuleEndMarker)
 		}
 	}
 	return nil
+}
+
+// ruleDisplayName names a rule by where it lives, relative to its source and never absolute:
+// a repository's local rule by its path, an overlay rule as rules/<file> (or repos/<slug>/rules/<file>).
+func ruleDisplayName(r harness.RuleDoc, repoSlug string) string {
+	switch {
+	case r.SourcePath != "":
+		return r.SourcePath
+	case r.Origin == harness.OriginOverlay && strings.HasPrefix(r.Name, "overlay-repo-"):
+		return "repos/" + repoSlug + "/rules/" + strings.TrimPrefix(r.Name, "overlay-repo-")
+	case r.Origin == harness.OriginOverlay:
+		return "rules/" + strings.TrimPrefix(r.Name, "overlay-")
+	}
+	return r.Name
 }
 
 // ConfiguredExtras holds resolved pack rules/skills/agents and user-declared external skills.

@@ -18,6 +18,7 @@ import (
 	"github.com/hive-controls/ops-kit/internal/harness/opencode"
 	"github.com/hive-controls/ops-kit/internal/harness/t3"
 	"github.com/hive-controls/ops-kit/internal/paths"
+	"github.com/hive-controls/ops-kit/internal/repos"
 )
 
 // probeGuard is a guard for a public repository at a temporary root that git lists only
@@ -31,8 +32,22 @@ func probeGuard(t *testing.T, b harness.IRBundle, adapters ...harness.HarnessAda
 		byName[a.Name()] = a
 	}
 	b.Opskit.PublicRepo = true
-	lister := func(context.Context, string) ([]string, error) { return []string{".opskit.yaml"}, nil }
-	return newPublicGuard(context.Background(), b, target, byName, lister, nil), target
+	return newPublicGuard(context.Background(), b, target, byName, probeGit{}), target
+}
+
+// probeGit is a git whose index holds only .opskit.yaml and whose ignore rules match nothing.
+type probeGit struct{}
+
+func (probeGit) Index(context.Context, string) ([]repos.IndexEntry, error) {
+	return []repos.IndexEntry{{Path: ".opskit.yaml"}}, nil
+}
+
+func (probeGit) CheckIgnore(_ context.Context, _ string, rels []string) (map[string]repos.IgnoreMatch, error) {
+	out := map[string]repos.IgnoreMatch{}
+	for _, r := range rels {
+		out[r] = repos.IgnoreMatch{}
+	}
+	return out, nil
 }
 
 // TestPublicGuardEmptyOriginIsPrivate: a document no source stamped (Origin "") is private, so a

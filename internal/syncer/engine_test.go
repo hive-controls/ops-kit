@@ -1435,7 +1435,7 @@ packs:
 	// Without one, the private config-folder pack would be refused (nothing keeps it out of git).
 	writeGitSkeleton(t, filepath.Join(repoDir, ".git"))
 	eng := syncer.NewEngine([]harness.HarnessAdapter{claude.New()}, resolver, syncer.NewFileLedgerStore())
-	eng.TrackedFiles = func(context.Context, string) ([]string, error) { return nil, nil }
+	eng.Git = &fakeGit{}
 	if _, err := eng.Apply(ctx, syncer.Options{RepoRoot: repoDir, HomeDir: homeDir}); err != nil {
 		t.Fatalf("Apply with packs & external_skills: %v", err)
 	}
@@ -1605,7 +1605,7 @@ mcps:
 	// Without one, the overlay and local content would be refused (nothing keeps it out of git).
 	writeGitSkeleton(t, filepath.Join(repoDir, ".git"))
 	eng := syncer.NewEngine(adapters, resolver, syncer.NewFileLedgerStore())
-	eng.TrackedFiles = func(context.Context, string) ([]string, error) { return nil, nil }
+	eng.Git = &fakeGit{}
 	if _, err := eng.Apply(ctx, syncer.Options{RepoRoot: repoDir, HomeDir: homeDir}); err != nil {
 		t.Fatalf("Apply across all adapters + overlays + local-skills: %v", err)
 	}

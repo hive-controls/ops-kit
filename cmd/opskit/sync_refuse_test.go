@@ -122,6 +122,9 @@ func TestSyncRefusesPrivateTextIntoTrackedPublicFile(t *testing.T) {
 			t.Fatalf("stderr lacks %q:\n%s", want, errOut.String())
 		}
 	}
+	if !strings.Contains(out.String(), "refused=1") || strings.Contains(out.String(), "sync complete") {
+		t.Fatalf("the summary must name the refusal and not say sync complete:\n%s", out.String())
+	}
 	agentsUnchanged("sync")
 
 	// The one-step fix: list AGENTS.md under preserve_paths. sync then succeeds and the private
@@ -191,4 +194,39 @@ func TestFleetJoinPrintsRefusal(t *testing.T) {
 		}
 	}
 	f.agentsUnchanged("fleet join")
+}
+
+// TestFleetUpdateJSONReportsRefusal: fleet update syncs after updating. When that sync refuses,
+// --json reports sync_refused with the fix as its hint, not a bare command failure.
+func TestFleetUpdateJSONReportsRefusal(t *testing.T) {
+	f := newRefuseCLIFixture(t, false)
+	f.write(filepath.Join(f.cfgDir, "profile.yaml"), "version: 1\nharnesses:\n  claude:\n    enabled: true\n")
+	bare, _ := initBareCLIFleetRepo(t, "priv-fleet", map[string]string{
+		"fleet.yaml":       "version: 1\nname: priv-fleet\n",
+		"rules/private.md": "# Fleet Rule\n\n" + refuseSecret + "\n",
+	})
+	t.Chdir(f.repo)
+	var out, errOut bytes.Buffer
+	if code := run([]string{"fleet", "join", "--no-sync", bare}, &out, &errOut); code != 0 {
+		t.Fatalf("fleet join --no-sync = %d\n%s%s", code, out.String(), errOut.String())
+	}
+	out.Reset()
+	errOut.Reset()
+	if code := run([]string{"fleet", "update", "--json"}, &out, &errOut); code != 1 {
+		t.Fatalf("fleet update --json = %d, want 1\n%s%s", code, out.String(), errOut.String())
+	}
+	var env struct {
+		OK    bool `json:"ok"`
+		Error struct {
+			Code string `json:"code"`
+			Hint string `json:"hint"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &env); err != nil {
+		t.Fatalf("decode envelope: %v\n%s", err, out.String())
+	}
+	if env.OK || env.Error.Code != "sync_refused" || !strings.Contains(env.Error.Hint, "preserve_paths") {
+		t.Fatalf("fleet update --json envelope: %+v\n%s", env, out.String())
+	}
+	f.agentsUnchanged("fleet update")
 }
