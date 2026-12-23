@@ -68,6 +68,30 @@ type Memo struct {
 	misses int
 
 	defaults map[string][2]string // NewDefaultCanonicalizer's absolute working directory and home, by its argument
+
+	// The mount table, read once for the decision's Canonicalizers (mountTable). The read holds no lock of the
+	// Memo's: only walks on their own goroutines wait on it, never a walk from known answers alone (knownMounts).
+	mountsOnce  sync.Once
+	mountsKnown atomic.Bool
+	mounts      []mountEntry
+	mountsErr   error
+}
+
+// mountTable is the decision's mount table, read with read the first time a walk asks for it.
+func (m *Memo) mountTable(read func() ([]mountEntry, error)) ([]mountEntry, error) {
+	m.mountsOnce.Do(func() {
+		m.mounts, m.mountsErr = read()
+		m.mountsKnown.Store(true)
+	})
+	return m.mounts, m.mountsErr
+}
+
+// knownMounts is the mount table if it has been read, without waiting for a read under way.
+func (m *Memo) knownMounts() ([]mountEntry, error, bool) {
+	if !m.mountsKnown.Load() {
+		return nil, nil, false
+	}
+	return m.mounts, m.mountsErr, true
 }
 
 // NewMemo returns an empty Memo.
@@ -159,23 +183,28 @@ type Canonicalizer struct {
 
 	lookups atomic.Int64 // distinct lookups charged
 
-	// Caches: the mount table, touched only by the goroutine running a resolution (an abandoned one is never
-	// followed by another, because a call after the deadline answers before it starts one), and the lookups'
-	// answers, which may be shared by the Canonicalizers of one decision (Options.Memo).
-	mounts       []mountEntry
-	mountsErr    error
-	mountsLoaded bool
-	memo         *Memo
+	// The lookups' answers and the mount table, which may be shared by the Canonicalizers of one decision
+	// (Options.Memo).
+	memo *Memo
 
 	// memoOnly: the walk under way may use only answers already known (the memo's, the mount table once read), and
 	// makes no lookup; missed: it needed one that is not known, so it stopped and its answer is not used.
 	memoOnly, missed bool
 
-	// answers holds the Resolution of each path resolved before. The walk is a function of the path and of answers
-	// that do not change once known (the memo's, the mount table's), and a lookup is charged once, so the same path
-	// walked again gives the same Resolution: it is answered from here, after the deadline is checked as for any
+	// answers holds the Resolution of each path walked before, but a refusal by the lookup cap or the deadline. A
+	// walk is a function of the path, of the Canonicalizer's fixed working directory and home, and of the Memo's
+	// answers; an answer once in the Memo stays (every lookup's result is kept, an error too, and the mount table is
+	// read once), so the same path walked again finds the same answers and gives the same Resolution. What is not
+	// fixed is which answers the Memo holds: the decision's other Canonicalizers keep adding to it, so a walk the cap
+	// stopped could resolve when made again, and is not kept (keep). Read after the deadline is checked, as for any
 	// other path. Touched only on the caller's goroutine.
 	answers map[string]Resolution
+
+	// abandoned: a lookup of this Canonicalizer passed the deadline and was left running; every later call is refused
+	// before anything else is read, whatever the clock says. Touched only on the caller's goroutine.
+	abandoned bool
+	// goWalks counts the walks made on their own goroutine: what the inline walk and answers save shows in it.
+	goWalks int
 }
 
 type lstatMemo struct {
@@ -235,6 +264,9 @@ func (c *Canonicalizer) Canonicalize(p string) Resolution {
 		}
 		return c.keep(p, c.canon(p))
 	}
+	if c.abandoned {
+		return late("a lookup did not finish before the deadline")
+	}
 	if stuckLookups.Load() >= maxStuckLookups {
 		return late("lookups that passed their deadline are still stuck")
 	}
@@ -255,6 +287,7 @@ func (c *Canonicalizer) Canonicalize(p string) Resolution {
 		return c.keep(p, r)
 	}
 	c.missed = false
+	c.goWalks++
 	// state: 0 running, 1 finished in time, 2 abandoned.
 	var state atomic.Int32
 	done := make(chan Resolution, 1)
@@ -273,15 +306,19 @@ func (c *Canonicalizer) Canonicalize(p string) Resolution {
 	case <-t.C:
 		if state.CompareAndSwap(0, 2) {
 			stuckLookups.Add(1)
+			c.abandoned = true
 			return late("a lookup did not finish before the deadline")
 		}
 		return c.keep(p, <-done) // it finished as the timer fired
 	}
 }
 
-// keep records r as p's answer (answers) and returns it. An answer the deadline stopped is never read back: past the
-// deadline every call is refused before answers is read.
+// keep records r as p's answer (answers) and returns it, unless the lookup cap or the deadline refused it: those
+// depend on what the Memo holds and on the clock, which may yet change.
 func (c *Canonicalizer) keep(p string, r Resolution) Resolution {
+	if r.Reason == ReasonBudget || r.Reason == ReasonDeadline {
+		return r
+	}
 	if c.answers == nil {
 		c.answers = map[string]Resolution{}
 	}
@@ -385,28 +422,29 @@ func (c *Canonicalizer) remote(vol string) bool {
 }
 
 // onNetworkMount reports whether the absolute slash path p is at or under a mount where a lookup can wait on
-// another host or on a process that may never answer, reading the mount table the first time. An unreadable
-// table counts as a mount: nothing can be shown local.
+// another host or on a process that may never answer, reading the decision's mount table the first time. An
+// unreadable table counts as a mount: nothing can be shown local.
 func (c *Canonicalizer) onNetworkMount(p string) (string, bool) {
 	if c.win {
 		return "", false
 	}
-	if !c.mountsLoaded {
+	mounts, err, known := c.memo.knownMounts()
+	if !known {
 		if c.memoOnly {
 			c.missed = true
 			return "", true // stops the walk
 		}
-		c.mountsLoaded = true
-		if c.fs.mounts == nil {
-			c.mountsErr = errors.New("no mount table")
-		} else {
-			c.mounts, c.mountsErr = c.fs.mounts()
-		}
+		mounts, err = c.memo.mountTable(func() ([]mountEntry, error) {
+			if c.fs.mounts == nil {
+				return nil, errors.New("no mount table")
+			}
+			return c.fs.mounts()
+		})
 	}
-	if c.mountsErr != nil {
+	if err != nil {
 		return "the mount table could not be read, so no path can be shown local", true
 	}
-	if m, ok := underMount(p, c.mounts, c.goos == "darwin"); ok {
+	if m, ok := underMount(p, mounts, c.goos == "darwin"); ok {
 		return "under the " + m.fs + " mount at " + m.point, true
 	}
 	return "", false
