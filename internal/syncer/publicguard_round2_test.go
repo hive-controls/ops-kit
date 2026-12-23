@@ -101,8 +101,13 @@ func TestPublicGuardLinkedMachineFile(t *testing.T) {
 				if !ok {
 					t.Fatalf("%s is not refused: %s (%s)%s", tc.key, it.Action, it.Reason, rows(res.Items))
 				}
-				if !strings.Contains(it.Reason, tc.key+" on this machine is a symbolic link to "+tc.inRepo) ||
-					it.Fix != "this machine file is a link into the public repository: replace the link with a plain file, or take the private entries out of the profile; then run `opskit sync`." {
+				// The other way out names where the private entries are kept: the machine's MCP
+				// servers in profile.yaml, a machine skill in the overlay.
+				want := "replace the link with a plain file, or remove those MCP servers from the mcps: section of profile.yaml in opskit's config folder; then run `opskit sync`."
+				if tc.harness == "claude" {
+					want = "replace the link with a plain file, or remove those skills, rules or agents from the overlay; then run `opskit sync`."
+				}
+				if !strings.Contains(it.Reason, "; "+tc.key+" on this machine is a symbolic link to "+tc.inRepo+".") || strings.Contains(it.Reason, ") (") || it.Fix != want {
 					t.Errorf("the refusal is not about the link: %s (fix %q)", it.Reason, it.Fix)
 				}
 				if raw, _ := os.ReadFile(repoFile); !bytes.Equal(raw, []byte(tc.seed)) {
@@ -197,7 +202,7 @@ func TestPublicGuardTempRefusalsAreOneGroup(t *testing.T) {
 		f.writeAt(f.ov, "skills/"+n+"/SKILL.md", skillDoc(n))
 		f.writeAt(f.ov, "skills/"+n+"/references/deep/x.md", privateText+"\n")
 	}
-	eng := syncer.NewEngine([]harness.HarnessAdapter{antigravity.New(), claude.New(), codex.New(), gemini.New(), grok.New(), hermes.New(), kimi.New(), opencode.New(), t3.New()}, f.res, syncer.NewFileLedgerStore())
+	eng := f.engine(antigravity.New(), claude.New(), codex.New(), gemini.New(), grok.New(), hermes.New(), kimi.New(), opencode.New(), t3.New())
 	res, err := eng.Apply(context.Background(), f.homeOpts(f.repo))
 	if err != nil {
 		t.Fatalf("Apply: %v", err)

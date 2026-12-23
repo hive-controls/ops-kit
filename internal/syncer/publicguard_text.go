@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/hive-controls/ops-kit/internal/harness"
 )
 
 // refusalKind is why a file counts as published.
@@ -54,13 +56,46 @@ type refusalCause struct {
 	viaRole refusalRole
 	subject string
 	link    string // the machine file's own name, when it is a symbolic link into the repository
+	earlier earlier
 	sources []string
 	also    []*refusalCause
 }
 
+// earlier is what an earlier sync left at a refused row's file, as this sync's plan read it.
+type earlier int
+
+const (
+	earlierNone    earlier = iota
+	earlierFile            // the file an earlier sync wrote is on disk
+	earlierEntries         // the entries an earlier sync wrote into a shared file are on disk
+)
+
+// machineMCPs names the MCP servers of profile.yaml as a private source.
+const machineMCPs = "the MCP servers of this machine"
+
 // linkFix is the fix of a machine file that is a symbolic link into the public repository: what
-// git would do with the file the link leads to is not the person's question; the link is.
-const linkFix = "this machine file is a link into the public repository: replace the link with a plain file, or take the private entries out of the profile; then run `opskit sync`."
+// git would do with the file the link leads to is not the person's question; the link is. The
+// other way out names where each private source is kept.
+func linkFix(n int, sources []string) string {
+	link := "replace the link with a plain file"
+	if n > 1 {
+		link = "replace each link with a plain file"
+	}
+	ways := []string{link}
+	for _, s := range sources {
+		switch s {
+		case machineMCPs:
+			ways = append(ways, "remove those MCP servers from the mcps: section of profile.yaml in opskit's config folder")
+		case originLabel(harness.OriginOverlay):
+			ways = append(ways, "remove those skills, rules or agents from the overlay")
+		case originLabel(harness.OriginConfigPack):
+			ways = append(ways, "remove that pack from opskit's config folder")
+		default:
+			ways = append(ways, "remove that text from "+s)
+		}
+	}
+	return strings.Join(ways, ", or ") + "; then run `opskit sync`."
+}
 
 const publicRepoNote = "in this public repository (public_repo: true)"
 
@@ -243,7 +278,7 @@ var refusalTexts = map[refusalKind]refusalText{
 	kindNotIgnored: {
 		why: func(k, _ string, machine bool) string {
 			if machine {
-				return "git does not report " + k + " as ignored " + publicRepoNote + ", and opskit's entry in .git/info/exclude lists no machine file, so it counts as published"
+				return "git does not report " + k + " as ignored " + publicRepoNote + ", and opskit's entry in .git/info/exclude lists only the files opskit writes for this repository itself, so it counts as published"
 			}
 			return "git does not report " + k + " as ignored " + publicRepoNote + ", even with opskit's entry in .git/info/exclude, so it counts as published"
 		},
@@ -314,11 +349,12 @@ func trackedFix(key string) string {
 	return fmt.Sprintf("add %s to preserve_paths in .opskit.yaml; opskit then does not write there.", key)
 }
 
-// cause is the reason and fix of c alone about subject (one file, or a list of n files).
-func (c *refusalCause) cause(subject string, n int) (why, fix string) {
+// cause is the reason and fix of c alone about subject (one file, or a list of n files) whose text
+// comes from sources.
+func (c *refusalCause) cause(subject string, n int, sources []string) (why, fix string) {
 	if c.via == "" {
 		if why, fix = explain(c.kind, subject, c.rule, c.role); c.link != "" {
-			fix = linkFix
+			fix = linkFix(n, sources)
 		}
 		return why, fix
 	}
@@ -345,16 +381,28 @@ func (c *refusalCause) cause(subject string, n int) (why, fix string) {
 // text is the reason and fix of c and of its other causes about subject (one file, or a list of n
 // files): every cause, so that one round of fixes clears the row.
 func (c *refusalCause) text(subject string, n int, sources []string) (reason, fix string) {
-	why, fix := c.cause(subject, n)
+	why, fix := c.cause(subject, n, sources)
+	negated := map[string]bool{}
+	if c.kind == kindNegated {
+		negated[c.rule] = true
+	}
 	for _, a := range c.also {
-		w, f := a.cause(subject, n)
-		why, fix = why+"; also, "+w, fix+" Also: "+f
+		w, f := a.cause(subject, n, sources)
+		why += "; also, " + w
+		// One rule that tells git not to ignore both files is fixed by one step: name it once.
+		if a.kind == kindNegated && negated[a.rule] {
+			continue
+		}
+		if a.kind == kindNegated {
+			negated[a.rule] = true
+		}
+		fix += " Also: " + f
 	}
 	switch {
 	case c.link != "" && n > 1:
-		why += " (these are machine files of this machine, symbolic links into the public repository)"
+		why += "; these are machine files of this machine, symbolic links into the public repository"
 	case c.link != "":
-		why += " (" + c.link + " on this machine is a symbolic link to " + subject + ")"
+		why += "; " + c.link + " on this machine is a symbolic link to " + subject
 	case c.role == roleMachine:
 		what := subject + " is a machine file"
 		if n > 1 {
@@ -362,8 +410,49 @@ func (c *refusalCause) text(subject string, n int, sources []string) (reason, fi
 		}
 		why += " (" + what + ", and this machine's harness folders lie inside the public repository)"
 	}
-	return fmt.Sprintf("refused: %s. The content would include text from %s; writing it would publish that text, so nothing was written. Fix: %s",
-		why, strings.Join(sources, ", "), fix), fix
+	done, first := c.left(subject, n)
+	fix = first + fix
+	return fmt.Sprintf("refused: %s. The content would include text from %s; writing it would publish that text, so %s. Fix: %s",
+		why, strings.Join(sources, ", "), done, fix), fix
+}
+
+// left says what this sync did and what an earlier sync left on disk for subject (one file, or a
+// list of n files), and the fix's first step when that is now published: "nothing was written" is
+// true of this sync only, and a person reads it as safe.
+func (c *refusalCause) left(subject string, n int) (done, first string) {
+	is, it, these := "is", "it", subject
+	if n > 1 {
+		is, it, these = "are", "them", "these files"
+	}
+	if c.earlier == earlierNone {
+		return "nothing was written", ""
+	}
+	if c.via != "" {
+		// The row's own file passed its check; the refusal is about a side file.
+		if c.earlier == earlierEntries {
+			return "this sync wrote nothing for " + it + "; the entries an earlier sync wrote into " + subject + " are still on disk", ""
+		}
+		return "this sync wrote nothing for " + it + "; " + subject + ", which an earlier sync wrote, " + is + " still on disk", ""
+	}
+	// The reason above is about the file itself: for these kinds git would show it to `git add`.
+	certain := c.kind == kindTracked || c.kind == kindNegated || c.kind == kindNotIgnored
+	if c.earlier == earlierEntries {
+		how := "they count as published now, for the same reason"
+		if certain {
+			how = "git would publish them now"
+		}
+		return "this sync did not write it. But the entries an earlier sync wrote into " + subject + " are still there, and " + how,
+			"remove opskit's entries from " + these + " now, or "
+	}
+	how := it + " counts as published now, for the same reason"
+	if n > 1 {
+		how = "they count as published now, for the same reason"
+	}
+	if certain {
+		how = "git would publish " + it + " now"
+	}
+	return "this sync did not write it. But " + subject + ", which an earlier sync wrote, " + is + " still there, and " + how,
+		"delete " + these + " now, or "
 }
 
 func refusalItem(p pendingTarget, kind refusalKind, rule string, via *sideFile) PlanItem {
@@ -374,6 +463,7 @@ func refusalItem(p pendingTarget, kind refusalKind, rule string, via *sideFile) 
 	if p.linked {
 		c.link = p.lockKey
 	}
+	c.earlier = p.earlier
 	if via != nil {
 		c.via, c.viaRole = via.label(), via.role
 	}
@@ -442,7 +532,7 @@ func refusalGroups(items []PlanItem) []*refusalGroup {
 		if c != nil {
 			id := ""
 			for _, x := range append([]*refusalCause{c}, c.also...) {
-				id += fmt.Sprintf("%d\x00%s\x00%d\x00%s\x00%d\x00%t\x01", x.kind, x.rule, x.role, x.via, x.viaRole, x.link != "")
+				id += fmt.Sprintf("%d\x00%s\x00%d\x00%s\x00%d\x00%t\x00%d\x01", x.kind, x.rule, x.role, x.via, x.viaRole, x.link != "", x.earlier)
 			}
 			g = byCause[id]
 			if g == nil {

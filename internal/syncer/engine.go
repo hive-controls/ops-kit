@@ -509,6 +509,7 @@ func (e *DefaultEngine) planInternal(ctx context.Context, opts Options, predict 
 		return orderedKeys[i].lockKey < orderedKeys[j].lockKey
 	})
 	guard := newPublicGuard(ctx, bundle, target, allAdapters, e.Git)
+	guard.knowLedgers(repoLock, machineLock)
 	ordered := make([]harness.PlannedChange, len(orderedKeys))
 	for i, k := range orderedKeys {
 		ordered[i] = dedupChanges[k]
@@ -590,6 +591,10 @@ func (e *DefaultEngine) planInternal(ctx context.Context, opts Options, predict 
 			adapter, ok := allAdapters[adapterName]
 			if !ok {
 				for _, pt := range targets {
+					// The file stays on disk, so it keeps its line in the exclude block.
+					if scope == harness.ScopeRepo {
+						repoExcludeEntries = append(repoExcludeEntries, pt.LockKey)
+					}
 					protected++
 					items = append(items, PlanItem{
 						Action:  ActionProtectModified,
@@ -625,6 +630,11 @@ func (e *DefaultEngine) planInternal(ctx context.Context, opts Options, predict 
 
 				entry := ledger.Entries[pch.LockKey]
 				if pch.CurrentDigest != "" && pch.CurrentDigest != entry.SHA256 && !opts.Force {
+					// The edited file stays on disk, so it keeps its line in the exclude block: without
+					// it, git would no longer ignore what an earlier sync wrote there.
+					if scope == harness.ScopeRepo {
+						repoExcludeEntries = append(repoExcludeEntries, pch.LockKey)
+					}
 					protected++
 					items = append(items, PlanItem{
 						Action:  ActionProtectModified,

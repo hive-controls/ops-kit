@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/hive-controls/ops-kit/internal/formats"
 	"github.com/hive-controls/ops-kit/internal/harness"
 	"github.com/hive-controls/ops-kit/internal/paths"
 	"github.com/hive-controls/ops-kit/internal/repos"
@@ -68,6 +69,9 @@ type publicGuard struct {
 
 	// pending: private targets that passed every check but git's ignore rules.
 	pending map[scopeKey]pendingTarget
+
+	// ledgers: what earlier syncs wrote, by scope (knowLedgers), so a refusal can say what is on disk.
+	ledgers map[harness.Scope]formats.KitLock
 }
 
 type pendingTarget struct {
@@ -77,6 +81,7 @@ type pendingTarget struct {
 	name    string // the slash path that git is asked about
 	machine bool   // a machine-scope target inside the repository
 	linked  bool   // the machine file is a symbolic link the writer follows into the repository
+	earlier earlier
 	sources []string
 }
 
@@ -196,7 +201,7 @@ func (g *publicGuard) judge(changes []harness.PlannedChange, predict bool) map[s
 			continue
 		}
 		sk := scopeKey{scope: ch.Scope, lockKey: key}
-		p := pendingTarget{ch: ch, lockKey: key, base: base, name: name, machine: machine, linked: linked, sources: sources}
+		p := pendingTarget{ch: ch, lockKey: key, base: base, name: name, machine: machine, linked: linked, earlier: g.earlierOf(ch), sources: sources}
 		if kind, rule := g.published(base, name, abs, machine); kind != kindNone {
 			out[sk] = refusalItem(p, kind, rule, nil)
 			continue
@@ -209,6 +214,27 @@ func (g *publicGuard) judge(changes []harness.PlannedChange, predict bool) map[s
 		}
 	}
 	return out
+}
+
+// knowLedgers gives the guard the ledgers of this run (repo and machine scope), read before the plan.
+func (g *publicGuard) knowLedgers(repo, machine formats.KitLock) {
+	if g != nil {
+		g.ledgers = map[harness.Scope]formats.KitLock{harness.ScopeRepo: repo, harness.ScopeMachine: machine}
+	}
+}
+
+// earlierOf is what an earlier sync left on disk for ch: the ledger records the row, and this sync's
+// plan found the file (ModeFile) or opskit's entries in it (ModeSubtree). The adapter's plan read the
+// file with atomicfile.ReadSnapshot (os.Stat, then the whole file, through a link at the target) just
+// before the guard runs; a file it could not read stopped the plan, so the guard never sees it.
+func (g *publicGuard) earlierOf(ch harness.PlannedChange) earlier {
+	if _, ok := g.ledgers[ch.Scope].Entries[ch.LockKey]; !ok || ch.CurrentDigest == "" {
+		return earlierNone
+	}
+	if ch.Mode == harness.ModeSubtree {
+		return earlierEntries
+	}
+	return earlierFile
 }
 
 // confirm asks git, with opskit's exclude block on disk, about every private target judge let
@@ -494,7 +520,7 @@ func (g *publicGuard) privateSources(ch harness.PlannedChange) []string {
 		if machine {
 			// The machine's MCP servers carry no origin: they count as private.
 			if len(harness.ActiveMCPs(g.bundle.UserMCPs)) > 0 {
-				found["the MCP servers of this machine"] = true
+				found[machineMCPs] = true
 			}
 			break
 		}
