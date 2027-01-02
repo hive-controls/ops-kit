@@ -134,7 +134,7 @@ func runSync(args []string, stdout, stderr io.Writer) (code int) {
 		MachineOnly: *machineOnly || (!hasRepo && !*repoOnly),
 	}
 
-	engine := syncer.NewEngine(defaultAdapters(), resolver, syncer.NewFileLedgerStore())
+	engine := newSyncEngine(defaultAdapters(), resolver)
 	ctx := context.Background()
 
 	if opts.Check || opts.DryRun {
@@ -214,13 +214,28 @@ func runSync(args []string, stdout, stderr io.Writer) (code int) {
 // to stderr (in JSON mode too, which keeps stdout a clean envelope, and reaches a caller that runs
 // sync with --json, such as fleet join), then exit 1 with sync_refused. Never a silent skip.
 func reportRefusals(env *envelopeRun, stderr io.Writer, command string, items []syncer.PlanItem) int {
-	lines := syncer.RefusalLines(items)
-	for _, l := range lines {
+	for _, l := range syncer.RefusalLines(items) {
 		fmt.Fprintf(stderr, "%s: %s\n", command, l)
 	}
+	refused := 0
+	for _, it := range items {
+		if it.Action == syncer.ActionRefusePrivate {
+			refused++
+		}
+	}
 	return env.fail(1, errCodeSyncRefused,
-		fmt.Sprintf("%d target(s) refused: private text would go into a file git would publish in this public repository", len(lines)),
+		fmt.Sprintf("%d target(s) refused: private text would go into a file git would publish in this public repository", refused),
 		syncer.RefusalFix(items))
+}
+
+// guardGit is the git the public-repository guard of every sync engine asks (tests lift its bound).
+var guardGit = repos.DefaultGit
+
+// newSyncEngine is the sync engine of the commands that sync.
+func newSyncEngine(adapters []harness.HarnessAdapter, resolver paths.Resolver) *syncer.DefaultEngine {
+	engine := syncer.NewEngine(adapters, resolver, syncer.NewFileLedgerStore())
+	engine.Git = guardGit()
+	return engine
 }
 
 func renderPlanText(w io.Writer, plan syncer.PlanResult, hookCaps *doctor.HookCapabilitiesSummary) {
@@ -252,7 +267,7 @@ func previewSyncPlan(ctx context.Context, resolver paths.Resolver) (*syncer.Plan
 		return nil, err
 	}
 	hasRepo := repoRoot != ""
-	engine := syncer.NewEngine(defaultAdapters(), resolver, syncer.NewFileLedgerStore())
+	engine := newSyncEngine(defaultAdapters(), resolver)
 	plan, err := engine.Plan(ctx, syncer.Options{
 		RepoRoot:    repoRoot,
 		HomeDir:     homeDir,
@@ -331,7 +346,7 @@ func runSyncAll(ctx context.Context, resolver paths.Resolver, homeDir string, dr
 		},
 	}
 
-	engine := syncer.NewEngine(defaultAdapters(), resolver, syncer.NewFileLedgerStore())
+	engine := newSyncEngine(defaultAdapters(), resolver)
 	hasError := false
 
 	machineOpts := syncer.Options{

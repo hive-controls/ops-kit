@@ -108,7 +108,7 @@ const maxGoneFilesListed = 20
 
 func buildDoctorRunner(repoRoot string, hasRepo bool, homeDir string, resolver paths.Resolver, secReg *secrets.Registry) *doctor.Runner {
 	adapters := defaultAdapters()
-	engine := syncer.NewEngine(adapters, resolver, syncer.NewFileLedgerStore())
+	engine := newSyncEngine(adapters, resolver)
 
 	syncOpts := syncer.Options{
 		RepoRoot:    repoRoot,

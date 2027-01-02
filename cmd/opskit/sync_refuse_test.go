@@ -8,7 +8,17 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/hive-controls/ops-kit/internal/repos"
 )
+
+// The commands' guard asks git with its bound lifted in this package's tests: no result here may
+// depend on how fast this machine starts git (the bound's own path is proven in internal/syncer
+// with a fake git).
+func init() {
+	guardGit = func() repos.Git { return repos.NewGit(2 * time.Minute) }
+}
 
 // refuseCLIFixture is a public repository whose tracked AGENTS.md would receive private rules,
 // with a config folder, data folder and home of its own; git reads no global or system config.

@@ -131,11 +131,11 @@ func (e *DefaultEngine) Apply(ctx context.Context, opts Options) (ApplyResult, e
 		if _, err := EnsureRepoExcludes(pc.target.RepoRoot, pc.repoExcludeEntries, shouldExcludeLocalAuthored(pc.bundle.Opskit), false); err != nil {
 			return res, fmt.Errorf("update git info/exclude: %w", err)
 		}
-		refusals := pc.guard.confirm()
-		for i := range res.Items {
-			if r, ok := refusals[res.Items[i].LockKey]; ok && res.Items[i].Scope == harness.ScopeRepo {
-				res.Items[i] = r
-			}
+	}
+	refusals := pc.guard.confirm()
+	for i := range res.Items {
+		if r, ok := refusals[scopeKey{scope: res.Items[i].Scope, lockKey: res.Items[i].LockKey}]; ok {
+			res.Items[i] = r
 		}
 	}
 
@@ -182,11 +182,20 @@ func (e *DefaultEngine) Apply(ctx context.Context, opts Options) (ApplyResult, e
 				fatalErr = fmt.Errorf("apply %s: adapter %q not registered", item.LockKey, item.Change.Adapter)
 				break
 			}
+			// A private target's missing folders and file are made empty and checked against the
+			// file system's listing first; a name it stores otherwise refuses the row here.
+			made, refusal, refused := pc.guard.place(item)
+			if refused {
+				*item = refusal
+				res.Refused++
+				continue
+			}
 			ch := item.Change
 			if ch.BackupDir == "" {
 				ch.BackupDir = pc.backupDir
 			}
 			if err := adapter.Apply(ctx, ch); err != nil {
+				unplace(made)
 				if errors.Is(err, atomicfile.ErrConcurrentModification) {
 					item.Action = ActionConflictCAS
 					item.Reason = err.Error()
@@ -500,6 +509,7 @@ func (e *DefaultEngine) planInternal(ctx context.Context, opts Options, predict 
 		return orderedKeys[i].lockKey < orderedKeys[j].lockKey
 	})
 	guard := newPublicGuard(ctx, bundle, target, allAdapters, e.Git)
+	guard.knowLedgers(repoLock, machineLock)
 	ordered := make([]harness.PlannedChange, len(orderedKeys))
 	for i, k := range orderedKeys {
 		ordered[i] = dedupChanges[k]
@@ -516,13 +526,20 @@ func (e *DefaultEngine) planInternal(ctx context.Context, opts Options, predict 
 			ledger = machineLock
 		}
 
-		if item, ok := refusals[ch.LockKey]; ok && ch.Scope == harness.ScopeRepo {
+		if item, ok := refusals[k]; ok {
 			refused++
 			items = append(items, item)
 			continue
 		}
 		lockEntry, hasLock := ledger.Entries[ch.LockKey]
 		item := classifyChange(ch, lockEntry, hasLock, opts.Force)
+		if item.Action == ActionProtectModified && !hasLock && ch.ExpectedSHA256 == emptyDigest && guard.isPending(k) {
+			// An empty file at a private target no ledger records is the placeholder of a sync that
+			// stopped before its write (guard.place): no one's content, and the write's check still
+			// requires it to be empty.
+			item.Action = ActionCreate
+			item.Reason = "an empty file left by an interrupted sync; writing it"
+		}
 		if item.Action == ActionProtectModified {
 			protected++
 		}
@@ -574,6 +591,10 @@ func (e *DefaultEngine) planInternal(ctx context.Context, opts Options, predict 
 			adapter, ok := allAdapters[adapterName]
 			if !ok {
 				for _, pt := range targets {
+					// The file stays on disk, so it keeps its line in the exclude block.
+					if scope == harness.ScopeRepo {
+						repoExcludeEntries = append(repoExcludeEntries, pt.LockKey)
+					}
 					protected++
 					items = append(items, PlanItem{
 						Action:  ActionProtectModified,
@@ -609,6 +630,11 @@ func (e *DefaultEngine) planInternal(ctx context.Context, opts Options, predict 
 
 				entry := ledger.Entries[pch.LockKey]
 				if pch.CurrentDigest != "" && pch.CurrentDigest != entry.SHA256 && !opts.Force {
+					// The edited file stays on disk, so it keeps its line in the exclude block: without
+					// it, git would no longer ignore what an earlier sync wrote there.
+					if scope == harness.ScopeRepo {
+						repoExcludeEntries = append(repoExcludeEntries, pch.LockKey)
+					}
 					protected++
 					items = append(items, PlanItem{
 						Action:  ActionProtectModified,

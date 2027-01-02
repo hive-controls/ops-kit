@@ -118,7 +118,7 @@ func TestPublicGuardMCPBeforeHook(t *testing.T) {
 	a := gemini.New()
 	g, target := probeGuard(t, b, a)
 	surf := a.Surfaces(target)
-	if !hasMCP(surf, ".gemini/settings.json") || !hasHook(surf, ".gemini/settings.json") {
+	if !hasMCP(surf, harness.ScopeRepo, ".gemini/settings.json") || !hasHook(surf, harness.ScopeRepo, ".gemini/settings.json") {
 		t.Fatal("setup: .gemini/settings.json is no longer both an MCP and a hook surface; pick another file")
 	}
 	src := g.privateSources(harness.PlannedChange{Adapter: a.Name(), Scope: harness.ScopeRepo, LockKey: ".gemini/settings.json"})
@@ -166,7 +166,7 @@ func TestPublicGuardEveryAdapterEveryProjection(t *testing.T) {
 					key := paths.NormalizeLockKey(ch.LockKey)
 					src := g.privateSources(ch)
 					carries := strings.Contains(string(ch.NewContent), "PRIVATE") || strings.Contains(string(ch.NewContent), "private-bin")
-					bydesign := hasHook(g.surfacesForMust(t, a.Name()), key) && !hasMCP(g.surfacesForMust(t, a.Name()), key) || string(ch.NewContent) == harness.ClaudeMDPointer
+					bydesign := hasHook(g.surfacesForMust(t, a.Name()), harness.ScopeRepo, key) && !hasMCP(g.surfacesForMust(t, a.Name()), harness.ScopeRepo, key) || string(ch.NewContent) == harness.ClaudeMDPointer
 					switch {
 					case origin == harness.OriginKit && len(src) > 0:
 						t.Errorf("%s projection=%q %s: kit content refused as %v", a.Name(), projection, key, src)

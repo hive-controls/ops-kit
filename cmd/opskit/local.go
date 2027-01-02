@@ -153,7 +153,7 @@ func runLocalAdd(args []string, stdout, stderr io.Writer) (code int) {
 			fmt.Fprintf(stderr, "opskit local add: resolve home: %v\n", err)
 			return 1
 		}
-		engine := syncer.NewEngine(defaultAdapters(), resolver, syncer.NewFileLedgerStore())
+		engine := newSyncEngine(defaultAdapters(), resolver)
 		syncRes, err := engine.Apply(ctx, syncer.Options{
 			RepoRoot: repoRoot,
 			HomeDir:  homeDir,
